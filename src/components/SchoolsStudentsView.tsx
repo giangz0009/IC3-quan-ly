@@ -32,9 +32,11 @@ import {
   formatClassesToCsv,
   formatStudentsToCsv,
   getTeacherPermissions,
+  joinStudentFullName,
   normalizeVietnamesePassword,
   parseClassesCsv,
   parseStudentsCsv,
+  resolveStudentNameParts,
   summarizeClassStudentStats,
   summarizeSchoolHierarchyStats,
   type ParsedClassRow,
@@ -135,7 +137,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   const [showStudentModal, setShowStudentModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
   const [studentForm, setStudentForm] = useState({
-    fullName: '',
+    lastName: '',
+    firstName: '',
     studentCode: '',
     alwaysBreakReady: false,
   });
@@ -162,7 +165,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   const [showStudentImportModal, setShowStudentImportModal] = useState(false);
   const [studentImportMode, setStudentImportMode] = useState<'file' | 'paste'>('file');
   const [csvText, setCsvText] = useState(
-    'Họ và tên\nNguyễn Hoàng Nam\nTrần Ngọc Hân\nLê Minh Khôi'
+    'Họ,Tên\nNguyễn Hoàng,Nam\nTrần Ngọc,Hân\nLê Minh,Khôi'
   );
   const [studentExcelWb, setStudentExcelWb] =
     useState<ParsedExcelWorkbookData | null>(null);
@@ -423,14 +426,16 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   function openCreateStudentModal() {
     if (!activeClass) return;
     setEditingStudent(null);
-    setStudentForm({ fullName: '', studentCode: '', alwaysBreakReady: false });
+    setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
     setShowStudentModal(true);
   }
 
   function openEditStudentModal(student: StudentProfile) {
+    const nameParts = resolveStudentNameParts(student);
     setEditingStudent(student);
     setStudentForm({
-      fullName: student.fullName,
+      lastName: nameParts.lastName,
+      firstName: nameParts.firstName,
       studentCode: student.studentCode,
       alwaysBreakReady: Boolean(student.alwaysBreakReady),
     });
@@ -440,23 +445,40 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   async function handleSaveStudent(e: React.FormEvent) {
     e.preventDefault();
     if (!activeClass && !editingStudent) return;
+    const trimmedLast = studentForm.lastName.trim();
+    const trimmedFirst = studentForm.firstName.trim();
+    const fullName = joinStudentFullName(trimmedLast, trimmedFirst);
+    if (!fullName) {
+      onNotify('Vui lòng nhập Họ và Tên học sinh.', true);
+      return;
+    }
     setBusy(true);
     try {
       if (editingStudent) {
-        const updated = await api.updateStudent(editingStudent.id, studentForm);
+        const updated = await api.updateStudent(editingStudent.id, {
+          lastName: trimmedLast,
+          firstName: trimmedFirst,
+          fullName,
+          studentCode: studentForm.studentCode,
+          alwaysBreakReady: studentForm.alwaysBreakReady,
+        });
         await onRefresh();
         setShowStudentModal(false);
         setEditingStudent(null);
-        setStudentForm({ fullName: '', studentCode: '', alwaysBreakReady: false });
+        setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
         onNotify(`Đã cập nhật thông tin học sinh ${updated.fullName}.`);
       } else if (activeClass) {
         const created = await api.createStudent({
           classId: activeClass.id,
-          ...studentForm,
+          lastName: trimmedLast,
+          firstName: trimmedFirst,
+          fullName,
+          studentCode: studentForm.studentCode,
+          alwaysBreakReady: studentForm.alwaysBreakReady,
         });
         await onRefresh();
         setShowStudentModal(false);
-        setStudentForm({ fullName: '', studentCode: '', alwaysBreakReady: false });
+        setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
         onNotify(
           `Đã thêm học sinh ${created.fullName} (mật khẩu mặc định: ${created.passwordHash}).`
         );
@@ -672,7 +694,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     setStudentImportFileName('');
     setStudentFileCsvText(null);
     setStudentFileError(null);
-    setCsvText('Họ và tên\nNguyễn Hoàng Nam\nTrần Ngọc Hân\nLê Minh Khôi');
+    setCsvText('Họ,Tên\nNguyễn Hoàng,Nam\nTrần Ngọc,Hân\nLê Minh,Khôi');
     setShowStudentImportModal(true);
   }
 
@@ -738,6 +760,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       const res = await api.batchImportStudents(
         activeClass.id,
         parsedStudentImport.rows.map((r) => ({
+          lastName: r.lastName,
+          firstName: r.firstName,
           fullName: r.fullName,
         }))
       );
@@ -1423,7 +1447,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 type="search"
                 value={studentSearch}
                 onChange={(e) => setStudentSearch(e.target.value)}
-                placeholder="Tìm học sinh theo họ tên hoặc mã số..."
+                placeholder="Tìm học sinh theo họ, tên hoặc mã số..."
                 aria-label="Tìm kiếm học sinh"
                 className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
@@ -1451,7 +1475,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 <thead>
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 whitespace-nowrap">
                     <th className="py-3 pl-5 pr-4 font-medium">Mã HS</th>
-                    <th className="py-3 pr-4 font-medium">Họ và tên</th>
+                    <th className="py-3 pr-4 font-medium">Họ</th>
+                    <th className="py-3 pr-4 font-medium">Tên</th>
                     <th className="py-3 pr-4 font-medium">Mật khẩu hiện hành</th>
                     <th className="py-3 pr-4 font-medium">Giải lao demo</th>
                     <th className="py-3 pl-4 pr-5 text-right font-medium">Thao tác</th>
@@ -1463,7 +1488,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     ariaLabel="Đang tải danh sách học sinh..."
                     columns={[
                       { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2.5 pl-5 pr-4' },
-                      { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2.5 pr-4' },
+                      { variant: 'text', widths: ['w-28', 'w-32', 'w-24'], cellClassName: 'py-2.5 pr-4' },
+                      { variant: 'text', widths: ['w-16', 'w-20', 'w-14'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'mono', widths: ['w-24', 'w-32', 'w-28'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'text', widths: ['w-24', 'w-28'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'actions', align: 'right', cellClassName: 'py-2.5 pl-4 pr-5 text-right' },
@@ -1472,7 +1498,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 ) : (
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredStudents.map((st) => {
-                      const defaultPw = normalizeVietnamesePassword(st.fullName);
+                      const nameParts = resolveStudentNameParts(st);
+                      const defaultPw = normalizeVietnamesePassword(nameParts.fullName);
                       return (
                         <tr
                           key={st.id}
@@ -1481,8 +1508,11 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                           <td className="py-2.5 pl-5 pr-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {st.studentCode}
                           </td>
-                          <td className="py-2.5 pr-4 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            {st.fullName}
+                          <td className="py-2.5 pr-4 font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                            {nameParts.lastName || '—'}
+                          </td>
+                          <td className="py-2.5 pr-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {nameParts.firstName || '—'}
                           </td>
                           <td className="py-2.5 pr-4 text-xs whitespace-nowrap">
                             {st.isCustomPassword ? (
@@ -1512,7 +1542,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                           <td className="py-2.5 pl-4 pr-5 text-right whitespace-nowrap space-x-3">
                             <button
                               type="button"
-                              aria-label={`Sửa học sinh ${st.fullName}`}
+                              aria-label={`Sửa học sinh ${nameParts.fullName}`}
                               onClick={() => openEditStudentModal(st)}
                               className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                             >
@@ -1530,7 +1560,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                             <button
                               type="button"
                               disabled={busy}
-                              aria-label={`Xóa học sinh ${st.fullName}`}
+                              aria-label={`Xóa học sinh ${nameParts.fullName}`}
                               onClick={() =>
                                 setConfirmAction({
                                   type: 'delete_student',
@@ -1548,7 +1578,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     {filteredStudents.length === 0 && (
                       <tr>
                         <td
-                          colSpan={5}
+                          colSpan={6}
                           className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400 space-y-3"
                         >
                           <div>
@@ -1860,24 +1890,44 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               onSubmit={handleSaveStudent}
               className="p-6 space-y-4 overflow-y-auto"
             >
-              <div>
-                <label
-                  htmlFor="st-fullname"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Họ và tên học sinh
-                </label>
-                <input
-                  id="st-fullname"
-                  type="text"
-                  required
-                  placeholder="VD: Đỗ Minh Khôi"
-                  value={studentForm.fullName}
-                  onChange={(e) =>
-                    setStudentForm({ ...studentForm, fullName: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-7">
+                  <label
+                    htmlFor="st-lastname"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Họ (và tên đệm)
+                  </label>
+                  <input
+                    id="st-lastname"
+                    type="text"
+                    placeholder="VD: Đỗ Minh"
+                    value={studentForm.lastName}
+                    onChange={(e) =>
+                      setStudentForm({ ...studentForm, lastName: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="st-firstname"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Tên
+                  </label>
+                  <input
+                    id="st-firstname"
+                    type="text"
+                    required
+                    placeholder="VD: Khôi"
+                    value={studentForm.firstName}
+                    onChange={(e) =>
+                      setStudentForm({ ...studentForm, firstName: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
               </div>
               <div>
                 <label
@@ -1905,8 +1955,13 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     Mật khẩu mặc định tự sinh:{' '}
                   </span>
                   <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                    {studentForm.fullName
-                      ? normalizeVietnamesePassword(studentForm.fullName)
+                    {joinStudentFullName(studentForm.lastName, studentForm.firstName)
+                      ? normalizeVietnamesePassword(
+                          joinStudentFullName(
+                            studentForm.lastName,
+                            studentForm.firstName
+                          )
+                        )
                       : '—'}
                   </span>
                 </div>
@@ -2365,7 +2420,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                   Nhập danh sách Học sinh · Lớp {activeClass.name}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Tải tệp Excel/CSV hoặc dán cột Họ và tên. Mã HS được tự đánh nối tiếp và Giải lao demo đặt mặc định.
+                  Tải tệp Excel/CSV hoặc dán 2 cột Họ, Tên. Mã HS được tự đánh nối tiếp và Giải lao demo đặt mặc định.
                 </p>
               </div>
               <button
@@ -2507,7 +2562,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               ) : (
                 <div className="space-y-2">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Chỉ cần dán danh sách Họ và tên (mỗi học sinh một dòng). Hệ thống tự đánh Mã HS nối tiếp (vd:{' '}
+                    Nhập 2 cột <span className="font-semibold">Họ</span> và <span className="font-semibold">Tên</span> (mỗi học sinh một dòng, vẫn tương thích nếu tệp cũ chỉ có 1 cột Họ và tên). Hệ thống tự đánh Mã HS nối tiếp (vd:{' '}
                     <span className="font-mono">{activeClass.name}-01</span>), sinh mật khẩu không dấu và đặt Giải lao demo về mặc định.
                   </p>
                   <textarea
@@ -2553,7 +2608,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                       <thead>
                         <tr className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                           <th className="py-2 px-3">Mã HS (Tự sinh)</th>
-                          <th className="py-2 px-3">Họ và tên</th>
+                          <th className="py-2 px-3">Họ</th>
+                          <th className="py-2 px-3">Tên</th>
                           <th className="py-2 px-3">Mật khẩu mặc định</th>
                           <th className="py-2 px-3 text-right">Ghi chú</th>
                         </tr>
@@ -2566,7 +2622,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                           return (
                             <tr key={`${r.studentCode}-${i}`}>
                               <td className="py-1.5 px-3 font-mono">{r.studentCode}</td>
-                              <td className="py-1.5 px-3">{r.fullName}</td>
+                              <td className="py-1.5 px-3">{r.lastName || '—'}</td>
+                              <td className="py-1.5 px-3 font-medium">{r.firstName || '—'}</td>
                               <td className="py-1.5 px-3 font-mono text-blue-600 dark:text-blue-400">
                                 {r.defaultPassword}
                               </td>

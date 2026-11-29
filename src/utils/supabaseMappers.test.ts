@@ -131,7 +131,16 @@ test('domain row mappers round-trip schools, classes, students, question bank, t
   assert.equal(matrixQ.payload.slots.length, 6);
 
   const mappedCats = mapQuestionBankRowsToDomain({
-    moduleRows: [],
+    moduleRows: [
+      { id: 'm_legacy', code: 'computing_fundamentals', level: 'LV1', title: 'LV1' },
+      {
+        id: 'm_off',
+        code: 'key_applications',
+        level: 'LV2',
+        title: 'LV2',
+        is_enabled: false,
+      },
+    ],
     categoryRows: [
       { id: 'c_legacy', module: 'computing_fundamentals', code: 'GM', title: 'GM' },
       {
@@ -164,9 +173,25 @@ test('domain row mappers round-trip schools, classes, students, question bank, t
     questionRows: [],
     setRows: [],
   });
+  assert.equal(mappedCats.modules[0].isEnabled, true);
+  assert.equal(mappedCats.modules[1].isEnabled, false);
   assert.equal(mappedCats.knowledgeCategories[0].isEnabled, true);
   assert.equal(mappedCats.knowledgeCategories[1].isEnabled, false);
   assert.equal(mappedCats.knowledgeParts[0].isEnabled, true);
   assert.equal(mappedCats.knowledgeParts[1].isEnabled, false);
+
+  const legacyStudent = mapStudentRowToDomain({
+    id: 'st_legacy_row',
+    class_id: 'class_nd_6a1',
+    full_name: 'Phạm Bảo Ngọc',
+    student_code: '6A1-99',
+    password_hash: 'phambaongoc',
+    is_custom_password: false,
+    always_break_ready: false,
+    created_at: '2026-11-29T00:00:00.000Z',
+  });
+  assert.equal(legacyStudent.lastName, 'Phạm Bảo');
+  assert.equal(legacyStudent.firstName, 'Ngọc');
+  assert.equal(legacyStudent.fullName, 'Phạm Bảo Ngọc');
 });
 

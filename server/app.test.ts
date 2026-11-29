@@ -206,9 +206,55 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
   assert.equal(batchClassRes.data.created[0].grade, 'Khối 7');
   assert.equal(batchClassRes.data.created[1].grade, 'Khối 8');
 
+  const singleStudentRes = await apiFetch<{
+    id: string;
+    lastName: string;
+    firstName: string;
+    fullName: string;
+    studentCode: string;
+    passwordHash: string;
+  }>('/api/students', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      classId,
+      lastName: 'Hoàng Đức',
+      firstName: 'Long',
+      studentCode: '6A9-01',
+    },
+  });
+  assert.equal(singleStudentRes.status, 201);
+  assert.equal(singleStudentRes.data.lastName, 'Hoàng Đức');
+  assert.equal(singleStudentRes.data.firstName, 'Long');
+  assert.equal(singleStudentRes.data.fullName, 'Hoàng Đức Long');
+  assert.equal(singleStudentRes.data.passwordHash, 'hoangduclong');
+
+  const updatedStudentRes = await apiFetch<{
+    id: string;
+    lastName: string;
+    firstName: string;
+    fullName: string;
+    passwordHash: string;
+  }>(`/api/students/${singleStudentRes.data.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      lastName: 'Hoàng Minh',
+      firstName: 'Khôi',
+    },
+  });
+  assert.equal(updatedStudentRes.status, 200);
+  assert.equal(updatedStudentRes.data.lastName, 'Hoàng Minh');
+  assert.equal(updatedStudentRes.data.firstName, 'Khôi');
+  assert.equal(updatedStudentRes.data.fullName, 'Hoàng Minh Khôi');
+  assert.equal(updatedStudentRes.data.passwordHash, 'hoangminhkhoi');
+
   const batchRes = await apiFetch<{
     created: Array<{
       id: string;
+      lastName: string;
+      firstName: string;
+      fullName: string;
       studentCode: string;
       passwordHash: string;
       alwaysBreakReady: boolean;
@@ -220,17 +266,22 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     body: {
       classId,
       rows: [
-        { fullName: 'Nguyễn Minh An', alwaysBreakReady: true },
+        { lastName: 'Nguyễn Minh', firstName: 'An', alwaysBreakReady: true },
         { fullName: 'Trần Thị Bình' },
       ],
     },
   });
   assert.equal(batchRes.status, 201);
   assert.equal(batchRes.data.created.length, 2);
-  assert.equal(batchRes.data.created[0].studentCode, '6A9-01');
+  assert.equal(batchRes.data.created[0].studentCode, '6A9-02');
+  assert.equal(batchRes.data.created[0].lastName, 'Nguyễn Minh');
+  assert.equal(batchRes.data.created[0].firstName, 'An');
+  assert.equal(batchRes.data.created[0].fullName, 'Nguyễn Minh An');
   assert.equal(batchRes.data.created[0].passwordHash, 'nguyenminhan');
   assert.equal(batchRes.data.created[0].alwaysBreakReady, false);
-  assert.equal(batchRes.data.created[1].studentCode, '6A9-02');
+  assert.equal(batchRes.data.created[1].studentCode, '6A9-03');
+  assert.equal(batchRes.data.created[1].lastName, 'Trần Thị');
+  assert.equal(batchRes.data.created[1].firstName, 'Bình');
   assert.equal(batchRes.data.created[1].alwaysBreakReady, false);
 
   const delSchool = await apiFetch<{ ok: boolean }>(`/api/schools/${schoolId}`, {
@@ -768,6 +819,7 @@ test('POST /api/question-bank/import-remote enforces role guard and supports mer
           title: 'AI Literacy',
           description: '',
           orderIndex: 1,
+          isEnabled: true,
         },
       ],
       knowledgeCategories: [
@@ -1003,6 +1055,91 @@ test('POST /api/knowledge-parts/batch-readiness toggles all parts in a category 
     true
   );
   assert.equal(otherPart?.isEnabled, true);
+});
+
+test('modules API persists isEnabled on create, supports partial readiness toggle, and enforces RBAC', async () => {
+  const createDisabledRes = await apiFetch<{
+    id: string;
+    code: string;
+    level: string;
+    isEnabled: boolean;
+  }>('/api/modules', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      code: 'digital_citizenship',
+      level: 'LV5',
+      title: 'Công dân số (LV5)',
+      description: 'Đang biên soạn',
+      isEnabled: false,
+    },
+  });
+  assert.equal(createDisabledRes.status, 201);
+  assert.equal(createDisabledRes.data.level, 'LV5');
+  assert.equal(createDisabledRes.data.isEnabled, false);
+
+  const createDefaultRes = await apiFetch<{
+    id: string;
+    level: string;
+    isEnabled: boolean;
+  }>('/api/modules', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      code: 'cloud_basics',
+      level: 'LV6',
+      title: 'Điện toán đám mây (LV6)',
+      description: '',
+    },
+  });
+  assert.equal(createDefaultRes.status, 201);
+  assert.equal(createDefaultRes.data.isEnabled, true);
+
+  // Partial toggle without sending level/title
+  const enableRes = await apiFetch<{
+    id: string;
+    title: string;
+    isEnabled: boolean;
+  }>(`/api/modules/${createDisabledRes.data.id}`, {
+    method: 'PUT',
+    token: masterToken,
+    body: { isEnabled: true },
+  });
+  assert.equal(enableRes.status, 200);
+  assert.equal(enableRes.data.isEnabled, true);
+  assert.equal(enableRes.data.title, 'Công dân số (LV5)');
+
+  const disableRes = await apiFetch<{
+    id: string;
+    isEnabled: boolean;
+  }>(`/api/modules/${createDisabledRes.data.id}`, {
+    method: 'PUT',
+    token: masterToken,
+    body: { isEnabled: false },
+  });
+  assert.equal(disableRes.status, 200);
+  assert.equal(disableRes.data.isEnabled, false);
+
+  // teacher_lv1 is read-only and must receive 403
+  const forbiddenRes = await apiFetch<{ error: string }>(
+    `/api/modules/${createDisabledRes.data.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: { isEnabled: true },
+    }
+  );
+  assert.equal(forbiddenRes.status, 403);
+
+  // Verify persisted via bootstrap
+  const bootRes = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(bootRes.status, 200);
+  const lv5 = bootRes.data.modules.find((m) => m.level === 'LV5');
+  const lv6 = bootRes.data.modules.find((m) => m.level === 'LV6');
+  assert.equal(lv5?.isEnabled, false);
+  assert.equal(lv6?.isEnabled, true);
 });
 
 

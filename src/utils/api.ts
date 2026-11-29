@@ -354,7 +354,9 @@ export const api = {
 
   createStudent(payload: {
     classId: string;
-    fullName: string;
+    lastName?: string;
+    firstName?: string;
+    fullName?: string;
     studentCode: string;
     alwaysBreakReady?: boolean;
   }) {
@@ -367,7 +369,9 @@ export const api = {
   batchImportStudents(
     classId: string,
     rows: Array<{
-      fullName: string;
+      lastName?: string;
+      firstName?: string;
+      fullName?: string;
       studentCode?: string;
     }>
   ) {
@@ -382,7 +386,12 @@ export const api = {
 
   updateStudent(
     id: string,
-    payload: Partial<Pick<StudentProfile, 'fullName' | 'studentCode' | 'alwaysBreakReady'>>
+    payload: Partial<
+      Pick<
+        StudentProfile,
+        'lastName' | 'firstName' | 'fullName' | 'studentCode' | 'alwaysBreakReady'
+      >
+    >
   ) {
     return request<StudentProfile>(`/api/students/${id}`, {
       method: 'PUT',
@@ -409,7 +418,11 @@ export const api = {
     );
   },
 
-  createModule(payload: Omit<IC3ModuleRecord, 'id' | 'orderIndex'>) {
+  createModule(
+    payload: Omit<IC3ModuleRecord, 'id' | 'orderIndex' | 'isEnabled'> & {
+      isEnabled?: boolean;
+    }
+  ) {
     return request<IC3ModuleRecord>('/api/modules', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -418,7 +431,9 @@ export const api = {
 
   updateModule(
     id: string,
-    payload: Partial<Pick<IC3ModuleRecord, 'level' | 'title' | 'description'>>
+    payload: Partial<
+      Pick<IC3ModuleRecord, 'level' | 'title' | 'description' | 'isEnabled'>
+    >
   ) {
     return request<IC3ModuleRecord>(`/api/modules/${id}`, {
       method: 'PUT',

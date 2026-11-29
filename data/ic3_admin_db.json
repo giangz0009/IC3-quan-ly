@@ -52,7 +52,9 @@
       "passwordHash": "dogiahuy",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Đỗ Gia",
+      "firstName": "Huy"
     },
     {
       "id": "st_6a1_02",
@@ -62,7 +64,9 @@
       "passwordHash": "an2026",
       "isCustomPassword": true,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Nguyễn Văn",
+      "firstName": "An"
     },
     {
       "id": "st_6a1_03",
@@ -72,7 +76,9 @@
       "passwordHash": "tranminhthu",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Trần Minh",
+      "firstName": "Thư"
     },
     {
       "id": "st_6a1_04",
@@ -82,7 +88,9 @@
       "passwordHash": "lehoangphuc",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Lê Hoàng",
+      "firstName": "Phúc"
     },
     {
       "id": "st_6a1_05",
@@ -92,7 +100,9 @@
       "passwordHash": "phambaongoc",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Phạm Bảo",
+      "firstName": "Ngọc"
     },
     {
       "id": "st_6a1_demo",
@@ -102,7 +112,9 @@
       "passwordHash": "taikhoankiemthugiailao",
       "isCustomPassword": false,
       "alwaysBreakReady": true,
-      "createdAt": "2026-09-08T08:00:00.000Z"
+      "createdAt": "2026-09-08T08:00:00.000Z",
+      "lastName": "Tài khoản Kiểm thử Giải",
+      "firstName": "lao"
     },
     {
       "id": "st_6a2_01",
@@ -112,7 +124,9 @@
       "passwordHash": "voquockhanh",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-09T08:00:00.000Z"
+      "createdAt": "2026-09-09T08:00:00.000Z",
+      "lastName": "Võ Quốc",
+      "firstName": "Khánh"
     },
     {
       "id": "st_6a2_02",
@@ -122,7 +136,9 @@
       "passwordHash": "vyic3",
       "isCustomPassword": true,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-09T08:00:00.000Z"
+      "createdAt": "2026-09-09T08:00:00.000Z",
+      "lastName": "Đặng Thảo",
+      "firstName": "Vy"
     },
     {
       "id": "st_7a1_01",
@@ -132,7 +148,9 @@
       "passwordHash": "huynhducthinh",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-10T08:00:00.000Z"
+      "createdAt": "2026-09-10T08:00:00.000Z",
+      "lastName": "Huỳnh Đức",
+      "firstName": "Thịnh"
     },
     {
       "id": "st_7a1_02",
@@ -142,7 +160,9 @@
       "passwordHash": "buiphuonglinh",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-10T08:00:00.000Z"
+      "createdAt": "2026-09-10T08:00:00.000Z",
+      "lastName": "Bùi Phương",
+      "firstName": "Linh"
     },
     {
       "id": "st_8a1_01",
@@ -152,7 +172,9 @@
       "passwordHash": "ngotantai",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-11T08:00:00.000Z"
+      "createdAt": "2026-09-11T08:00:00.000Z",
+      "lastName": "Ngô Tấn",
+      "firstName": "Tài"
     },
     {
       "id": "st_8a1_02",
@@ -162,7 +184,9 @@
       "passwordHash": "duongkhanhlinh",
       "isCustomPassword": false,
       "alwaysBreakReady": false,
-      "createdAt": "2026-09-11T08:00:00.000Z"
+      "createdAt": "2026-09-11T08:00:00.000Z",
+      "lastName": "Dương Khánh",
+      "firstName": "Linh"
     }
   ],
   "teachers": [
@@ -201,7 +225,8 @@
       "level": "LV1",
       "title": "Máy tính căn bản (LV1)",
       "description": "Phần cứng, bộ nhớ, thiết bị ngoại vi, hệ điều hành Windows và quản lý tệp tin.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "mod_lv2",
@@ -209,7 +234,8 @@
       "level": "LV2",
       "title": "Ứng dụng chủ chốt (LV2)",
       "description": "Microsoft Word, Excel, PowerPoint, định dạng văn bản, hàm tính toán và trình chiếu.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "mod_lv3",
@@ -217,7 +243,8 @@
       "level": "LV3",
       "title": "Level (LV3)",
       "description": "",
-      "orderIndex": 3
+      "orderIndex": 3,
+      "isEnabled": true
     }
   ],
   "knowledgeCategories": [
@@ -227,7 +254,8 @@
       "code": "GM",
       "title": "Nhóm GM — Chuẩn GMetrix",
       "description": "Kiến thức nền tảng và dạng bài bám sát cấu trúc đề thi chuẩn GMetrix.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "cat_lv1_ot",
@@ -235,7 +263,8 @@
       "code": "OT",
       "title": "Nhóm OT — Chuyên đề Ôn tập",
       "description": "Chuyên đề ôn luyện mở rộng, bổ sung và tổng hợp theo từng phần.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "cat_lv2_gm",
@@ -243,7 +272,8 @@
       "code": "GM",
       "title": "Nhóm GM — Chuẩn GMetrix",
       "description": "Thực hành Word, Excel, PowerPoint theo chuẩn đề thi GMetrix.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "cat_lv2_ot",
@@ -251,7 +281,8 @@
       "code": "OT",
       "title": "Nhóm OT — Chuyên đề Ôn tập",
       "description": "Ôn tập công thức, định dạng và xử lý tình huống văn phòng.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "cat_lv3_gm",
@@ -259,7 +290,8 @@
       "code": "GM",
       "title": "Nhóm GM — Chuẩn GMetrix",
       "description": "Trình duyệt, Email, mạng xã hội và an toàn số theo chuẩn GMetrix.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "cat_lv3_ot",
@@ -267,7 +299,8 @@
       "code": "OT",
       "title": "Nhóm OT — Chuyên đề Ôn tập",
       "description": "Chuyên đề ôn luyện mở rộng, bổ sung và tổng hợp theo từng phần.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     }
   ],
   "knowledgeParts": [
@@ -279,7 +312,8 @@
       "code": "GM1",
       "title": "Phần cứng & Bộ nhớ máy tính",
       "description": "CPU, RAM, ROM, thiết bị nhập xuất và cổng kết nối.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv1_gm2",
@@ -289,7 +323,8 @@
       "code": "GM2",
       "title": "Hệ điều hành & Quản lý tệp",
       "description": "Tệp tin, thư mục, phím tắt và cấu hình Windows.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "part_lv1_gm3",
@@ -299,7 +334,8 @@
       "code": "GM3",
       "title": "Bảo trì Hệ thống & Sao lưu Dữ liệu",
       "description": "Sao lưu đám mây, cập nhật hệ điều hành và dọn dẹp ổ đĩa.",
-      "orderIndex": 3
+      "orderIndex": 3,
+      "isEnabled": true
     },
     {
       "id": "part_lv1_ot1",
@@ -309,7 +345,8 @@
       "code": "OT1",
       "title": "Tổng hợp Phần cứng & Lưu trữ",
       "description": "Bài tập phân biệt bộ nhớ và đơn vị đo dữ liệu.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv2_gm1",
@@ -319,7 +356,8 @@
       "code": "GM1",
       "title": "Soạn thảo văn bản Microsoft Word",
       "description": "Thanh Ribbon, định dạng đoạn văn, bảng biểu và in ấn.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv2_gm2",
@@ -329,7 +367,8 @@
       "code": "GM2",
       "title": "Microsoft Excel & Hàm tính toán",
       "description": "Merge & Center, hàm COUNT, COUNTA, SUM, AVERAGE.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "part_lv2_ot1",
@@ -339,7 +378,8 @@
       "code": "OT1",
       "title": "Bảng tính Microsoft Excel",
       "description": "Địa chỉ ô, hàm SUM/AVERAGE/IF và biểu đồ.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv2_ot2",
@@ -349,7 +389,8 @@
       "code": "OT2",
       "title": "Hàm nâng cao & Định dạng trang in Excel",
       "description": "Hàm IF, VLOOKUP cơ bản, thiết lập vùng in và tiêu đề lặp lại.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     },
     {
       "id": "part_lv3_gm1",
@@ -359,7 +400,8 @@
       "code": "GM1",
       "title": "Internet, HTTPS & An toàn số",
       "description": "Giao thức bảo mật, nhận diện lừa đảo và gửi Email.",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv3_ot1",
@@ -369,7 +411,8 @@
       "code": "OT1",
       "title": "Phòng chống Lừa đảo (Phishing) & Công dân số",
       "description": "Nhận diện email giả mạo và bảo mật 2 lớp (2FA).",
-      "orderIndex": 1
+      "orderIndex": 1,
+      "isEnabled": true
     },
     {
       "id": "part_lv3_ot2",
@@ -379,7 +422,8 @@
       "code": "OT2",
       "title": "Dấu chân số & Bản quyền nội dung số",
       "description": "Creative Commons, trích dẫn nguồn và bảo vệ quyền riêng tư.",
-      "orderIndex": 2
+      "orderIndex": 2,
+      "isEnabled": true
     }
   ],
   "questions": [

@@ -29,10 +29,12 @@ import {
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
   isStudentBreakUnlocked,
+  joinStudentFullName,
   normalizeAdminRole,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  resolveStudentNameParts,
 } from '../src/utils/ic3Rules.js';
 import {
   buildFullDatabaseSupabasePayload,
@@ -796,7 +798,9 @@ export async function createStudentOnSupabase(
   client: SupabaseClient,
   input: {
     classId: string;
-    fullName: string;
+    lastName?: string;
+    firstName?: string;
+    fullName?: string;
     studentCode: string;
     alwaysBreakReady?: boolean;
   }
@@ -829,21 +833,32 @@ export async function createStudentOnSupabase(
     );
   }
 
-  const trimmedName = input.fullName.trim();
+  const nameParts = resolveStudentNameParts({
+    lastName: input.lastName,
+    firstName: input.firstName,
+    fullName: input.fullName,
+  });
   const student: StudentProfile = {
     id: makeId('st'),
     classId: input.classId,
-    fullName: trimmedName,
+    lastName: nameParts.lastName,
+    firstName: nameParts.firstName,
+    fullName: nameParts.fullName,
     studentCode: trimmedCode,
-    passwordHash: normalizeVietnamesePassword(trimmedName),
+    passwordHash: normalizeVietnamesePassword(nameParts.fullName),
     isCustomPassword: false,
     alwaysBreakReady: Boolean(input.alwaysBreakReady),
     createdAt: new Date().toISOString(),
   };
 
-  const { error: insErr } = await client
-    .from('students')
-    .insert(mapStudentToRow(student));
+  const fullRow = mapStudentToRow(student);
+  const { error: insErr } = await client.from('students').insert(fullRow);
+  if (insErr && isMissingColumnError(insErr)) {
+    const { last_name: _ln, first_name: _fn, ...legacyRow } = fullRow;
+    const { error: legacyErr } = await client.from('students').insert(legacyRow);
+    assertNoError(legacyErr, 'Lỗi thêm học sinh lên Supabase');
+    return student;
+  }
   assertNoError(insErr, 'Lỗi thêm học sinh lên Supabase');
   return student;
 }
@@ -852,6 +867,8 @@ export async function batchCreateStudentsOnSupabase(
   client: SupabaseClient,
   classId: string,
   rows: Array<{
+    lastName?: unknown;
+    firstName?: unknown;
     fullName?: unknown;
     studentCode?: unknown;
     alwaysBreakReady?: unknown;
@@ -883,8 +900,12 @@ export async function batchCreateStudentsOnSupabase(
   const skipped: string[] = [];
 
   for (const row of rows) {
-    const fullName = String(row.fullName ?? '').trim();
-    if (!fullName) continue;
+    const nameParts = resolveStudentNameParts({
+      lastName: row.lastName,
+      firstName: row.firstName,
+      fullName: row.fullName,
+    });
+    if (!nameParts.fullName) continue;
 
     const explicitCode = String(row.studentCode ?? '').trim().toUpperCase();
     let studentCode = explicitCode;
@@ -902,9 +923,11 @@ export async function batchCreateStudentsOnSupabase(
     created.push({
       id: makeId('st'),
       classId,
-      fullName,
+      lastName: nameParts.lastName,
+      firstName: nameParts.firstName,
+      fullName: nameParts.fullName,
       studentCode,
-      passwordHash: normalizeVietnamesePassword(fullName),
+      passwordHash: normalizeVietnamesePassword(nameParts.fullName),
       isCustomPassword: false,
       alwaysBreakReady: false,
       createdAt: new Date().toISOString(),
@@ -912,9 +935,18 @@ export async function batchCreateStudentsOnSupabase(
   }
 
   if (created.length > 0) {
-    const { error: insErr } = await client
-      .from('students')
-      .insert(created.map(mapStudentToRow));
+    const mappedRows = created.map(mapStudentToRow);
+    const { error: insErr } = await client.from('students').insert(mappedRows);
+    if (insErr && isMissingColumnError(insErr)) {
+      const legacyRows = mappedRows.map(
+        ({ last_name: _ln, first_name: _fn, ...rest }) => rest
+      );
+      const { error: legacyErr } = await client
+        .from('students')
+        .insert(legacyRows);
+      assertNoError(legacyErr, 'Lỗi nhập hàng loạt học sinh lên Supabase');
+      return { created, skipped };
+    }
     assertNoError(insErr, 'Lỗi nhập hàng loạt học sinh lên Supabase');
   }
 
@@ -925,6 +957,8 @@ export async function updateStudentOnSupabase(
   client: SupabaseClient,
   id: string,
   input: {
+    lastName?: string;
+    firstName?: string;
     fullName?: string;
     studentCode?: string;
     alwaysBreakReady?: boolean;
@@ -941,8 +975,27 @@ export async function updateStudentOnSupabase(
   }
 
   const student = mapStudentRowToDomain(existing as Record<string, unknown>);
-  if (input.fullName && input.fullName.trim()) {
-    student.fullName = input.fullName.trim();
+  if (typeof input.lastName === 'string' || typeof input.firstName === 'string') {
+    const nextLast =
+      typeof input.lastName === 'string' ? input.lastName.trim() : student.lastName;
+    const nextFirst =
+      typeof input.firstName === 'string'
+        ? input.firstName.trim()
+        : student.firstName;
+    const joined = joinStudentFullName(nextLast, nextFirst);
+    if (joined) {
+      student.lastName = nextLast;
+      student.firstName = nextFirst;
+      student.fullName = joined;
+      if (!student.isCustomPassword) {
+        student.passwordHash = normalizeVietnamesePassword(student.fullName);
+      }
+    }
+  } else if (input.fullName && input.fullName.trim()) {
+    const resolved = resolveStudentNameParts({ fullName: input.fullName });
+    student.lastName = resolved.lastName;
+    student.firstName = resolved.firstName;
+    student.fullName = resolved.fullName;
     if (!student.isCustomPassword) {
       student.passwordHash = normalizeVietnamesePassword(student.fullName);
     }
@@ -954,15 +1007,27 @@ export async function updateStudentOnSupabase(
     student.alwaysBreakReady = input.alwaysBreakReady;
   }
 
+  const updatePayload = {
+    last_name: student.lastName,
+    first_name: student.firstName,
+    full_name: student.fullName,
+    student_code: student.studentCode,
+    password_hash: student.passwordHash,
+    always_break_ready: student.alwaysBreakReady,
+  };
   const { error: updErr } = await client
     .from('students')
-    .update({
-      full_name: student.fullName,
-      student_code: student.studentCode,
-      password_hash: student.passwordHash,
-      always_break_ready: student.alwaysBreakReady,
-    })
+    .update(updatePayload)
     .eq('id', id);
+  if (updErr && isMissingColumnError(updErr)) {
+    const { last_name: _ln, first_name: _fn, ...legacyUpdate } = updatePayload;
+    const { error: legacyErr } = await client
+      .from('students')
+      .update(legacyUpdate)
+      .eq('id', id);
+    assertNoError(legacyErr, 'Lỗi cập nhật học sinh trên Supabase');
+    return student;
+  }
   assertNoError(updErr, 'Lỗi cập nhật học sinh trên Supabase');
   return student;
 }
@@ -1052,7 +1117,7 @@ async function ensureModuleParentRaw(
     .from('ic3_modules')
     .select('id', { count: 'exact', head: true });
   const cleanLevel = level.trim().toUpperCase() || moduleCode.toUpperCase();
-  const { error } = await client.from('ic3_modules').upsert(
+  let { error } = await client.from('ic3_modules').upsert(
     {
       id: makeId('mod'),
       code: moduleCode,
@@ -1060,9 +1125,24 @@ async function ensureModuleParentRaw(
       title: `Mô-đun ${cleanLevel}`,
       description: '',
       order_index: (count ?? 0) + 1,
+      is_enabled: true,
     },
     { onConflict: 'code', ignoreDuplicates: true }
   );
+  if (isMissingColumnError(error)) {
+    const fallback = await client.from('ic3_modules').upsert(
+      {
+        id: makeId('mod'),
+        code: moduleCode,
+        level: cleanLevel,
+        title: `Mô-đun ${cleanLevel}`,
+        description: '',
+        order_index: (count ?? 0) + 1,
+      },
+      { onConflict: 'code', ignoreDuplicates: true }
+    );
+    error = fallback.error;
+  }
   assertNoError(error, 'Lỗi tự tạo Mô-đun cha trên Supabase');
 }
 
@@ -1210,6 +1290,7 @@ export async function createModuleOnSupabase(
     );
   }
 
+  const isEnabled = typeof input.isEnabled === 'boolean' ? input.isEnabled : true;
   const created: IC3ModuleRecord = {
     id: makeId('mod'),
     code: rawCode,
@@ -1217,16 +1298,35 @@ export async function createModuleOnSupabase(
     title,
     description: String(input.description ?? '').trim(),
     orderIndex: (existingRows ?? []).length + 1,
+    isEnabled,
   };
 
-  const { error: insErr } = await client.from('ic3_modules').insert({
+  let { error: insErr } = await client.from('ic3_modules').insert({
     id: created.id,
     code: created.code,
     level: created.level,
     title: created.title,
     description: created.description,
     order_index: created.orderIndex,
+    is_enabled: created.isEnabled,
   });
+  if (isMissingColumnError(insErr)) {
+    if (!created.isEnabled) {
+      throw new SupabaseStoreError(
+        400,
+        'CSDL Supabase chưa có cột is_enabled trên bảng ic3_modules. Vui lòng chạy lệnh SQL: alter table public.ic3_modules add column if not exists is_enabled boolean not null default true;'
+      );
+    }
+    const fallback = await client.from('ic3_modules').insert({
+      id: created.id,
+      code: created.code,
+      level: created.level,
+      title: created.title,
+      description: created.description,
+      order_index: created.orderIndex,
+    });
+    insErr = fallback.error;
+  }
   assertNoError(insErr, 'Lỗi thêm Mô-đun lên Supabase');
   return created;
 }
@@ -1253,6 +1353,10 @@ export async function updateModuleOnSupabase(
     title: String(existingRow.title),
     description: String(existingRow.description ?? ''),
     orderIndex: Number(existingRow.order_index ?? 1),
+    isEnabled:
+      existingRow.is_enabled === undefined || existingRow.is_enabled === null
+        ? true
+        : Boolean(existingRow.is_enabled),
   };
 
   const nextLevel =
@@ -1274,6 +1378,8 @@ export async function updateModuleOnSupabase(
   }
 
   const levelChanged = nextLevel !== mod.level;
+  const nextEnabled =
+    typeof input.isEnabled === 'boolean' ? input.isEnabled : mod.isEnabled;
   const updated: IC3ModuleRecord = {
     ...mod,
     level: nextLevel,
@@ -1282,16 +1388,28 @@ export async function updateModuleOnSupabase(
       input.description !== undefined
         ? String(input.description).trim()
         : mod.description,
+    isEnabled: nextEnabled,
   };
+
+  const updatePayload: Record<string, unknown> = {
+    level: updated.level,
+    title: updated.title,
+    description: updated.description,
+  };
+  if (typeof input.isEnabled === 'boolean') {
+    updatePayload.is_enabled = nextEnabled;
+  }
 
   const { error: updErr } = await client
     .from('ic3_modules')
-    .update({
-      level: updated.level,
-      title: updated.title,
-      description: updated.description,
-    })
+    .update(updatePayload)
     .eq('id', id);
+  if (isMissingColumnError(updErr) && typeof input.isEnabled === 'boolean') {
+    throw new SupabaseStoreError(
+      400,
+      'CSDL Supabase chưa có cột is_enabled trên bảng ic3_modules. Vui lòng chạy lệnh SQL: alter table public.ic3_modules add column if not exists is_enabled boolean not null default true;'
+    );
+  }
   assertNoError(updErr, 'Lỗi cập nhật Mô-đun trên Supabase');
 
   if (levelChanged) {
@@ -3424,7 +3542,7 @@ export async function testSupabaseConnectionOnServer(
     {
       table: 'ic3_modules',
       label: 'Mô-đun IC3 (LV1, LV2...)',
-      selectCols: 'id, code, level',
+      selectCols: 'id, code, level, is_enabled',
       localCount: referenceDb?.modules?.length ?? null,
     },
     {

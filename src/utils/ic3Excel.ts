@@ -12,6 +12,7 @@ import {
   parseClassesTabularRows,
   parseQuestionBankTabularRows,
   parseStudentsTabularRows,
+  resolveStudentNameParts,
   type ParsedClassRow,
   type ParsedStudentRow,
   type QuestionBankExportPackage,
@@ -631,7 +632,8 @@ export function buildStudentsExcelBuffer(
   const wb = XLSX.utils.book_new();
   const headers = [
     'Mã HS',
-    'Họ và tên',
+    'Họ',
+    'Tên',
     'Mật khẩu hiện hành',
     'Trạng thái mật khẩu',
     'Giải lao demo',
@@ -641,21 +643,26 @@ export function buildStudentsExcelBuffer(
 
   const matrix: unknown[][] = [
     headers,
-    ...students.map((st) => [
-      st.studentCode,
-      st.fullName,
-      st.passwordHash || normalizeVietnamesePassword(st.fullName),
-      st.isCustomPassword ? 'Đã tự đổi' : 'Mặc định',
-      st.alwaysBreakReady ? 'Có' : 'Không',
-      className,
-      schoolName,
-    ]),
+    ...students.map((st) => {
+      const nameParts = resolveStudentNameParts(st);
+      return [
+        st.studentCode,
+        nameParts.lastName,
+        nameParts.firstName,
+        st.passwordHash || normalizeVietnamesePassword(nameParts.fullName),
+        st.isCustomPassword ? 'Đã tự đổi' : 'Mặc định',
+        st.alwaysBreakReady ? 'Có' : 'Không',
+        className,
+        schoolName,
+      ];
+    }),
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(matrix);
   ws['!cols'] = [
     { wch: 16 },
-    { wch: 28 },
+    { wch: 22 },
+    { wch: 14 },
     { wch: 22 },
     { wch: 20 },
     { wch: 16 },
@@ -669,12 +676,13 @@ export function buildStudentsExcelBuffer(
     ['1. Sheet dữ liệu chính là "DanhSachHocSinh".'],
     ['2. Khi nhập danh sách học sinh vào lớp:'],
     ['Cột', 'Bắt buộc', 'Mô tả & Quy ước tự động'],
-    ['Họ và tên', 'Bắt buộc', 'Họ và tên đầy đủ của học sinh (mỗi học sinh một dòng).'],
+    ['Họ', 'Khuyến nghị', 'Họ và tên đệm của học sinh (VD: Nguyễn Hoàng).'],
+    ['Tên', 'Bắt buộc', 'Tên riêng của học sinh (VD: Nam). Hệ thống vẫn tương thích nếu tệp cũ chỉ có cột "Họ và tên".'],
     ['Mã HS', 'Tự động', 'Hệ thống tự động đánh Mã HS nối tiếp theo lớp (VD: 6A1-06, 6A1-07...), giáo viên không cần nhập.'],
-    ['Mật khẩu mặc định', 'Tự động', 'Tự động sinh từ họ tên viết thường không dấu, bỏ khoảng trắng (vd: Đỗ Gia Huy -> dogiahuy).'],
+    ['Mật khẩu mặc định', 'Tự động', 'Tự động sinh từ Họ + Tên viết thường không dấu, bỏ khoảng trắng (vd: Đỗ Gia Huy -> dogiahuy).'],
     ['Giải lao demo', 'Mặc định Không', 'Tự động đặt ở chế độ mặc định (Theo nhiệm vụ).'],
   ]);
-  wsGuide['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 80 }];
+  wsGuide['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 84 }];
   XLSX.utils.book_append_sheet(wb, wsGuide, 'HuongDan');
 
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
@@ -684,21 +692,21 @@ export function buildStudentsExcelBuffer(
 export function buildStudentsSampleExcelBuffer(className = '6A1'): Uint8Array {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([
-    ['Họ và tên'],
-    ['Nguyễn Hoàng Nam'],
-    ['Trần Ngọc Hân'],
-    ['Lê Minh Khôi'],
+    ['Họ', 'Tên'],
+    ['Nguyễn Hoàng', 'Nam'],
+    ['Trần Ngọc', 'Hân'],
+    ['Lê Minh', 'Khôi'],
   ]);
-  ws['!cols'] = [{ wch: 32 }];
+  ws['!cols'] = [{ wch: 24 }, { wch: 16 }];
   XLSX.utils.book_append_sheet(wb, ws, 'DanhSachHocSinh');
 
   const wsGuide = XLSX.utils.aoa_to_sheet([
     [`HƯỚNG DẪN TẠO FILE NHẬP HỌC SINH LỚP ${className} (.xlsx)`],
-    ['- Chỉ cần điền danh sách Họ và tên vào cột "Họ và tên" trong sheet "DanhSachHocSinh" (mỗi học sinh một dòng).'],
+    ['- Điền danh sách vào 2 cột "Họ" (họ và tên đệm) và "Tên" trong sheet "DanhSachHocSinh" (mỗi học sinh một dòng).'],
     [`- Mã học sinh sẽ được hệ thống tự động đánh nối tiếp theo tên lớp (VD: ${className}-01, ${className}-02...).`],
-    ['- Mật khẩu mặc định tự động tạo từ họ tên viết thường không dấu, bỏ khoảng trắng; Giải lao demo đặt về mặc định.'],
+    ['- Mật khẩu mặc định tự động tạo từ Họ + Tên viết thường không dấu, bỏ khoảng trắng; Giải lao demo đặt về mặc định.'],
   ]);
-  wsGuide['!cols'] = [{ wch: 92 }];
+  wsGuide['!cols'] = [{ wch: 94 }];
   XLSX.utils.book_append_sheet(wb, wsGuide, 'HuongDan');
 
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;

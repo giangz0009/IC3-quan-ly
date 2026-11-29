@@ -5,6 +5,7 @@ import {
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
+  buildRandomQuestionSetPayload,
   buildReorderedPartUpdates,
   calculateIC3Score,
   canBatchToggleKnowledgeParts,
@@ -13,7 +14,9 @@ import {
   evaluateTaskCompletion,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
+  extractQuestionSearchFields,
   filterClassesByGradeAndQuery,
+  filterIC3ModulesByReadiness,
   filterKnowledgeCategoriesByReadiness,
   filterKnowledgePartsByReadiness,
   filterSchools,
@@ -26,7 +29,9 @@ import {
   formatSubmissionsToCsv,
   formatSupabaseLoadingStatus,
   generateNextStudentCode,
+  getCategoriesForModuleWithVirtuals,
   getDefaultInstructionForQuestionType,
+  getEligibleQuestionsForRandomSet,
   getHotspotTargetCenter,
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
@@ -34,12 +39,15 @@ import {
   getTeacherPermissionDetails,
   getTeacherPermissions,
   gradeQuestion,
+  isIC3ModuleEnabled,
   isKnowledgeCategoryEnabled,
   isKnowledgePartEnabled,
   isPassingIC3Score,
   isSafeRemoteSupabaseUrl,
   isStudentBreakUnlocked,
+  joinStudentFullName,
   mapSupabaseRowToAdminTeacher,
+  matchQuestionByKeyword,
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
@@ -52,12 +60,17 @@ import {
   parseStudentsCsv,
   parseStudentsTabularRows,
   pickQuestionsBySelectedIds,
+  pickRandomQuestions,
   rankBattleParticipants,
+  resolveStudentNameParts,
   resolveToastVariant,
+  searchQuestionsByKeyword,
   shouldUploadHotspotFileOnSave,
   shouldUploadQuestionImageOnSave,
   sliceQuestionsByOrderRange,
+  splitVietnameseFullName,
   summarizeClassStudentStats,
+  summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
   summarizeKnowledgePartReadiness,
   summarizeSchoolHierarchyStats,
@@ -345,13 +358,19 @@ test('parseStudentsCsv and formatSubmissionsToCsv handle Vietnamese data and aut
     '6A1-06'
   );
 
-  const csv = 'Họ tên,Mã HS\nĐỗ Gia Huy,MANUAL-99\nLê Minh Anh,';
+  const csv = 'Họ,Tên,Mã HS\nĐỗ Gia,Huy,MANUAL-99\nLê Minh,Anh,';
   const parsed = parseStudentsCsv(csv, '6A1', ['6A1-05']);
   assert.equal(parsed.errors.length, 0);
   assert.equal(parsed.rows.length, 2);
+  assert.equal(parsed.rows[0].lastName, 'Đỗ Gia');
+  assert.equal(parsed.rows[0].firstName, 'Huy');
+  assert.equal(parsed.rows[0].fullName, 'Đỗ Gia Huy');
   assert.equal(parsed.rows[0].studentCode, '6A1-06');
   assert.equal(parsed.rows[0].defaultPassword, 'dogiahuy');
   assert.equal(parsed.rows[0].alwaysBreakReady, false);
+  assert.equal(parsed.rows[1].lastName, 'Lê Minh');
+  assert.equal(parsed.rows[1].firstName, 'Anh');
+  assert.equal(parsed.rows[1].fullName, 'Lê Minh Anh');
   assert.equal(parsed.rows[1].studentCode, '6A1-07');
   assert.equal(parsed.rows[1].defaultPassword, 'leminhanh');
   assert.equal(parsed.rows[1].alwaysBreakReady, false);
@@ -1046,6 +1065,8 @@ test('Schools -> Classes -> Students hierarchy summary and filter helpers work a
     {
       id: 'st1',
       classId: 'c1',
+      lastName: 'Đỗ Gia',
+      firstName: 'Huy',
       fullName: 'Đỗ Gia Huy',
       studentCode: '6A1-01',
       passwordHash: 'dogiahuy',
@@ -1056,6 +1077,8 @@ test('Schools -> Classes -> Students hierarchy summary and filter helpers work a
     {
       id: 'st2',
       classId: 'c1',
+      lastName: 'Lê Minh',
+      firstName: 'Anh',
       fullName: 'Lê Minh Anh',
       studentCode: '6A1-02',
       passwordHash: 'custom123',
@@ -1066,6 +1089,8 @@ test('Schools -> Classes -> Students hierarchy summary and filter helpers work a
     {
       id: 'st3',
       classId: 'c3',
+      lastName: 'Trần Bảo',
+      firstName: 'An',
       fullName: 'Trần Bảo An',
       studentCode: '8A1-01',
       passwordHash: 'tranbaoan',
@@ -1101,6 +1126,8 @@ test('Schools -> Classes -> Students hierarchy summary and filter helpers work a
   assert.equal(filterStudentsByStatusAndQuery(c1Students, 'custom_pw', '').length, 1);
   assert.equal(filterStudentsByStatusAndQuery(c1Students, 'break_ready', '').length, 1);
   assert.equal(filterStudentsByStatusAndQuery(c1Students, 'all', '6a1-01').length, 1);
+  assert.equal(filterStudentsByStatusAndQuery(c1Students, 'all', 'Đỗ Gia').length, 1);
+  assert.equal(filterStudentsByStatusAndQuery(c1Students, 'all', 'Huy').length, 1);
 });
 
 test('Question Bank JSON/CSV export, RFC-4180 round-trip, simple CSV import, validation, and merge/replace work accurately', () => {
@@ -1112,6 +1139,7 @@ test('Question Bank JSON/CSV export, RFC-4180 round-trip, simple CSV import, val
       title: 'Máy tính cơ bản',
       description: 'Desc CF',
       orderIndex: 1,
+      isEnabled: true,
     },
     {
       id: 'mod_ka',
@@ -1120,6 +1148,7 @@ test('Question Bank JSON/CSV export, RFC-4180 round-trip, simple CSV import, val
       title: 'Ứng dụng chính',
       description: 'Desc KA',
       orderIndex: 2,
+      isEnabled: true,
     },
   ];
   const sampleCategories = [
@@ -1364,6 +1393,8 @@ test('normalizeSchoolClassGrade, parseClassesCsv, and formatClassesToCsv work ac
       {
         id: 'st1',
         classId: 'c1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
         fullName: 'Đỗ Gia Huy',
         studentCode: '6A1-01',
         passwordHash: 'dogiahuy',
@@ -1378,8 +1409,35 @@ test('normalizeSchoolClassGrade, parseClassesCsv, and formatClassesToCsv work ac
   assert.equal(outCsv.includes('6A1,Khối 6,1,0,1,THCS Nguyễn Du'), true);
 });
 
-test('parseStudentsTabularRows and formatStudentsToCsv auto-generate sequential codes and default break flag to false', () => {
-  const parsed = parseStudentsTabularRows(
+test('parseStudentsTabularRows and formatStudentsToCsv support separate Họ and Tên columns plus legacy single-column fallback', () => {
+  const splitParsed = parseStudentsTabularRows(
+    [
+      ['Họ', 'Tên'],
+      ['Nguyễn Hoàng', 'Nam'],
+      ['Trần Ngọc', 'Hân'],
+    ],
+    '6A1',
+    ['6A1-05']
+  );
+  assert.equal(splitParsed.errors.length, 0);
+  assert.deepEqual(splitParsed.rows[0], {
+    lastName: 'Nguyễn Hoàng',
+    firstName: 'Nam',
+    fullName: 'Nguyễn Hoàng Nam',
+    studentCode: '6A1-06',
+    defaultPassword: 'nguyenhoangnam',
+    alwaysBreakReady: false,
+  });
+  assert.deepEqual(splitParsed.rows[1], {
+    lastName: 'Trần Ngọc',
+    firstName: 'Hân',
+    fullName: 'Trần Ngọc Hân',
+    studentCode: '6A1-07',
+    defaultPassword: 'tranngochan',
+    alwaysBreakReady: false,
+  });
+
+  const legacyParsed = parseStudentsTabularRows(
     [
       ['Mã HS', 'Họ và tên', 'Giải lao demo'],
       ['CUSTOM-1', 'Nguyễn Văn An', 'Có'],
@@ -1388,16 +1446,20 @@ test('parseStudentsTabularRows and formatStudentsToCsv auto-generate sequential 
     '6A1',
     ['6A1-05', 'DEMO-BREAK']
   );
-  assert.equal(parsed.errors.length, 0);
-  assert.equal(parsed.warnings.length, 0);
-  assert.equal(parsed.rows.length, 2);
-  assert.deepEqual(parsed.rows[0], {
+  assert.equal(legacyParsed.errors.length, 0);
+  assert.equal(legacyParsed.warnings.length, 0);
+  assert.equal(legacyParsed.rows.length, 2);
+  assert.deepEqual(legacyParsed.rows[0], {
+    lastName: 'Nguyễn Văn',
+    firstName: 'An',
     fullName: 'Nguyễn Văn An',
     studentCode: '6A1-06',
     defaultPassword: 'nguyenvanan',
     alwaysBreakReady: false,
   });
-  assert.deepEqual(parsed.rows[1], {
+  assert.deepEqual(legacyParsed.rows[1], {
+    lastName: 'Lê Thị',
+    firstName: 'Bình',
     fullName: 'Lê Thị Bình',
     studentCode: '6A1-07',
     defaultPassword: 'lethibinh',
@@ -1411,6 +1473,8 @@ test('parseStudentsTabularRows and formatStudentsToCsv auto-generate sequential 
   );
   assert.equal(singleColParsed.errors.length, 0);
   assert.equal(singleColParsed.rows[0].studentCode, '6A1-07');
+  assert.equal(singleColParsed.rows[0].lastName, 'Trần Ngọc');
+  assert.equal(singleColParsed.rows[0].firstName, 'Hân');
   assert.equal(singleColParsed.rows[1].studentCode, '6A1-08');
   assert.equal(singleColParsed.rows[0].alwaysBreakReady, false);
 
@@ -1419,6 +1483,8 @@ test('parseStudentsTabularRows and formatStudentsToCsv auto-generate sequential 
       {
         id: 'st1',
         classId: 'c1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
         fullName: 'Đỗ Gia Huy',
         studentCode: '6A1-01',
         passwordHash: 'custom123',
@@ -1431,8 +1497,9 @@ test('parseStudentsTabularRows and formatStudentsToCsv auto-generate sequential 
     'THCS Nguyễn Du'
   );
   assert.equal(csvOut.startsWith('\uFEFF'), true);
+  assert.equal(csvOut.includes('Mã HS,Họ,Tên,Mật khẩu hiện hành'), true);
   assert.equal(
-    csvOut.includes('6A1-01,Đỗ Gia Huy,custom123,Đã tự đổi,Có,6A1,THCS Nguyễn Du'),
+    csvOut.includes('6A1-01,Đỗ Gia,Huy,custom123,Đã tự đổi,Có,6A1,THCS Nguyễn Du'),
     true
   );
 });
@@ -1784,4 +1851,516 @@ test('canBatchToggleKnowledgeParts computes bulk enable/disable availability acc
   );
 });
 
+test('IC3 module readiness helpers summarize, filter, and preserve is_enabled in payloads', () => {
+  const modules = [
+    {
+      id: 'mod_lv1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản (LV1)',
+      description: 'Phần cứng, hệ điều hành',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'mod_lv2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'Ứng dụng chủ chốt (LV2)',
+      description: 'Word, Excel, PowerPoint',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'mod_lv3',
+      code: 'living_online',
+      level: 'LV3',
+      title: 'Cuộc sống trực tuyến (LV3)',
+      description: 'Internet và an toàn số',
+      orderIndex: 3,
+      isEnabled: true,
+    },
+  ];
 
+  assert.equal(isIC3ModuleEnabled({ isEnabled: true }), true);
+  assert.equal(isIC3ModuleEnabled({ isEnabled: undefined }), true);
+  assert.equal(isIC3ModuleEnabled({ isEnabled: false }), false);
+
+  assert.deepEqual(summarizeIC3ModuleReadiness(modules), {
+    total: 3,
+    enabledCount: 2,
+    disabledCount: 1,
+  });
+
+  assert.deepEqual(
+    filterIC3ModulesByReadiness(modules, 'enabled').map((m) => m.level),
+    ['LV1', 'LV3']
+  );
+  assert.deepEqual(
+    filterIC3ModulesByReadiness(modules, 'disabled').map((m) => m.level),
+    ['LV2']
+  );
+  assert.deepEqual(
+    filterIC3ModulesByReadiness(modules, 'all', 'excel').map((m) => m.level),
+    ['LV2']
+  );
+
+  const sbPayload = buildQuestionBankSupabasePayload({
+    modules,
+    knowledgeCategories: [],
+    knowledgeParts: [],
+    questions: [],
+    questionSets: [],
+  });
+  assert.equal(sbPayload.modules.find((m) => m.level === 'LV1')?.is_enabled, true);
+  assert.equal(sbPayload.modules.find((m) => m.level === 'LV2')?.is_enabled, false);
+});
+
+test('random question set helpers filter enabled modules/categories/parts and sample uniquely', () => {
+  const modules = [
+    {
+      id: 'mod_lv1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản (LV1)',
+      description: 'Phần cứng',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'mod_lv2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'Ứng dụng chủ chốt (LV2)',
+      description: 'Word/Excel',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+  ];
+  const categories = [
+    {
+      id: 'cat_lv1_gm',
+      module: 'computing_fundamentals',
+      code: 'GM',
+      title: 'Chuẩn GMetrix',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'cat_lv1_ot',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Ôn tập',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'cat_lv2_gm',
+      module: 'key_applications',
+      code: 'GM',
+      title: 'Chuẩn GMetrix LV2',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+  const parts = [
+    {
+      id: 'p_gm1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM1',
+      title: 'Phần GM1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p_gm2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM2',
+      title: 'Phần GM2',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'p_gm3',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM3',
+      title: 'Phần GM3',
+      description: '',
+      orderIndex: 3,
+      isEnabled: true,
+    },
+  ];
+  const makeQ = (
+    id: string,
+    mod: string,
+    cat: string,
+    contentCode: string,
+    order: number
+  ) => ({
+    id,
+    module: mod,
+    level: mod === 'computing_fundamentals' ? 'LV1' : 'LV2',
+    category: cat,
+    contentCode,
+    topicOrder: order,
+    topic: `Topic ${contentCode}`,
+    type: 'single' as const,
+    prompt: `Prompt ${id}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  });
+  const questions = [
+    makeQ('q1', 'computing_fundamentals', 'GM', 'GM1', 1),
+    makeQ('q2', 'computing_fundamentals', 'GM', 'GM1', 2),
+    makeQ('q3', 'computing_fundamentals', 'GM', 'GM2', 1), // part GM2 is disabled
+    makeQ('q4', 'computing_fundamentals', 'GM', 'GM3', 1),
+    makeQ('q5', 'computing_fundamentals', 'OT', 'OT1', 1), // category OT is disabled + virtual part
+    makeQ('q6', 'key_applications', 'GM', 'GM1', 1), // module LV2 is disabled
+  ];
+
+  // Virtual category TH synthesized from parts/questions is preserved too
+  const derivedCats = getCategoriesForModuleWithVirtuals(
+    'computing_fundamentals',
+    categories,
+    parts,
+    [...questions, makeQ('q7', 'computing_fundamentals', 'TH', 'TH1', 1)]
+  );
+  assert.deepEqual(
+    derivedCats.map((c) => c.code),
+    ['GM', 'OT', 'TH']
+  );
+
+  // Enabled module + enabled category excludes disabled part GM2
+  const lv1Gm = getEligibleQuestionsForRandomSet({
+    module: 'computing_fundamentals',
+    category: 'GM',
+    modules,
+    knowledgeCategories: categories,
+    knowledgeParts: parts,
+    questions,
+  });
+  assert.equal(lv1Gm.moduleEnabled, true);
+  assert.equal(lv1Gm.categoryEnabled, true);
+  assert.equal(lv1Gm.totalInScope, 4);
+  assert.equal(lv1Gm.excludedDisabledPartsCount, 1);
+  assert.deepEqual(
+    lv1Gm.eligibleQuestions.map((q) => q.id),
+    ['q1', 'q2', 'q4']
+  );
+  assert.deepEqual(lv1Gm.enabledPartCodes, ['GM1', 'GM3']);
+
+  // Disabled category returns zero eligible questions
+  const lv1Ot = getEligibleQuestionsForRandomSet({
+    module: 'computing_fundamentals',
+    category: 'OT',
+    modules,
+    knowledgeCategories: categories,
+    knowledgeParts: parts,
+    questions,
+  });
+  assert.equal(lv1Ot.categoryEnabled, false);
+  assert.equal(lv1Ot.eligibleQuestions.length, 0);
+
+  // Disabled module returns zero eligible questions
+  const lv2Gm = getEligibleQuestionsForRandomSet({
+    module: 'key_applications',
+    category: 'GM',
+    modules,
+    knowledgeCategories: categories,
+    knowledgeParts: parts,
+    questions,
+  });
+  assert.equal(lv2Gm.moduleEnabled, false);
+  assert.equal(lv2Gm.eligibleQuestions.length, 0);
+
+  // Deterministic unique random sampling
+  let step = 0;
+  const rng = () => {
+    const seq = [0.4, 0.1, 0.8];
+    const val = seq[step % seq.length];
+    step += 1;
+    return val;
+  };
+  const picked = pickRandomQuestions(lv1Gm.eligibleQuestions, 2, rng);
+  assert.equal(picked.length, 2);
+  assert.equal(new Set(picked.map((q) => q.id)).size, 2);
+  assert.throws(() => pickRandomQuestions(lv1Gm.eligibleQuestions, 0));
+  assert.throws(() => pickRandomQuestions(lv1Gm.eligibleQuestions, 4));
+
+  const payload = buildRandomQuestionSetPayload({
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    moduleTitle: 'Máy tính căn bản (LV1)',
+    category: 'GM',
+    categoryTitle: 'Chuẩn GMetrix',
+    pickedQuestions: picked,
+  });
+  assert.equal(payload.level, 'LV1');
+  assert.equal(payload.category, 'GM');
+  assert.equal(payload.questionIds.length, 2);
+  assert.match(payload.title, /Đề ngẫu nhiên LV1 · GM \(2 câu\)/);
+
+  const singlePartPayload = buildRandomQuestionSetPayload({
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    pickedQuestions: [questions[0]],
+    customTitle: 'Đề luyện nhanh GM1',
+    customDescription: 'Mô tả riêng',
+  });
+  assert.equal(singlePartPayload.title, 'Đề luyện nhanh GM1');
+  assert.equal(singlePartPayload.description, 'Mô tả riêng');
+  assert.equal(singlePartPayload.contentCode, 'GM1');
+});
+
+test('extractQuestionSearchFields, matchQuestionByKeyword, and searchQuestionsByKeyword match prompt and answer texts across all 6 question types', () => {
+  const qSingle: Question = {
+    id: 'q_s1',
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 1,
+    topic: 'Phần cứng',
+    type: 'single',
+    prompt: 'Thiết bị nào dùng để lưu trữ tạm thời?',
+    payload: {
+      options: [
+        { id: 'a', text: 'RAM (Bộ nhớ truy cập ngẫu nhiên)' },
+        { id: 'b', text: 'Ổ cứng SSD' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const qMultiple: Question = {
+    id: 'q_m1',
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM2',
+    topicOrder: 1,
+    topic: 'Hệ điều hành',
+    type: 'multiple',
+    prompt: 'Chọn các tổ hợp phím sao chép và dán văn bản.',
+    payload: {
+      options: [
+        { id: 'a', text: 'Ctrl + C' },
+        { id: 'b', text: 'Ctrl + V' },
+        { id: 'c', text: 'Alt + F4' },
+      ],
+      correctOptionIds: ['a', 'b'],
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const qTrueFalse: Question = {
+    id: 'q_tf1',
+    module: 'living_online',
+    level: 'LV3',
+    category: 'OT',
+    contentCode: 'OT1',
+    topicOrder: 1,
+    topic: 'An toàn mạng',
+    type: 'true_false',
+    prompt: 'Đánh giá các phát biểu về bảo mật tài khoản:',
+    payload: {
+      statements: [
+        { id: 's1', text: 'Nên bật xác thực hai yếu tố (2FA)', isTrue: true },
+        { id: 's2', text: 'Chia sẻ mật khẩu qua email công cộng', isTrue: false },
+      ],
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const qMatching: Question = {
+    id: 'q_match1',
+    module: 'key_applications',
+    level: 'LV2',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 1,
+    topic: 'Bảng tính Excel',
+    type: 'matching',
+    prompt: 'Ghép hàm Excel với chức năng tương ứng:',
+    payload: {
+      matchingLeft: [
+        { id: 'l1', text: 'VLOOKUP' },
+        { id: 'l2', text: 'SUMIF' },
+      ],
+      matchingRight: [
+        { id: 'r1', text: 'Tra cứu dữ liệu theo cột' },
+        { id: 'r2', text: 'Tính tổng có điều kiện' },
+      ],
+      correctPairs: [
+        { leftId: 'l1', rightId: 'r1' },
+        { leftId: 'l2', rightId: 'r2' },
+      ],
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const qMatrix: Question = {
+    id: 'q_matrix1',
+    module: 'living_online',
+    level: 'LV3',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 2,
+    topic: 'Toán tử Boolean',
+    type: 'matrix_choice',
+    prompt: 'Hoàn thành câu về toán tử tìm kiếm:',
+    payload: {
+      templateText: 'Để _(1)_ kết quả dùng toán tử AND.',
+      options: [
+        { id: 'c1', text: 'Mở rộng' },
+        { id: 'c2', text: 'Thu hẹp' },
+      ],
+      slots: [{ id: 'sl1', label: '(1)', correctOptionId: 'c2' }],
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const qHotspot: Question = {
+    id: 'q_hot1',
+    module: 'key_applications',
+    level: 'LV2',
+    category: 'OT',
+    contentCode: 'OT2',
+    topicOrder: 1,
+    topic: 'Giao diện Word',
+    type: 'hotspot',
+    prompt: 'Nhấp vào nút căn giữa đoạn văn bản.',
+    payload: {
+      imageUrl: 'https://example.com/ribbon.png',
+      imageAlt: 'Thanh công cụ Word Ribbon',
+      hotspotType: 'word_ribbon',
+      hotspotTarget: {
+        label: 'Nút Center Alignment',
+        minX: 40,
+        minY: 20,
+        maxX: 45,
+        maxY: 30,
+      },
+    },
+    explanation: '',
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  };
+
+  const bank = [qSingle, qMultiple, qTrueFalse, qMatching, qMatrix, qHotspot];
+
+  // Field extraction checks
+  const matrixFields = extractQuestionSearchFields(qMatrix);
+  assert.equal(matrixFields.promptTexts.length, 2);
+  assert.ok(matrixFields.promptTexts[1].includes('toán tử AND'));
+  assert.ok(matrixFields.answerTexts.includes('Thu hẹp'));
+
+  // Answer-only matches across types
+  const ssdMatch = matchQuestionByKeyword(qSingle, 'ssd');
+  assert.equal(ssdMatch.matched, true);
+  assert.equal(ssdMatch.matchedInPrompt, false);
+  assert.equal(ssdMatch.matchedInAnswer, true);
+  assert.deepEqual(ssdMatch.matchedAnswerSnippets, ['Ổ cứng SSD']);
+
+  const vlookupMatch = matchQuestionByKeyword(qMatching, 'VLOOKUP');
+  assert.equal(vlookupMatch.matched, true);
+  assert.equal(vlookupMatch.matchedInAnswer, true);
+  assert.deepEqual(vlookupMatch.matchedAnswerSnippets, ['VLOOKUP']);
+
+  const twoFaMatch = matchQuestionByKeyword(qTrueFalse, '2fa');
+  assert.equal(twoFaMatch.matched, true);
+  assert.equal(twoFaMatch.matchedInAnswer, true);
+
+  const hotspotMatch = matchQuestionByKeyword(qHotspot, 'Center Alignment');
+  assert.equal(hotspotMatch.matched, true);
+  assert.equal(hotspotMatch.matchedInAnswer, true);
+
+  // Prompt + templateText match
+  const booleanMatch = matchQuestionByKeyword(qMatrix, 'AND');
+  assert.equal(booleanMatch.matched, true);
+  assert.equal(booleanMatch.matchedInPrompt, true);
+  assert.equal(booleanMatch.matchedInAnswer, false);
+
+  // Search across whole bank vs scoped by module/category/type
+  assert.equal(searchQuestionsByKeyword(bank, '').length, 0);
+
+  const ctrlHits = searchQuestionsByKeyword(bank, 'Ctrl + C');
+  assert.deepEqual(
+    ctrlHits.map((r) => r.question.id),
+    ['q_m1']
+  );
+
+  const scopedLv1 = searchQuestionsByKeyword(bank, 'SSD', {
+    module: 'computing_fundamentals',
+    category: 'GM',
+  });
+  assert.equal(scopedLv1.length, 1);
+  assert.equal(scopedLv1[0].question.id, 'q_s1');
+
+  const wrongModuleScope = searchQuestionsByKeyword(bank, 'SSD', {
+    module: 'living_online',
+  });
+  assert.equal(wrongModuleScope.length, 0);
+
+  const typeOnlyFilter = searchQuestionsByKeyword(bank, '', {
+    type: 'matrix_choice',
+  });
+  assert.deepEqual(
+    typeOnlyFilter.map((r) => r.question.id),
+    ['q_matrix1']
+  );
+});
+
+test('splitVietnameseFullName, joinStudentFullName, and resolveStudentNameParts handle multi-word and single-word names', () => {
+  assert.deepEqual(splitVietnameseFullName('  Đỗ   Gia   Huy  '), {
+    lastName: 'Đỗ Gia',
+    firstName: 'Huy',
+  });
+  assert.deepEqual(splitVietnameseFullName('Nam'), {
+    lastName: '',
+    firstName: 'Nam',
+  });
+  assert.equal(joinStudentFullName('Nguyễn Hoàng', 'Nam'), 'Nguyễn Hoàng Nam');
+  assert.equal(joinStudentFullName('', 'Nam'), 'Nam');
+
+  assert.deepEqual(
+    resolveStudentNameParts({ lastName: 'Trần Ngọc', firstName: 'Hân' }),
+    { lastName: 'Trần Ngọc', firstName: 'Hân', fullName: 'Trần Ngọc Hân' }
+  );
+  assert.deepEqual(resolveStudentNameParts({ fullName: 'Lê Hoàng Phúc' }), {
+    lastName: 'Lê Hoàng',
+    firstName: 'Phúc',
+    fullName: 'Lê Hoàng Phúc',
+  });
+});

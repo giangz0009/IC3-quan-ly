@@ -40,6 +40,8 @@ export interface SchoolClass {
 export interface StudentProfile {
   id: string;
   classId: string;
+  lastName: string;
+  firstName: string;
   fullName: string;
   studentCode: string;
   passwordHash: string;
@@ -140,6 +142,7 @@ export interface IC3ModuleRecord {
   title: string;
   description: string;
   orderIndex: number;
+  isEnabled: boolean;
 }
 
 export interface KnowledgeCategoryRecord {

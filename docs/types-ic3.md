@@ -1,7 +1,7 @@
 # Lưu trữ Mô hình Dữ liệu Domain: `src/types/ic3.ts`
 
 **Nguồn gốc:** `src/types/ic3.ts` (bản sao đầy đủ toàn bộ kiểu dữ liệu & hằng số nhãn)  
-**Cập nhật bản lưu:** 2026-11-28
+**Cập nhật bản lưu:** 2026-11-29
 
 ---
 
@@ -56,6 +56,8 @@ export interface SchoolClass {
 export interface StudentProfile {
   id: string;
   classId: string;
+  lastName: string;
+  firstName: string;
   fullName: string;
   studentCode: string;
   passwordHash: string;
@@ -162,6 +164,7 @@ export interface IC3ModuleRecord {
   title: string;
   description: string;
   orderIndex: number;
+  isEnabled: boolean;
 }
 
 export interface KnowledgeCategoryRecord {

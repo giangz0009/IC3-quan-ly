@@ -3,7 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSeedDatabase } from '../src/data/seedData.js';
 import type { AdminDatabase, AdminTeacher } from '../src/types/ic3.js';
-import { normalizeAdminRole, normalizeTeacherStatus } from '../src/utils/ic3Rules.js';
+import {
+  normalizeAdminRole,
+  normalizeTeacherStatus,
+  resolveStudentNameParts,
+} from '../src/utils/ic3Rules.js';
 import { hashTeacherPassword } from './security.js';
 
 const IS_SERVERLESS = Boolean(
@@ -48,6 +52,13 @@ function loadLocalDb(): AdminDatabase {
     if (!Array.isArray(parsed.modules)) {
       parsed.modules = seed.modules;
       changed = true;
+    } else {
+      for (const mod of parsed.modules) {
+        if (typeof mod.isEnabled !== 'boolean') {
+          mod.isEnabled = true;
+          changed = true;
+        }
+      }
     }
     if (!Array.isArray(parsed.knowledgeCategories)) {
       parsed.knowledgeCategories = seed.knowledgeCategories;
@@ -132,6 +143,24 @@ function loadLocalDb(): AdminDatabase {
         q.topicOrder =
           typeof q.topicOrder === 'number' ? q.topicOrder : ref?.topicOrder ?? 1;
         changed = true;
+      }
+    }
+    if (!Array.isArray(parsed.students)) {
+      parsed.students = seed.students;
+      changed = true;
+    } else {
+      for (const st of parsed.students) {
+        const nameParts = resolveStudentNameParts(st);
+        if (
+          typeof st.lastName !== 'string' ||
+          typeof st.firstName !== 'string' ||
+          st.fullName !== nameParts.fullName
+        ) {
+          st.lastName = nameParts.lastName;
+          st.firstName = nameParts.firstName;
+          st.fullName = nameParts.fullName;
+          changed = true;
+        }
       }
     }
     if (changed) {

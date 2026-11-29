@@ -21,6 +21,8 @@ create table if not exists public.classes (
 create table if not exists public.students (
   id text primary key,
   class_id text not null references public.classes(id) on delete cascade,
+  last_name text not null default '',
+  first_name text not null default '',
   full_name text not null,
   student_code text not null,
   password_hash text not null,
@@ -29,6 +31,28 @@ create table if not exists public.students (
   created_at timestamptz not null default now(),
   unique (class_id, student_code)
 );
+
+-- Nâng cấp bảng students nếu đang dùng schema cũ (tách cột Họ & Tên từ full_name)
+alter table public.students add column if not exists last_name text not null default '';
+alter table public.students add column if not exists first_name text not null default '';
+
+update public.students
+set
+  last_name = case
+    when strpos(btrim(regexp_replace(full_name, '\s+', ' ', 'g')), ' ') > 0
+      then regexp_replace(btrim(regexp_replace(full_name, '\s+', ' ', 'g')), '\s+[^\s]+$', '')
+    else ''
+  end,
+  first_name = coalesce(
+    nullif(
+      substring(btrim(regexp_replace(full_name, '\s+', ' ', 'g')) from '([^\s]+)$'),
+      ''
+    ),
+    ''
+  )
+where coalesce(btrim(last_name), '') = ''
+  and coalesce(btrim(first_name), '') = ''
+  and coalesce(btrim(full_name), '') <> '';
 
 create table if not exists public.admin_teachers (
   user_id text primary key,
@@ -61,8 +85,12 @@ create table if not exists public.ic3_modules (
   level text not null,
   title text not null,
   description text default '',
-  order_index integer not null default 1
+  order_index integer not null default 1,
+  is_enabled boolean not null default true
 );
+
+alter table public.ic3_modules
+  add column if not exists is_enabled boolean not null default true;
 
 create table if not exists public.knowledge_categories (
   id text primary key,
@@ -500,6 +528,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_01',
         classId: 'class_nd_6a1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
         fullName: 'Đỗ Gia Huy',
         studentCode: '6A1-01',
         passwordHash: 'dogiahuy',
@@ -510,6 +540,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_02',
         classId: 'class_nd_6a1',
+        lastName: 'Nguyễn Văn',
+        firstName: 'An',
         fullName: 'Nguyễn Văn An',
         studentCode: '6A1-02',
         passwordHash: 'an2026',
@@ -520,6 +552,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_03',
         classId: 'class_nd_6a1',
+        lastName: 'Trần Minh',
+        firstName: 'Thư',
         fullName: 'Trần Minh Thư',
         studentCode: '6A1-03',
         passwordHash: 'tranminhthu',
@@ -530,6 +564,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_04',
         classId: 'class_nd_6a1',
+        lastName: 'Lê Hoàng',
+        firstName: 'Phúc',
         fullName: 'Lê Hoàng Phúc',
         studentCode: '6A1-04',
         passwordHash: 'lehoangphuc',
@@ -540,6 +576,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_05',
         classId: 'class_nd_6a1',
+        lastName: 'Phạm Bảo',
+        firstName: 'Ngọc',
         fullName: 'Phạm Bảo Ngọc',
         studentCode: '6A1-05',
         passwordHash: 'phambaongoc',
@@ -550,6 +588,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a1_demo',
         classId: 'class_nd_6a1',
+        lastName: 'Tài khoản Kiểm thử',
+        firstName: 'Giải lao',
         fullName: 'Tài khoản Kiểm thử Giải lao',
         studentCode: 'DEMO-BREAK',
         passwordHash: 'taikhoankiemthugiailao',
@@ -560,6 +600,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a2_01',
         classId: 'class_nd_6a2',
+        lastName: 'Võ Quốc',
+        firstName: 'Khánh',
         fullName: 'Võ Quốc Khánh',
         studentCode: '6A2-01',
         passwordHash: 'voquockhanh',
@@ -570,6 +612,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_6a2_02',
         classId: 'class_nd_6a2',
+        lastName: 'Đặng Thảo',
+        firstName: 'Vy',
         fullName: 'Đặng Thảo Vy',
         studentCode: '6A2-02',
         passwordHash: 'vyic3',
@@ -580,6 +624,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_7a1_01',
         classId: 'class_nd_7a1',
+        lastName: 'Huỳnh Đức',
+        firstName: 'Thịnh',
         fullName: 'Huỳnh Đức Thịnh',
         studentCode: '7A1-01',
         passwordHash: 'huynhducthinh',
@@ -590,6 +636,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_7a1_02',
         classId: 'class_nd_7a1',
+        lastName: 'Bùi Phương',
+        firstName: 'Linh',
         fullName: 'Bùi Phương Linh',
         studentCode: '7A1-02',
         passwordHash: 'buiphuonglinh',
@@ -600,6 +648,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_8a1_01',
         classId: 'class_lqd_8a1',
+        lastName: 'Ngô Tấn',
+        firstName: 'Tài',
         fullName: 'Ngô Tấn Tài',
         studentCode: '8A1-01',
         passwordHash: 'ngotantai',
@@ -610,6 +660,8 @@ export function createSeedDatabase(): AdminDatabase {
       {
         id: 'st_8a1_02',
         classId: 'class_lqd_8a1',
+        lastName: 'Dương Khánh',
+        firstName: 'Linh',
         fullName: 'Dương Khánh Linh',
         studentCode: '8A1-02',
         passwordHash: 'duongkhanhlinh',
@@ -656,6 +708,7 @@ export function createSeedDatabase(): AdminDatabase {
         description:
           'Phần cứng, bộ nhớ, thiết bị ngoại vi, hệ điều hành Windows và quản lý tệp tin.',
         orderIndex: 1,
+        isEnabled: true,
       },
       {
         id: 'mod_lv2',
@@ -665,6 +718,7 @@ export function createSeedDatabase(): AdminDatabase {
         description:
           'Microsoft Word, Excel, PowerPoint, định dạng văn bản, hàm tính toán và trình chiếu.',
         orderIndex: 2,
+        isEnabled: true,
       },
       {
         id: 'mod_lv3',
@@ -674,6 +728,7 @@ export function createSeedDatabase(): AdminDatabase {
         description:
           'Trình duyệt Web, chứng chỉ HTTPS, thư điện tử (Email) và an toàn công dân số.',
         orderIndex: 3,
+        isEnabled: true,
       },
     ],
     knowledgeCategories: [

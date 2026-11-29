@@ -1,7 +1,7 @@
 # Tính năng 03: Quản lý Trường học, Lớp học, Học sinh & Phân quyền Giáo viên
 
 **Trạng thái:** Đã hoàn thành  
-**Cập nhật lần cuối:** 2026-11-24
+**Cập nhật lần cuối:** 2026-11-29
 
 ---
 
@@ -9,12 +9,12 @@
 
 | Lớp | File | Thành phần / Hàm chính |
 |---|---|---|
-| Frontend | `src/components/SchoolsStudentsView.tsx` | Giao diện phân cấp 3 bước (Trường học → Lớp học → Học sinh) kèm Breadcrumb + Quay lại, skeleton loading (`CardGridSkeleton` / `TableSkeletonRows`), Modal Thêm/Sửa Trường/Lớp/Học sinh, Modal Nhập/Xuất Excel & CSV Lớp học (Bước 2) và Học sinh (Bước 3), Confirm Modal Xóa & Reset mật khẩu cả lớp |
+| Frontend | `src/components/SchoolsStudentsView.tsx` | Giao diện phân cấp 3 bước (Trường học → Lớp học → Học sinh) kèm Breadcrumb + Quay lại, bảng học sinh 6 cột tách riêng `Họ` và `Tên`, skeleton loading (`CardGridSkeleton` / `TableSkeletonRows` 6 cột), Modal Thêm/Sửa Trường/Lớp/Học sinh (2 ô `Họ (và tên đệm)` & `Tên`), Modal Nhập/Xuất Excel & CSV Lớp học (Bước 2) và Học sinh (Bước 3), Confirm Modal Xóa & Reset mật khẩu cả lớp |
 | Frontend | `src/components/TeacherManagementView.tsx` | Tab Quản lý Giáo viên riêng cho `master` (tìm kiếm, lọc 3 cấp quyền, skeleton loading bảng giáo viên, Modal Cấp/Sửa tài khoản, Confirm Modal Xóa, nút icon Chi tiết quyền, đồng bộ 2 chiều với Supabase `public.admin_teachers`) |
-| Logic thuần | `src/utils/ic3Rules.ts` & `src/utils/ic3Excel.ts` | `normalizeVietnamesePassword()`, `generateNextStudentCode()`, `normalizeSchoolClassGrade()`, `parseClassesCsv()`, `parseClassesTabularRows()`, `formatClassesToCsv()`, `parseStudentsCsv()`, `parseStudentsTabularRows()`, `formatStudentsToCsv()`, `readTabularExcelWorkbookBuffer()`, `buildClassesExcelBuffer()`, `buildClassesSampleExcelBuffer()`, `parseClassesExcelSheet()`, `buildStudentsExcelBuffer()`, `buildStudentsSampleExcelBuffer()`, `parseStudentsExcelSheet()`, cùng các hàm lọc/tổng hợp phân cấp & phân quyền |
-| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/ic3Excel.test.ts`, `server/app.test.ts` | Unit test chuẩn hóa mật khẩu & khối lớp, parse/export CSV & Excel `.xlsx` Lớp học & Học sinh, test tích hợp `POST /api/classes/batch` & `POST /api/students/batch` |
+| Logic thuần | `src/utils/ic3Rules.ts` & `src/utils/ic3Excel.ts` | `splitVietnameseFullName()`, `joinStudentFullName()`, `resolveStudentNameParts()`, `normalizeVietnamesePassword()`, `generateNextStudentCode()`, `normalizeSchoolClassGrade()`, `parseClassesCsv()`, `parseClassesTabularRows()`, `formatClassesToCsv()`, `parseStudentsCsv()`, `parseStudentsTabularRows()`, `formatStudentsToCsv()`, `readTabularExcelWorkbookBuffer()`, `buildClassesExcelBuffer()`, `buildClassesSampleExcelBuffer()`, `parseClassesExcelSheet()`, `buildStudentsExcelBuffer()`, `buildStudentsSampleExcelBuffer()`, `parseStudentsExcelSheet()`, cùng các hàm lọc/tổng hợp phân cấp & phân quyền |
+| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/ic3Excel.test.ts`, `src/utils/supabaseMappers.test.ts`, `server/app.test.ts` | Unit test tách/ghép họ tên VN, chuẩn hóa mật khẩu & khối lớp, parse/export CSV & Excel `.xlsx` Lớp học & Học sinh (`Họ` / `Tên` + tương thích file cũ `Họ và tên`), mapper `last_name`/`first_name`, test tích hợp `POST /api/classes/batch` & CRUD/nhập hàng loạt `/api/students*` |
 | API Client | `src/utils/api.ts` | `createSchool`, `updateSchool`, `deleteSchool`, `createClass`, `batchImportClasses`, `updateClass`, `deleteClass`, `createStudent`, `batchImportStudents`, `updateStudent`, `deleteStudent`, `resetStudentPassword`, `resetClassPasswords`, `createTeacher`, `updateTeacher`, `deleteTeacher`, `syncTeachersToSupabase`, `pullTeachersFromSupabase` |
-| Backend | `server/app.ts` & `server/supabaseStore.ts` | Các route `/api/schools*` (`master`), `/api/classes*` (bao gồm `POST /api/classes/batch`), `/api/students*` (mọi GV), `/api/teachers*` (`master`) ghi trực tiếp xuống bảng `schools`, `classes`, `students`, `admin_teachers` trên Supabase (fallback Local DB nếu chưa cấu hình Supabase) |
+| Backend | `server/app.ts` & `server/supabaseStore.ts` | Các route `/api/schools*` (`master`), `/api/classes*` (bao gồm `POST /api/classes/batch`), `/api/students*` (mọi GV, lưu `last_name`, `first_name` và đồng bộ `full_name` kèm fallback tương thích DB cũ), `/api/teachers*` (`master`) ghi trực tiếp xuống bảng `schools`, `classes`, `students`, `admin_teachers` trên Supabase (fallback Local DB nếu chưa cấu hình Supabase) |
 
 ---
 
@@ -36,15 +36,16 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
     - **Xuất DS lớp (Modal Box):** Cho phép chọn phạm vi (*Toàn bộ lớp của trường* hoặc *Theo bộ lọc hiện tại*) và định dạng **Excel (`.xlsx`)** (kèm sheet `HuongDan` + thống kê sĩ số, tự đổi MK, giải lao demo) hoặc **CSV (`.csv` UTF-8 BOM)**.
 
 ### 2.2. Quản lý Học sinh trong Lớp (Bước 3 — Chi tiết nhất)
-- Mở toàn chiều rộng bảng học sinh khi chọn một thẻ Lớp ở Bước 2, gồm thẻ tóm tắt lớp (nút **Reset mật khẩu cả lớp** kèm Confirm Modal xác nhận), thanh tìm kiếm theo họ tên/mã HS và bộ lọc trạng thái (*Tất cả học sinh*, *Dùng mật khẩu mặc định*, *Đã tự đổi mật khẩu*, *Đang bật giải lao demo*).
-- **Thêm / Sửa 1 học sinh (qua Modal Box):** Nhập hoặc cập nhật Họ tên, Mã HS (duy nhất trong lớp, tự viết hoa) và cờ `alwaysBreakReady` (*tài khoản kiểm thử giải lao*); khi thêm mới tự động xem trước mật khẩu mặc định sinh ra.
+- Mở toàn chiều rộng bảng học sinh khi chọn một thẻ Lớp ở Bước 2, gồm thẻ tóm tắt lớp (nút **Reset mật khẩu cả lớp** kèm Confirm Modal xác nhận), thanh tìm kiếm theo **Họ**, **Tên**, họ tên đầy đủ hoặc **Mã HS** và bộ lọc trạng thái (*Tất cả học sinh*, *Dùng mật khẩu mặc định*, *Đã tự đổi mật khẩu*, *Đang bật giải lao demo*).
+- Bảng danh sách học sinh hiển thị 6 cột tách riêng **`Mã HS` | `Họ` | `Tên` | `Mật khẩu hiện hành` | `Giải lao demo` | `Thao tác`**.
+- **Thêm / Sửa 1 học sinh (qua Modal Box):** Nhập hoặc cập nhật riêng **`Họ (và tên đệm)`** và **`Tên`**, Mã HS (duy nhất trong lớp, tự viết hoa) và cờ `alwaysBreakReady` (*tài khoản kiểm thử giải lao*); khi thêm mới tự động xem trước mật khẩu mặc định sinh từ `Họ + Tên`.
 - **Nhập hàng loạt từ Excel / CSV (`Nhập DS học sinh`):**
   - Hỗ trợ 2 chế độ: **Tải tệp `.xlsx`/`.xls`/`.csv`** (kéo thả hoặc chọn file, hỗ trợ chọn sheet) và **Dán văn bản CSV** (mỗi học sinh một dòng), kèm nút **Tải file Excel mẫu** (`mau-nhap-hoc-sinh-lop-*.xlsx`).
-  - File mẫu và luồng nhập chỉ yêu cầu duy nhất cột **`Họ và tên`** (nếu có cột `STT` hoặc cột `Mã HS` / `Giải lao demo` cũ đều được tự động bỏ qua).
-  - **Tự động đánh Mã HS & mặc định Giải lao demo:** Hệ thống tự động sinh **Mã HS** nối tiếp theo tên lớp (`generateNextStudentCode`, VD: lớp `6A1` đang có tới `6A1-05` thì các học sinh mới tự nhận `6A1-06`, `6A1-07`...), tự sinh mật khẩu mặc định không dấu, và luôn đặt `alwaysBreakReady = false` (chế độ mặc định *Theo nhiệm vụ*). Bảng xem trước hiển thị cột `Mã HS (Tự sinh)`, `Họ và tên`, `Mật khẩu mặc định`, `Ghi chú` (*Sẵn sàng* hoặc cảnh báo nhẹ *Trùng tên (vẫn nhập)*).
-  - Server (`POST /api/students/batch`) tự động đánh mã nối tiếp khi nhận danh sách `{ fullName }`, ép `alwaysBreakReady = false` và trả về `{ created, skipped }`.
+  - File mẫu và luồng nhập sử dụng 2 cột **`Họ`** (họ và tên đệm) và **`Tên`** (đồng thời vẫn tự động tách nếu tệp cũ chỉ có 1 cột `Họ và tên`; các cột `STT`, `Mã HS` hoặc `Giải lao demo` cũ đều được tự động bỏ qua).
+  - **Tự động đánh Mã HS & mặc định Giải lao demo:** Hệ thống tự động sinh **Mã HS** nối tiếp theo tên lớp (`generateNextStudentCode`, VD: lớp `6A1` đang có tới `6A1-05` thì các học sinh mới tự nhận `6A1-06`, `6A1-07`...), tự sinh mật khẩu mặc định không dấu, và luôn đặt `alwaysBreakReady = false` (chế độ mặc định *Theo nhiệm vụ*). Bảng xem trước hiển thị 5 cột `Mã HS (Tự sinh)`, `Họ`, `Tên`, `Mật khẩu mặc định`, `Ghi chú` (*Sẵn sàng* hoặc cảnh báo nhẹ *Trùng tên (vẫn nhập)*).
+  - Server (`POST /api/students/batch`) tự động đánh mã nối tiếp khi nhận danh sách `{ lastName, firstName, fullName }`, ép `alwaysBreakReady = false` và trả về `{ created, skipped }`.
 - **Xuất danh sách Học sinh (`Xuất DS học sinh`):**
-  - Cho phép xuất *Toàn bộ học sinh của lớp* hoặc *Theo bộ lọc hiện tại* ra **Excel (`.xlsx`)** hoặc **CSV (`.csv` UTF-8 BOM)** đầy đủ cột: `Mã HS`, `Họ và tên`, `Mật khẩu hiện hành`, `Trạng thái mật khẩu`, `Giải lao demo`, `Lớp`, `Trường học`.
+  - Cho phép xuất *Toàn bộ học sinh của lớp* hoặc *Theo bộ lọc hiện tại* ra **Excel (`.xlsx`)** hoặc **CSV (`.csv` UTF-8 BOM)** đầy đủ 8 cột tách riêng Họ & Tên: `Mã HS`, `Họ`, `Tên`, `Mật khẩu hiện hành`, `Trạng thái mật khẩu`, `Giải lao demo`, `Lớp`, `Trường học`.
 - **Quản lý mật khẩu & Xóa an toàn:**
   - Hiển thị rõ học sinh đang dùng mật khẩu mặc định hay `Đã tự đổi (...)`.
   - Hỗ trợ **Reset MK** cho từng học sinh hoặc **Reset mật khẩu cả lớp** (đặt `passwordHash = normalizeVietnamesePassword(fullName)` và `isCustomPassword = false`), và **Xóa** học sinh qua Confirm Modal Box.
@@ -69,10 +70,12 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
    - Chuyển `đ/Đ` → `d/D`, tách dấu Unicode (`NFD`) và xóa ký tự dấu, viết thường toàn bộ, loại bỏ mọi ký tự ngoài `[a-z0-9]` (kể cả khoảng trắng).
    - Ví dụ: `"Đỗ Gia Huy"` → `"dogiahuy"`.
 2. **Phân tích nhập học sinh (`parseStudentsTabularRows` / `parseStudentsCsv`):**
-   - Giáo viên chỉ cần cung cấp cột **Họ và tên** (1 cột duy nhất hoặc `STT | Họ và tên`; nếu file có cột `Mã HS` / `Giải lao demo` cũ sẽ bị bỏ qua).
+   - Giáo viên ưu tiên cung cấp 2 cột **`Họ`** và **`Tên`** (đồng thời vẫn tương thích ngược với tệp chỉ có 1 cột `Họ và tên` bằng `splitVietnameseFullName()`; nếu file có cột `Mã HS` / `Giải lao demo` cũ sẽ bị bỏ qua).
    - **Mã HS** luôn được hệ thống tự động đánh nối tiếp (`<TênLớp>-01`, `<TênLớp>-02`... kế tiếp mã lớn nhất hiện có trong lớp via `generateNextStudentCode()`).
    - **Giải lao demo (`alwaysBreakReady`)** không có trong luồng nhập danh sách và luôn mặc định là `false` (*Theo nhiệm vụ*); giáo viên vẫn có thể bật/tắt nhanh từng học sinh ngay trên bảng danh sách hoặc khi Sửa 1 học sinh.
-3. **Tính duy nhất Mã HS:** Server kiểm tra trùng `studentCode` (không phân biệt hoa/thường) trong phạm vi cùng lớp (`409 Conflict` khi thêm/sửa lẻ, tự sinh mã nối tiếp không trùng khi nhập hàng loạt).
+3. **Tính duy nhất Mã HS & đồng bộ CSDL (`public.students`):**
+   - Server kiểm tra trùng `studentCode` (không phân biệt hoa/thường) trong phạm vi cùng lớp (`409 Conflict` khi thêm/sửa lẻ, tự sinh mã nối tiếp không trùng khi nhập hàng loạt).
+   - CSDL `public.students` lưu tách riêng `last_name` và `first_name` đồng bộ cùng `full_name` (kèm fallback tương thích nếu Supabase chưa chạy migration `ALTER TABLE` thêm cột).
 
 ---
 
@@ -85,6 +88,7 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
 
 ## 5. Nhật ký thay đổi
 
+- **2026-11-29 (Tách riêng cột Họ và Tên trong Quản lý danh sách học sinh & CSDL):** Tách `Họ và tên` thành 2 trường/cột riêng **`Họ`** (`lastName` / `last_name`) và **`Tên`** (`firstName` / `first_name`) xuyên suốt `StudentProfile`, bảng PostgreSQL `public.students` (kèm script `ALTER TABLE` + backfill từ `full_name`), `supabaseMappers.ts`, `localStore.ts`, `server/app.ts`, `server/supabaseStore.ts`, bảng danh sách học sinh (6 cột + skeleton 6 cột), Modal Thêm/Sửa Học sinh, file mẫu/xuất Excel & CSV, bảng xem trước khi nhập và thanh tìm kiếm theo họ/tên/mã số.
 - **2026-11-24 (Tự động đánh Mã HS & mặc định Giải lao demo khi nhập DS học sinh):** Bỏ cột `Mã HS` và `Giải lao demo` khỏi file Excel mẫu & luồng nhập danh sách học sinh (chỉ cần nhập `Họ và tên`), tự động đánh mã HS nối tiếp theo lớp (`generateNextStudentCode`, VD: `6A1-06`, `6A1-07`) ở cả preview lẫn server (`POST /api/students/batch`), và luôn đặt `alwaysBreakReady = false`.
 - **2026-11-24 (Nhập/Xuất Excel & CSV Lớp học và Học sinh):** Thêm mới **Nhập DS lớp / Xuất DS lớp** (Bước 2) kèm API `POST /api/classes/batch`, và nâng cấp **Nhập DS học sinh / Xuất DS học sinh** (Bước 3) hỗ trợ tải tệp `.xlsx`/`.xls`/`.csv`, file mẫu `.xlsx`, chọn sheet, và xuất `.xlsx` / `.csv` UTF-8 BOM.
 - **2026-11-24 (Skeleton loading bảng & thẻ):** Bổ sung `TableSkeletonRows` cho bảng học sinh (5 cột) và bảng giáo viên (4 cột) cùng `CardGridSkeleton` cho lưới trường học và lớp học khi chờ API `bootstrap` / làm mới dữ liệu.

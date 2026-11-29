@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Shuffle,
   Trash2,
   Upload,
   X,
@@ -40,17 +41,22 @@ import {
   buildQuestionBankExportPackage,
   buildReorderedPartUpdates,
   canBatchToggleKnowledgeParts,
+  filterIC3ModulesByReadiness,
   filterKnowledgeCategoriesByReadiness,
   filterKnowledgePartsByReadiness,
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
   getNextTopicOrder,
   getPartQuestionsSorted,
+  isIC3ModuleEnabled,
   isKnowledgeCategoryEnabled,
   isKnowledgePartEnabled,
+  matchQuestionByKeyword,
   parseQuestionBankImportInput,
   pickQuestionsBySelectedIds,
+  searchQuestionsByKeyword,
   sliceQuestionsByOrderRange,
+  summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
   summarizeKnowledgePartReadiness,
   toggleSelectAllVisibleIds,
@@ -63,6 +69,8 @@ import {
 } from '../utils/ic3Excel';
 import { HotspotCanvas } from './HotspotCanvas';
 import { QuestionEditorModal, type QuestionDefaultContext } from './QuestionEditorModal';
+import { QuestionSearchResults } from './QuestionSearchResults';
+import { RandomQuestionSetModal } from './RandomQuestionSetModal';
 import { CardGridSkeleton, ListSkeleton } from './TableSkeleton';
 
 interface QuestionBankViewProps {
@@ -109,6 +117,11 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<KnowledgeCategory | null>(null);
   const [selectedPartCode, setSelectedPartCode] = useState<string | null>(null);
 
+  // Cross-bank keyword search state (Steps 1–3)
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [globalTypeFilter, setGlobalTypeFilter] = useState<'all' | QuestionType>('all');
+  const [globalSearchAllScope, setGlobalSearchAllScope] = useState(false);
+
   // Step 4 filters
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>('all');
@@ -123,7 +136,11 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [deletingBatchQuestions, setDeletingBatchQuestions] = useState(false);
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
 
-  // Add/Edit Module form state
+  // Add/Edit Module form & readiness state
+  const [moduleStatusFilter, setModuleStatusFilter] = useState<
+    'all' | 'enabled' | 'disabled'
+  >('all');
+  const [togglingModuleKey, setTogglingModuleKey] = useState<string | null>(null);
   const [showModuleForm, setShowModuleForm] = useState(false);
   const [editingModuleRecord, setEditingModuleRecord] =
     useState<IC3ModuleRecord | null>(null);
@@ -132,6 +149,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     code: '',
     title: '',
     description: '',
+    isEnabled: true,
   });
   const [savingModule, setSavingModule] = useState(false);
   const [deletingModuleId, setDeletingModuleId] = useState<string | null>(null);
@@ -180,6 +198,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   // Question Set Modal state
   const [editingSet, setEditingSet] = useState<QuestionSet | null>(null);
   const [showSetModal, setShowSetModal] = useState(false);
+  const [showRandomSetModal, setShowRandomSetModal] = useState(false);
   const [savingSet, setSavingSet] = useState(false);
   const [deletingSetId, setDeletingSetId] = useState<string | null>(null);
   const [setForm, setSetForm] = useState({
@@ -219,12 +238,28 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           title: MODULE_LABELS[item.module] || `${item.module} (${lv})`,
           description: 'Tạo tự động từ dữ liệu câu hỏi/nhóm hiện có.',
           orderIndex: defined.length + extras.length + 1,
+          isEnabled: true,
         });
       }
     }
 
     return [...defined, ...extras];
   }, [db.modules, db.knowledgeCategories, knowledgeParts, db.questions]);
+
+  const moduleReadinessSummary = useMemo(
+    () => summarizeIC3ModuleReadiness(allModules),
+    [allModules]
+  );
+
+  const filteredModules = useMemo(
+    () => filterIC3ModulesByReadiness(allModules, moduleStatusFilter),
+    [allModules, moduleStatusFilter]
+  );
+
+  const selectedModuleRecord = useMemo(() => {
+    if (!selectedModule) return null;
+    return allModules.find((m) => m.code === selectedModule) ?? null;
+  }, [allModules, selectedModule]);
 
   function getLevelForModule(mod: IC3Module): IC3Level {
     const found = allModules.find((m) => m.code === mod);
@@ -364,18 +399,49 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       if (typeFilter !== 'all' && item.type !== typeFilter) return false;
       if (q) {
         const orderLabel = `câu ${item.topicOrder}`;
-        const matchesText =
-          item.prompt.toLowerCase().includes(q) ||
+        const matchesMeta =
           item.topic.toLowerCase().includes(q) ||
           orderLabel.includes(q) ||
           String(item.topicOrder) === q;
-        if (!matchesText) return false;
+        const matchesContentOrAnswer = matchQuestionByKeyword(item, q).matched;
+        if (!matchesMeta && !matchesContentOrAnswer) return false;
       }
       return true;
     });
   }, [partQuestionsSorted, search, typeFilter]);
 
   const hasActiveFilter = search.trim() !== '' || typeFilter !== 'all';
+
+  const isGlobalSearchActive =
+    !selectedPartCode &&
+    (globalSearch.trim() !== '' || globalTypeFilter !== 'all');
+
+  const isGlobalSearchScoped = Boolean(selectedModule && !globalSearchAllScope);
+
+  const globalSearchResults = useMemo(() => {
+    if (!isGlobalSearchActive) return [];
+    return searchQuestionsByKeyword(db.questions, globalSearch, {
+      module: isGlobalSearchScoped ? selectedModule : null,
+      category: isGlobalSearchScoped ? selectedCategory : null,
+      type: globalTypeFilter,
+    });
+  }, [
+    isGlobalSearchActive,
+    db.questions,
+    globalSearch,
+    isGlobalSearchScoped,
+    selectedModule,
+    selectedCategory,
+    globalTypeFilter,
+  ]);
+
+  const globalSearchScopeLabel = useMemo(() => {
+    if (!isGlobalSearchScoped || !selectedModule) {
+      return 'Toàn bộ ngân hàng câu hỏi';
+    }
+    const modTitle = getModuleTitle(selectedModule);
+    return selectedCategory ? `${modTitle} · Nhóm ${selectedCategory}` : modTitle;
+  }, [isGlobalSearchScoped, selectedModule, selectedCategory, allModules]);
 
   const visibleQuestionIds = useMemo(
     () => filteredPartQuestions.map((q) => q.id),
@@ -447,12 +513,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     setTypeFilter('all');
   }
 
+  function clearGlobalSearch() {
+    setGlobalSearch('');
+    setGlobalTypeFilter('all');
+    setGlobalSearchAllScope(false);
+  }
+
   function selectPart(code: string) {
     setSelectedPartCode(code);
     setShowAddPartForm(false);
     setEditingPartRecord(null);
     setSelectedQuestionIds([]);
     setConfirmBatchDelete(false);
+    clearGlobalSearch();
     setSearch('');
     setTypeFilter('all');
     if (selectedModule && selectedCategory) {
@@ -465,6 +538,29 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       setRangeFrom(sorted[0]?.topicOrder ?? 1);
       setRangeTo(sorted[sorted.length - 1]?.topicOrder ?? 1);
     }
+  }
+
+  function jumpToQuestionPart(question: Question) {
+    setSelectedModule(question.module);
+    setSelectedCategory(question.category);
+    setSelectedPartCode(question.contentCode);
+    setShowModuleForm(false);
+    setShowCategoryForm(false);
+    setShowAddPartForm(false);
+    setEditingPartRecord(null);
+    setSelectedQuestionIds([]);
+    setConfirmBatchDelete(false);
+    clearGlobalSearch();
+    setSearch('');
+    setTypeFilter('all');
+    const sorted = getPartQuestionsSorted(
+      db.questions,
+      question.module,
+      question.category,
+      question.contentCode
+    );
+    setRangeFrom(sorted[0]?.topicOrder ?? 1);
+    setRangeTo(sorted[sorted.length - 1]?.topicOrder ?? 1);
   }
 
   function handleStepBack() {
@@ -777,6 +873,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       code: `module_lv${nextNum}`,
       title: '',
       description: '',
+      isEnabled: true,
     });
     setShowModuleForm(true);
   }
@@ -788,6 +885,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       code: mod.code,
       title: mod.title,
       description: mod.description,
+      isEnabled: isIC3ModuleEnabled(mod),
     });
     setShowModuleForm(true);
   }
@@ -811,6 +909,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           level,
           title,
           description: moduleForm.description.trim(),
+          isEnabled: moduleForm.isEnabled,
         });
       } else {
         await api.createModule({
@@ -818,6 +917,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           code,
           title,
           description: moduleForm.description.trim(),
+          isEnabled: moduleForm.isEnabled,
         });
       }
       setShowModuleForm(false);
@@ -835,6 +935,43 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
       );
     } finally {
       setSavingModule(false);
+    }
+  }
+
+  async function handleToggleModuleReadiness(mod: IC3ModuleRecord) {
+    if (!canEdit || togglingModuleKey) return;
+    const nextEnabled = !isIC3ModuleEnabled(mod);
+    const toggleKey = mod.code;
+    setTogglingModuleKey(toggleKey);
+    try {
+      if (mod.id.startsWith('virtual_mod_')) {
+        await api.createModule({
+          level: mod.level,
+          code: mod.code,
+          title: mod.title,
+          description: mod.description,
+          isEnabled: nextEnabled,
+        });
+      } else {
+        await api.updateModule(mod.id, {
+          isEnabled: nextEnabled,
+        });
+      }
+      await onRefresh();
+      onNotify(
+        nextEnabled
+          ? `Đã bật Mô-đun ${mod.level} sẵn sàng cho học sinh làm bài.`
+          : `Đã tạm tắt Mô-đun ${mod.level} (chưa mở cho học sinh làm bài).`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Không thể cập nhật trạng thái sẵn sàng của Mô-đun.',
+        true
+      );
+    } finally {
+      setTogglingModuleKey(null);
     }
   }
 
@@ -1334,6 +1471,18 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     }
   }
 
+  async function handleCreateRandomSet(
+    payload: Omit<QuestionSet, 'id' | 'createdAt' | 'updatedAt'>
+  ) {
+    await api.createQuestionSet(payload);
+    await onRefresh();
+    setShowRandomSetModal(false);
+    setSubTab('sets');
+    onNotify(
+      `Đã tạo bộ đề ngẫu nhiên "${payload.title}" (${payload.questionIds.length} câu hỏi).`
+    );
+  }
+
   async function handleDeleteSet(set: QuestionSet) {
     setDeletingSetId(set.id);
     try {
@@ -1401,62 +1550,76 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             </>
           )}
 
-          {canEdit && (subTab === 'questions' ? (
+          {canEdit && (
             <>
-              {!selectedModule && (
+              <button
+                type="button"
+                data-testid="open-random-set-btn"
+                onClick={() => setShowRandomSetModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Tạo bộ đề ngẫu nhiên</span>
+              </button>
+
+              {subTab === 'questions' ? (
+                <>
+                  {!selectedModule && (
+                    <button
+                      type="button"
+                      onClick={openNewModuleForm}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Mô-đun (Level)</span>
+                    </button>
+                  )}
+                  {selectedModule && !selectedCategory && (
+                    <button
+                      type="button"
+                      onClick={openNewCategoryForm}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Nhóm kiến thức</span>
+                    </button>
+                  )}
+                  {selectedModule && selectedCategory && !selectedPartCode && (
+                    <button
+                      type="button"
+                      onClick={openNewPartForm}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Phần {selectedCategory} mới</span>
+                    </button>
+                  )}
+                  {selectedModule && selectedCategory && selectedPartCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingQuestion(null);
+                        setShowQuestionModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Soạn Câu hỏi mới</span>
+                    </button>
+                  )}
+                </>
+              ) : (
                 <button
                   type="button"
-                  onClick={openNewModuleForm}
+                  onClick={openNewSet}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm Mô-đun (Level)</span>
-                </button>
-              )}
-              {selectedModule && !selectedCategory && (
-                <button
-                  type="button"
-                  onClick={openNewCategoryForm}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm Nhóm kiến thức</span>
-                </button>
-              )}
-              {selectedModule && selectedCategory && !selectedPartCode && (
-                <button
-                  type="button"
-                  onClick={openNewPartForm}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm Phần {selectedCategory} mới</span>
-                </button>
-              )}
-              {selectedModule && selectedCategory && selectedPartCode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingQuestion(null);
-                    setShowQuestionModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Soạn Câu hỏi mới</span>
+                  <span>Tạo Bộ đề mới</span>
                 </button>
               )}
             </>
-          ) : (
-            <button
-              type="button"
-              onClick={openNewSet}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Tạo Bộ đề mới</span>
-            </button>
-          ))}
+          )}
         </div>
       </div>
 
@@ -1551,16 +1714,172 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
             </div>
           )}
 
+          {/* Cross-Bank Keyword Search Bar (visible across Steps 1–3) */}
+          {!selectedPartCode && (
+            <div
+              data-testid="qb-global-search-bar"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 space-y-2.5"
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+                <div className="lg:col-span-7 relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="qb-keyword-search"
+                    data-testid="qb-keyword-search-input"
+                    type="text"
+                    value={globalSearch}
+                    onChange={(e) => setGlobalSearch(e.target.value)}
+                    placeholder="Tìm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án..."
+                    aria-label="Tìm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án"
+                    className="w-full pl-9 pr-8 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                  />
+                  {globalSearch && (
+                    <button
+                      type="button"
+                      aria-label="Xóa từ khóa tìm kiếm"
+                      onClick={() => setGlobalSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className={selectedModule ? 'lg:col-span-3' : 'lg:col-span-5'}>
+                  <select
+                    aria-label="Lọc kết quả tìm kiếm theo dạng câu hỏi"
+                    data-testid="qb-global-type-filter"
+                    value={globalTypeFilter}
+                    onChange={(e) =>
+                      setGlobalTypeFilter(e.target.value as 'all' | QuestionType)
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="all">Tất cả 6 dạng câu hỏi</option>
+                    {Object.entries(QUESTION_TYPE_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedModule && (
+                  <div className="lg:col-span-2 flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="qb-search-scope-toggle"
+                      onClick={() => setGlobalSearchAllScope((prev) => !prev)}
+                      className={`w-full px-3 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer truncate ${
+                        globalSearchAllScope
+                          ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                      title={
+                        globalSearchAllScope
+                          ? 'Đang tìm trên toàn bộ ngân hàng — bấm để chỉ tìm trong nhánh hiện tại'
+                          : 'Đang tìm trong nhánh hiện tại — bấm để tìm trên toàn bộ ngân hàng'
+                      }
+                    >
+                      {globalSearchAllScope ? 'Phạm vi: Toàn ngân hàng' : 'Tìm toàn ngân hàng'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Keyword Search Results (replaces Steps 1–3 cards while active) */}
+          {isGlobalSearchActive && (
+            <QuestionSearchResults
+              results={globalSearchResults}
+              keyword={globalSearch}
+              scopeLabel={globalSearchScopeLabel}
+              isScoped={isGlobalSearchScoped}
+              canEdit={canEdit}
+              onClearSearch={clearGlobalSearch}
+              onExpandToAllBank={
+                isGlobalSearchScoped ? () => setGlobalSearchAllScope(true) : undefined
+              }
+              onOpenPart={jumpToQuestionPart}
+              onEditQuestion={(q) => {
+                setEditingQuestion(q);
+                setShowQuestionModal(true);
+              }}
+            />
+          )}
+
           {/* STEP 1: Modules (Levels) */}
-          {!selectedModule && (
+          {!isGlobalSearchActive && !selectedModule && (
             <section aria-label="Chọn Mô-đun IC3" className="space-y-4">
-              <div>
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                  Bước 1: Chọn hoặc Quản lý Mô-đun (Level) IC3
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Chọn một Mô-đun để xem danh sách nhóm kiến thức và từng phần bài tập, hoặc thêm/chỉnh sửa Mô-đun mới trong CSDL.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    Bước 1: Chọn hoặc Quản lý Mô-đun (Level) IC3
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Chọn một Mô-đun để xem danh sách nhóm kiến thức và từng phần bài tập, hoặc bật/tắt trạng thái sẵn sàng cho học sinh làm bài.
+                  </p>
+                  {!loading && moduleReadinessSummary.total > 0 && (
+                    <p
+                      data-testid="module-readiness-summary"
+                      className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-1.5 tabular-nums"
+                    >
+                      Sẵn sàng cho học sinh:{' '}
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {moduleReadinessSummary.enabledCount}/{moduleReadinessSummary.total} mô-đun
+                      </span>
+                      {moduleReadinessSummary.disabledCount > 0 && (
+                        <span className="text-amber-700 dark:text-amber-400">
+                          {' '}
+                          ({moduleReadinessSummary.disabledCount} mô-đun đang tạm tắt)
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </div>
+
+                {!loading && allModules.length > 0 && (
+                  <div
+                    role="group"
+                    aria-label="Lọc mô-đun theo trạng thái sẵn sàng"
+                    className="inline-flex items-center bg-slate-200/70 dark:bg-slate-800/80 p-1 rounded-xl shrink-0 self-start sm:self-auto"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setModuleStatusFilter('all')}
+                      className={`px-3 py-1 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                        moduleStatusFilter === 'all'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Tất cả ({moduleReadinessSummary.total})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModuleStatusFilter('enabled')}
+                      className={`px-3 py-1 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                        moduleStatusFilter === 'enabled'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Đã mở HS ({moduleReadinessSummary.enabledCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModuleStatusFilter('disabled')}
+                      className={`px-3 py-1 text-xs font-medium rounded-lg transition-all cursor-pointer ${
+                        moduleStatusFilter === 'disabled'
+                          ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Tạm tắt ({moduleReadinessSummary.disabledCount})
+                    </button>
+                  </div>
+                )}
               </div>
 
               {loading ? (
@@ -1569,9 +1888,22 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   columnsClassName="grid-cols-1 md:grid-cols-3 gap-4"
                   ariaLabel="Đang tải danh sách mô-đun..."
                 />
+              ) : filteredModules.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Không có mô-đun nào ở trạng thái đã lọc.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setModuleStatusFilter('all')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Xem tất cả mô-đun
+                  </button>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {allModules.map((item) => {
+                {filteredModules.map((item) => {
                   const modQuestions = db.questions.filter((q) => q.module === item.code);
                   const modParts = knowledgeParts.filter((p) => p.module === item.code);
                   const modCats = (db.knowledgeCategories ?? []).filter(
@@ -1583,6 +1915,8 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                     modCats.length === 0 &&
                     modParts.length === 0 &&
                     modQuestions.length === 0;
+                  const isEnabled = isIC3ModuleEnabled(item);
+                  const isToggling = togglingModuleKey === item.code;
 
                   const catCodesForSummary = Array.from(
                     new Set([
@@ -1595,7 +1929,12 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   return (
                     <article
                       key={item.code}
-                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-500 rounded-xl flex flex-col justify-between transition-colors group"
+                      data-testid={`module-card-${item.level}`}
+                      className={`border rounded-xl flex flex-col justify-between transition-colors group ${
+                        isEnabled
+                          ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-500'
+                          : 'bg-slate-50/90 dark:bg-slate-900/60 border-amber-200/80 dark:border-amber-900/60 hover:border-amber-400 dark:hover:border-amber-700'
+                      }`}
                     >
                       <button
                         type="button"
@@ -1611,32 +1950,104 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                             {modQuestions.length} câu
                           </span>
                         </div>
-                        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                        <h3
+                          className={`font-display text-base font-semibold transition-colors ${
+                            isEnabled
+                              ? 'text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400'
+                              : 'text-slate-700 dark:text-slate-300 group-hover:text-amber-700 dark:group-hover:text-amber-300'
+                          }`}
+                        >
                           {item.title}
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                           {item.description || 'Chưa có mô tả cho mô-đun này.'}
                         </p>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1">
-                          {catCodesForSummary.length > 0
-                            ? catCodesForSummary
-                                .map((code) => {
-                                  const catRec = modCats.find(
-                                    (c) => c.code.toUpperCase() === code.toUpperCase()
-                                  );
-                                  const offSuffix =
-                                    catRec && !isKnowledgeCategoryEnabled(catRec)
-                                      ? ' · Tạm tắt'
-                                      : '';
-                                  return `${code} (${modQuestions.filter((q) => q.category === code).length}${offSuffix})`;
-                                })
-                                .join(' · ')
-                            : 'Chưa có nhóm kiến thức'}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                          <div className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            {catCodesForSummary.length > 0
+                              ? catCodesForSummary
+                                  .map((code) => {
+                                    const catRec = modCats.find(
+                                      (c) => c.code.toUpperCase() === code.toUpperCase()
+                                    );
+                                    const offSuffix =
+                                      catRec && !isKnowledgeCategoryEnabled(catRec)
+                                        ? ' · Tạm tắt'
+                                        : '';
+                                    return `${code} (${modQuestions.filter((q) => q.category === code).length}${offSuffix})`;
+                                  })
+                                  .join(' · ')
+                              : 'Chưa có nhóm kiến thức'}
+                          </div>
+                          <span
+                            data-testid={`module-status-${item.level}`}
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              isEnabled
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {isEnabled ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isEnabled
+                                ? 'Sẵn sàng cho HS làm bài'
+                                : 'Tạm tắt · Chưa mở HS'}
+                            </span>
+                          </span>
                         </div>
                       </button>
 
-                      <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-1.5">
+                      <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isEnabled}
+                              aria-label={
+                                isEnabled
+                                  ? `Tạm tắt mô-đun ${item.level} cho học sinh`
+                                  : `Bật sẵn sàng mô-đun ${item.level} cho học sinh`
+                              }
+                              disabled={isToggling}
+                              onClick={() => handleToggleModuleReadiness(item)}
+                              className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                                isEnabled
+                                  ? 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/70'
+                                  : 'border-amber-200 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-950/70'
+                              }`}
+                            >
+                              {isToggling ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                                    isEnabled
+                                      ? 'bg-emerald-600 dark:bg-emerald-500'
+                                      : 'bg-slate-400 dark:bg-slate-600'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                                      isEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                                    }`}
+                                  />
+                                </span>
+                              )}
+                              <span>
+                                {isToggling
+                                  ? 'Đang lưu...'
+                                  : isEnabled
+                                    ? 'Đang mở HS'
+                                    : 'Đang tắt'}
+                              </span>
+                            </button>
+                          )}
                           {canEdit && !isVirtual && (
                             <button
                               type="button"
@@ -1683,7 +2094,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           )}
 
           {/* STEP 2: Knowledge Categories (GM, OT, custom...) of selected Module */}
-          {selectedModule && !selectedCategory && (
+          {!isGlobalSearchActive && selectedModule && !selectedCategory && (
             <section aria-label="Chọn Nhóm kiến thức" className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div>
@@ -1754,6 +2165,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {selectedModuleRecord && !isIC3ModuleEnabled(selectedModuleRecord) && (
+                <div
+                  role="status"
+                  data-testid="module-disabled-notice"
+                  className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3"
+                >
+                  <span>
+                    Mô-đun <strong>{selectedModuleRecord.level}</strong> hiện đang ở trạng thái{' '}
+                    <strong>Tạm tắt</strong> (chưa mở cho học sinh làm bài). Bạn vẫn có thể soạn các nhóm, phần và câu hỏi bên trong.
+                  </span>
+                </div>
+              )}
 
               {loading ? (
                 <CardGridSkeleton
@@ -2001,7 +2425,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           )}
 
           {/* STEP 3: Parts inside selected Category (e.g. GM1, GM2 / OT1, OT2, OT3...) */}
-          {selectedModule && selectedCategory && !selectedPartCode && (
+          {!isGlobalSearchActive && selectedModule && selectedCategory && !selectedPartCode && (
             <section aria-label="Chọn Phần của nhóm kiến thức" className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div>
@@ -2428,7 +2852,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Tìm nội dung, chủ đề hoặc số thứ tự (VD: Câu 1)..."
+                    placeholder="Tìm từ khóa trong nội dung câu hỏi, đáp án, chủ đề hoặc Câu 1..."
                     aria-label="Tìm câu hỏi trong phần"
                     className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                   />
@@ -3100,6 +3524,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
         </div>
       )}
 
+      {canEdit && showRandomSetModal && (
+        <RandomQuestionSetModal
+          modules={allModules}
+          knowledgeCategories={db.knowledgeCategories ?? []}
+          knowledgeParts={knowledgeParts}
+          questions={db.questions}
+          initialModule={selectedModule}
+          initialCategory={selectedCategory}
+          onClose={() => setShowRandomSetModal(false)}
+          onCreateSet={handleCreateRandomSet}
+        />
+      )}
+
       {/* Modal: Thêm / Sửa Mô-đun (Level) */}
       {canEdit && showModuleForm && (
         <div
@@ -3216,6 +3653,28 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
+              <label
+                htmlFor="mod-enabled"
+                className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 cursor-pointer"
+              >
+                <input
+                  id="mod-enabled"
+                  type="checkbox"
+                  checked={moduleForm.isEnabled}
+                  onChange={(e) =>
+                    setModuleForm({ ...moduleForm, isEnabled: e.target.checked })
+                  }
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span className="text-xs leading-relaxed">
+                  <span className="font-semibold text-slate-900 dark:text-white block">
+                    Sẵn sàng cho học sinh làm bài
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Khi bật, học sinh có thể nhìn thấy và luyện tập mô-đun này; khi tắt, mô-đun được ẩn tạm thời để tiếp tục biên soạn.
+                  </span>
+                </span>
+              </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"

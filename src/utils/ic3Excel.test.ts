@@ -231,16 +231,19 @@ test('Classes Excel sample and export round-trip cleanly with grade normalizatio
   assert.deepEqual(parsedExport.rows, [{ name: '8A1', grade: 'Khối 8' }]);
 });
 
-test('Students Excel sample uses single name column with auto-codes while export preserves full columns', () => {
+test('Students Excel sample uses separate Họ and Tên columns with auto-codes while export preserves full columns', () => {
   const sampleBytes = buildStudentsSampleExcelBuffer('7A1');
   const sampleWb = readTabularExcelWorkbookBuffer(sampleBytes, [
     'danhsachhocsinh',
   ]);
   assert.deepEqual(sampleWb.sheetNames, ['DanhSachHocSinh']);
-  assert.deepEqual(sampleWb.sheets['DanhSachHocSinh']?.[0], ['Họ và tên']);
+  assert.deepEqual(sampleWb.sheets['DanhSachHocSinh']?.[0], ['Họ', 'Tên']);
   const parsedSample = parseStudentsExcelSheet(sampleWb, undefined, '7A1');
   assert.equal(parsedSample.errors.length, 0);
   assert.equal(parsedSample.rows.length, 3);
+  assert.equal(parsedSample.rows[0].lastName, 'Nguyễn Hoàng');
+  assert.equal(parsedSample.rows[0].firstName, 'Nam');
+  assert.equal(parsedSample.rows[0].fullName, 'Nguyễn Hoàng Nam');
   assert.equal(parsedSample.rows[0].studentCode, '7A1-01');
   assert.equal(parsedSample.rows[1].studentCode, '7A1-02');
   assert.equal(parsedSample.rows[2].studentCode, '7A1-03');
@@ -252,6 +255,8 @@ test('Students Excel sample uses single name column with auto-codes while export
       {
         id: 'st_1',
         classId: 'c_1',
+        lastName: 'Phạm Minh',
+        firstName: 'Tuấn',
         fullName: 'Phạm Minh Tuấn',
         studentCode: '7A1-01',
         passwordHash: 'phamminhtuan',
@@ -266,10 +271,17 @@ test('Students Excel sample uses single name column with auto-codes while export
   const exportWb = readTabularExcelWorkbookBuffer(exportBytes, [
     'danhsachhocsinh',
   ]);
+  assert.deepEqual(exportWb.sheets['DanhSachHocSinh']?.[0]?.slice(0, 3), [
+    'Mã HS',
+    'Họ',
+    'Tên',
+  ]);
   const parsedExport = parseStudentsExcelSheet(exportWb, undefined, '7A1', ['7A1-01']);
   assert.equal(parsedExport.errors.length, 0);
   assert.deepEqual(parsedExport.rows, [
     {
+      lastName: 'Phạm Minh',
+      firstName: 'Tuấn',
       fullName: 'Phạm Minh Tuấn',
       studentCode: '7A1-02',
       defaultPassword: 'phamminhtuan',

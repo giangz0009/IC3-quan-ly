@@ -32,6 +32,7 @@ import {
   getDefaultInstructionForQuestionType,
   normalizeAdminRole,
   normalizeTeacherStatus,
+  resolveStudentNameParts,
 } from './ic3Rules.js';
 
 const UUID_REGEX =
@@ -115,10 +116,17 @@ export function mapClassToRow(cls: SchoolClass) {
 }
 
 export function mapStudentRowToDomain(row: Record<string, unknown>): StudentProfile {
+  const nameParts = resolveStudentNameParts({
+    lastName: row.last_name,
+    firstName: row.first_name,
+    fullName: row.full_name,
+  });
   return {
     id: String(row.id),
     classId: String(row.class_id ?? ''),
-    fullName: String(row.full_name ?? ''),
+    lastName: nameParts.lastName,
+    firstName: nameParts.firstName,
+    fullName: nameParts.fullName,
     studentCode: String(row.student_code ?? ''),
     passwordHash: String(row.password_hash ?? ''),
     isCustomPassword: Boolean(row.is_custom_password),
@@ -128,10 +136,13 @@ export function mapStudentRowToDomain(row: Record<string, unknown>): StudentProf
 }
 
 export function mapStudentToRow(st: StudentProfile) {
+  const nameParts = resolveStudentNameParts(st);
   return {
     id: st.id,
     class_id: st.classId,
-    full_name: st.fullName,
+    last_name: nameParts.lastName,
+    first_name: nameParts.firstName,
+    full_name: nameParts.fullName,
     student_code: st.studentCode,
     password_hash: st.passwordHash,
     is_custom_password: st.isCustomPassword,
@@ -254,6 +265,10 @@ export function mapQuestionBankRowsToDomain(input: {
       title: String(m.title || MODULE_LABELS[code] || `Mô-đun ${level}`),
       description: String(m.description || ''),
       orderIndex: typeof m.order_index === 'number' ? m.order_index : 1,
+      isEnabled:
+        m.is_enabled === undefined || m.is_enabled === null
+          ? true
+          : Boolean(m.is_enabled),
     };
   });
 

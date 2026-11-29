@@ -32,6 +32,81 @@ export function getDefaultInstructionForQuestionType(type: QuestionType): string
 }
 
 /**
+ * Tách họ tên đầy đủ tiếng Việt thành Họ (và tên đệm) + Tên riêng.
+ * Ví dụ: "Đỗ Gia Huy" -> { lastName: "Đỗ Gia", firstName: "Huy" }.
+ */
+export function splitVietnameseFullName(fullName: string): {
+  lastName: string;
+  firstName: string;
+} {
+  const normalized = String(fullName ?? '').trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return { lastName: '', firstName: '' };
+  }
+  const parts = normalized.split(' ');
+  if (parts.length === 1) {
+    return { lastName: '', firstName: parts[0] };
+  }
+  return {
+    lastName: parts.slice(0, -1).join(' '),
+    firstName: parts[parts.length - 1],
+  };
+}
+
+/**
+ * Ghép Họ (và tên đệm) + Tên thành Họ và tên đầy đủ.
+ */
+export function joinStudentFullName(
+  lastName: string,
+  firstName: string
+): string {
+  return [String(lastName ?? '').trim(), String(firstName ?? '').trim()]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Chuẩn hóa đồng bộ bộ 3 trường lastName, firstName, fullName cho học sinh
+ * (ưu tiên lastName/firstName nếu được cung cấp, tự tách từ fullName nếu dữ liệu cũ chỉ có fullName).
+ */
+export function resolveStudentNameParts(input: {
+  lastName?: unknown;
+  firstName?: unknown;
+  fullName?: unknown;
+}): { lastName: string; firstName: string; fullName: string } {
+  const rawLast =
+    typeof input.lastName === 'string'
+      ? input.lastName.trim().replace(/\s+/g, ' ')
+      : '';
+  const rawFirst =
+    typeof input.firstName === 'string'
+      ? input.firstName.trim().replace(/\s+/g, ' ')
+      : '';
+  const rawFull =
+    typeof input.fullName === 'string'
+      ? input.fullName.trim().replace(/\s+/g, ' ')
+      : '';
+
+  if (rawLast || rawFirst) {
+    return {
+      lastName: rawLast,
+      firstName: rawFirst,
+      fullName: joinStudentFullName(rawLast, rawFirst),
+    };
+  }
+  if (rawFull) {
+    const split = splitVietnameseFullName(rawFull);
+    return {
+      lastName: split.lastName,
+      firstName: split.firstName,
+      fullName: rawFull,
+    };
+  }
+  return { lastName: '', firstName: '', fullName: '' };
+}
+
+/**
  * Chuẩn hóa mật khẩu mặc định học sinh từ họ tên tiếng Việt:
  * Viết thường, bỏ toàn bộ dấu tiếng Việt (kể cả đ/Đ -> d), xóa toàn bộ khoảng trắng.
  * Ví dụ: "Đỗ Gia Huy" -> "dogiahuy", "Nguyễn Văn An" -> "nguyenvanan".
@@ -270,6 +345,8 @@ export function rankBattleParticipants(
 }
 
 export interface ParsedStudentRow {
+  lastName: string;
+  firstName: string;
   fullName: string;
   studentCode: string;
   defaultPassword: string;
@@ -371,7 +448,8 @@ export function normalizeSchoolClassGrade(
 
 /**
  * Phân tích bảng dữ liệu (Excel / CSV) danh sách học sinh.
- * Giáo viên chỉ cần cung cấp Họ và tên; Mã HS luôn được hệ thống tự động đánh nối tiếp theo lớp và Giải lao demo mặc định là false.
+ * Hỗ trợ 2 cột riêng "Họ" và "Tên" (ưu tiên) hoặc 1 cột "Họ và tên" (tự tách thành Họ + Tên);
+ * Mã HS luôn được hệ thống tự động đánh nối tiếp theo lớp và Giải lao demo mặc định là false.
  */
 export function parseStudentsTabularRows(
   tabularRows: unknown[][],
@@ -392,7 +470,31 @@ export function parseStudentsTabularRows(
 
   const HEADER_ALIASES = {
     studentCode: new Set(['mahs', 'mahocsinh', 'masv', 'studentcode', 'code', 'ma']),
-    fullName: new Set(['hoten', 'hovaten', 'fullname', 'name', 'ten', 'hocsinh', 'tenhocsinh']),
+    lastName: new Set([
+      'ho',
+      'hodem',
+      'hovadem',
+      'hovatendem',
+      'holot',
+      'lastname',
+      'surname',
+      'familyname',
+    ]),
+    firstName: new Set([
+      'ten',
+      'tenrieng',
+      'tengoi',
+      'firstname',
+      'givenname',
+    ]),
+    fullName: new Set([
+      'hoten',
+      'hovaten',
+      'fullname',
+      'name',
+      'hocsinh',
+      'tenhocsinh',
+    ]),
     stt: new Set(['stt', 'tt', 'sothutu', 'no', 'index']),
     alwaysBreakReady: new Set([
       'giailaodemo',
@@ -408,6 +510,12 @@ export function parseStudentsTabularRows(
   const codeColByHeader = firstRowKeys.findIndex((k) =>
     HEADER_ALIASES.studentCode.has(k)
   );
+  const lastNameColByHeader = firstRowKeys.findIndex((k) =>
+    HEADER_ALIASES.lastName.has(k)
+  );
+  const firstNameColByHeader = firstRowKeys.findIndex((k) =>
+    HEADER_ALIASES.firstName.has(k)
+  );
   const nameColByHeader = firstRowKeys.findIndex((k) =>
     HEADER_ALIASES.fullName.has(k)
   );
@@ -420,6 +528,8 @@ export function parseStudentsTabularRows(
 
   const hasHeaderRow =
     codeColByHeader !== -1 ||
+    lastNameColByHeader !== -1 ||
+    firstNameColByHeader !== -1 ||
     nameColByHeader !== -1 ||
     sttColByHeader !== -1 ||
     breakColByHeader !== -1;
@@ -436,44 +546,80 @@ export function parseStudentsTabularRows(
     const cols = cleanedRows[i];
     const lineNum = i + 1;
 
-    let fullName = '';
+    let nameParts = { lastName: '', firstName: '', fullName: '' };
 
     if (hasHeaderRow) {
-      if (nameColByHeader >= 0) {
-        fullName = cols[nameColByHeader] ?? '';
+      if (lastNameColByHeader >= 0 && firstNameColByHeader >= 0) {
+        nameParts = resolveStudentNameParts({
+          lastName: cols[lastNameColByHeader] ?? '',
+          firstName: cols[firstNameColByHeader] ?? '',
+        });
+      } else if (lastNameColByHeader >= 0) {
+        nameParts = resolveStudentNameParts({
+          lastName: cols[lastNameColByHeader] ?? '',
+          firstName: '',
+        });
+      } else if (nameColByHeader >= 0) {
+        nameParts = resolveStudentNameParts({
+          fullName: cols[nameColByHeader] ?? '',
+        });
+      } else if (firstNameColByHeader >= 0) {
+        nameParts = resolveStudentNameParts({
+          fullName: cols[firstNameColByHeader] ?? '',
+        });
       } else {
-        const fallbackIdx = cols.findIndex(
+        const remaining = cols.filter(
           (val, idx) =>
             idx !== codeColByHeader &&
             idx !== sttColByHeader &&
             idx !== breakColByHeader &&
             Boolean(val)
         );
-        fullName = fallbackIdx >= 0 ? cols[fallbackIdx] ?? '' : '';
+        if (remaining.length >= 2) {
+          nameParts = resolveStudentNameParts({
+            lastName: remaining[0],
+            firstName: remaining[1],
+          });
+        } else if (remaining.length === 1) {
+          nameParts = resolveStudentNameParts({ fullName: remaining[0] });
+        }
       }
     } else if (cols.length >= 2 && cols[0] && cols[1]) {
-      // Nếu cột đầu là STT số thứ tự hoặc mã cũ thì lấy cột thứ hai làm Họ và tên
-      if (
+      const firstCellIsSttOrCode =
         /^\d{1,4}$/.test(cols[0]) ||
-        (/^[A-Za-z0-9_-]{2,20}$/.test(cols[0]) && !/\s/.test(cols[0]))
-      ) {
-        fullName = cols[1];
+        /^(?=.*\d)[A-Za-z0-9_-]{2,20}$/.test(cols[0]);
+      const secondCellIsBreakFlag = /^(c[oó]|kh[oô]ng|true|false|yes|no)$/i.test(
+        cols[1]
+      );
+      if (firstCellIsSttOrCode) {
+        if (cols.length >= 3 && cols[2] && !/^(c[oó]|kh[oô]ng|true|false|yes|no)$/i.test(cols[2])) {
+          nameParts = resolveStudentNameParts({
+            lastName: cols[1],
+            firstName: cols[2],
+          });
+        } else {
+          nameParts = resolveStudentNameParts({ fullName: cols[1] });
+        }
+      } else if (secondCellIsBreakFlag) {
+        nameParts = resolveStudentNameParts({ fullName: cols[0] });
       } else {
-        fullName = cols[0];
+        nameParts = resolveStudentNameParts({
+          lastName: cols[0],
+          firstName: cols[1],
+        });
       }
     } else if (cols[0]) {
-      fullName = cols[0];
+      nameParts = resolveStudentNameParts({ fullName: cols[0] });
     }
 
-    fullName = fullName.trim();
-    if (!fullName) {
-      errors.push(`Dòng ${lineNum}: Thiếu họ tên học sinh.`);
+    if (!nameParts.fullName) {
+      errors.push(`Dòng ${lineNum}: Thiếu họ hoặc tên học sinh.`);
       continue;
     }
 
-    const defaultPassword = normalizeVietnamesePassword(fullName);
+    const defaultPassword = normalizeVietnamesePassword(nameParts.fullName);
     if (!defaultPassword) {
-      errors.push(`Dòng ${lineNum}: Họ tên "${fullName}" không hợp lệ.`);
+      errors.push(`Dòng ${lineNum}: Họ tên "${nameParts.fullName}" không hợp lệ.`);
       continue;
     }
 
@@ -481,7 +627,9 @@ export function parseStudentsTabularRows(
     trackedCodes.push(studentCode);
 
     rows.push({
-      fullName,
+      lastName: nameParts.lastName,
+      firstName: nameParts.firstName,
+      fullName: nameParts.fullName,
       studentCode,
       defaultPassword,
       alwaysBreakReady: false,
@@ -717,7 +865,7 @@ export function formatClassesToCsv(
 }
 
 /**
- * Xuất danh sách học sinh của một lớp ra CSV (UTF-8 BOM).
+ * Xuất danh sách học sinh của một lớp ra CSV (UTF-8 BOM) với 2 cột Họ và Tên tách riêng.
  */
 export function formatStudentsToCsv(
   students: StudentProfile[],
@@ -726,7 +874,8 @@ export function formatStudentsToCsv(
 ): string {
   const headers = [
     'Mã HS',
-    'Họ và tên',
+    'Họ',
+    'Tên',
     'Mật khẩu hiện hành',
     'Trạng thái mật khẩu',
     'Giải lao demo',
@@ -736,11 +885,13 @@ export function formatStudentsToCsv(
   const lines = [headers.map(escapeCsvCell).join(',')];
 
   for (const st of students) {
+    const nameParts = resolveStudentNameParts(st);
     lines.push(
       [
         st.studentCode,
-        st.fullName,
-        st.passwordHash || normalizeVietnamesePassword(st.fullName),
+        nameParts.lastName,
+        nameParts.firstName,
+        st.passwordHash || normalizeVietnamesePassword(nameParts.fullName),
         st.isCustomPassword ? 'Đã tự đổi' : 'Mặc định',
         st.alwaysBreakReady ? 'Có' : 'Không',
         className,
@@ -850,6 +1001,7 @@ export interface QuestionBankSupabasePayload {
     title: string;
     description: string;
     order_index: number;
+    is_enabled: boolean;
   }>;
   categories: Array<{
     id: string;
@@ -938,6 +1090,7 @@ export function buildQuestionBankSupabasePayload(input: {
       title: m.title.trim() || MODULE_LABELS[code] || `Mô-đun ${code}`,
       description: m.description ?? '',
       order_index: typeof m.orderIndex === 'number' ? m.orderIndex : modulesMap.size + 1,
+      is_enabled: m.isEnabled !== false,
     });
   }
 
@@ -952,6 +1105,7 @@ export function buildQuestionBankSupabasePayload(input: {
       title: MODULE_LABELS[code] || `${lv} — ${code}`,
       description: '',
       order_index: modulesMap.size + 1,
+      is_enabled: true,
     });
   };
 
@@ -1855,9 +2009,12 @@ export function filterStudentsByStatusAndQuery(
     if (statusFilter === 'default_pw' && st.isCustomPassword) return false;
     if (statusFilter === 'custom_pw' && !st.isCustomPassword) return false;
     if (statusFilter === 'break_ready' && !st.alwaysBreakReady) return false;
+    const nameParts = resolveStudentNameParts(st);
     if (
       q &&
-      !st.fullName.toLowerCase().includes(q) &&
+      !nameParts.fullName.toLowerCase().includes(q) &&
+      !nameParts.lastName.toLowerCase().includes(q) &&
+      !nameParts.firstName.toLowerCase().includes(q) &&
       !st.studentCode.toLowerCase().includes(q)
     ) {
       return false;
@@ -2684,6 +2841,7 @@ function finalizeQuestionBankBundle(
         String(m.level ?? defaultLevelForModule(code)).trim().toUpperCase() ||
         defaultLevelForModule(code)
       ) as IC3Level;
+      const rawEnabled = m.isEnabled ?? m.is_enabled;
       return {
         id: String(m.id ?? `mod_${slugKey(code)}`),
         code,
@@ -2691,6 +2849,10 @@ function finalizeQuestionBankBundle(
         title: String(m.title ?? MODULE_LABELS[code] ?? `${level} — ${code}`).trim(),
         description: String(m.description ?? ''),
         orderIndex: Number(m.orderIndex ?? m.order_index ?? idx + 1) || idx + 1,
+        isEnabled:
+          rawEnabled === undefined || rawEnabled === null
+            ? true
+            : Boolean(rawEnabled),
       };
     });
 
@@ -2800,6 +2962,7 @@ function finalizeQuestionBankBundle(
         title: m.title,
         description: m.description,
         orderIndex: m.order_index,
+        isEnabled: m.is_enabled,
       })),
       knowledgeCategories: synthesized.categories.map((c) => ({
         id: c.id,
@@ -3015,6 +3178,7 @@ export function mergeQuestionBankImport(
         title: m.title,
         description: m.description,
         orderIndex: m.order_index,
+        isEnabled: m.is_enabled,
       })),
       knowledgeCategories: normalized.categories.map((c) => ({
         id: c.id,
@@ -3097,6 +3261,7 @@ export function mergeQuestionBankImport(
       title: m.title,
       description: m.description,
       orderIndex: m.order_index,
+      isEnabled: m.is_enabled,
     })),
     knowledgeCategories: normalized.categories.map((c) => ({
       id: c.id,
@@ -3224,6 +3389,483 @@ export function canBatchToggleKnowledgeParts(
     partsToDisableCount: enabledCount,
   };
 }
+
+export function isIC3ModuleEnabled(
+  mod?: { isEnabled?: boolean | null } | null
+): boolean {
+  return mod?.isEnabled !== false;
+}
+
+export function summarizeIC3ModuleReadiness(
+  modules: Array<{ isEnabled?: boolean | null }>
+): {
+  total: number;
+  enabledCount: number;
+  disabledCount: number;
+} {
+  return summarizeKnowledgeCategoryReadiness(modules);
+}
+
+export function filterIC3ModulesByReadiness<
+  T extends {
+    isEnabled?: boolean | null;
+    code: string;
+    level?: string;
+    title: string;
+    description?: string;
+  }
+>(
+  modules: T[],
+  statusFilter: 'all' | 'enabled' | 'disabled',
+  query = ''
+): T[] {
+  const cleanQuery = query.trim().toLowerCase();
+  return modules.filter((mod) => {
+    const enabled = isIC3ModuleEnabled(mod);
+    if (statusFilter === 'enabled' && !enabled) return false;
+    if (statusFilter === 'disabled' && enabled) return false;
+    if (cleanQuery) {
+      const hay =
+        `${mod.code} ${mod.level ?? ''} ${mod.title} ${mod.description ?? ''}`.toLowerCase();
+      if (!hay.includes(cleanQuery)) return false;
+    }
+    return true;
+  });
+}
+
+export interface RandomSetPartSummary {
+  code: string;
+  title: string;
+  questionCount: number;
+}
+
+export interface EligibleRandomQuestionsResult {
+  moduleEnabled: boolean;
+  categoryEnabled: boolean;
+  totalInScope: number;
+  excludedDisabledPartsCount: number;
+  eligibleQuestions: Question[];
+  enabledPartCodes: string[];
+  partBreakdown: RandomSetPartSummary[];
+}
+
+/**
+ * Gộp danh sách nhóm kiến thức đã khai báo và các nhóm ảo phát sinh từ Phần/Câu hỏi của một Mô-đun.
+ */
+export function getCategoriesForModuleWithVirtuals(
+  module: IC3Module,
+  knowledgeCategories: KnowledgeCategoryRecord[] = [],
+  knowledgeParts: KnowledgePart[] = [],
+  questions: Question[] = []
+): KnowledgeCategoryRecord[] {
+  const defined = knowledgeCategories
+    .filter((c) => c.module === module)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+
+  const seenCodes = new Set(defined.map((c) => c.code.trim().toUpperCase()));
+  const extras: KnowledgeCategoryRecord[] = [];
+
+  for (const item of [...knowledgeParts, ...questions]) {
+    if (item.module !== module) continue;
+    const code = item.category.trim().toUpperCase();
+    if (code && !seenCodes.has(code)) {
+      seenCodes.add(code);
+      extras.push({
+        id: `virtual_cat_${module}_${code}`,
+        module,
+        code,
+        title: CATEGORY_LABELS[code]?.name || `Nhóm ${code}`,
+        description:
+          CATEGORY_LABELS[code]?.description ||
+          'Tạo tự động từ dữ liệu phần/câu hỏi hiện có.',
+        orderIndex: defined.length + extras.length + 1,
+        isEnabled: true,
+      });
+    }
+  }
+
+  return [...defined, ...extras];
+}
+
+/**
+ * Lọc các câu hỏi đủ điều kiện tạo bộ đề ngẫu nhiên:
+ * Thuộc đúng mô-đun & nhóm kiến thức đã chọn, đồng thời cả Mô-đun, Nhóm kiến thức
+ * và Phần kiến thức chứa câu hỏi đó đều phải đang ở trạng thái bật (isEnabled !== false).
+ */
+export function getEligibleQuestionsForRandomSet(input: {
+  module: IC3Module;
+  category: KnowledgeCategory;
+  modules?: IC3ModuleRecord[];
+  knowledgeCategories?: KnowledgeCategoryRecord[];
+  knowledgeParts?: KnowledgePart[];
+  questions: Question[];
+}): EligibleRandomQuestionsResult {
+  const cleanCat = input.category.trim().toUpperCase();
+  const moduleRec = (input.modules ?? []).find((m) => m.code === input.module);
+  const categoryRec = (input.knowledgeCategories ?? []).find(
+    (c) =>
+      c.module === input.module && c.code.trim().toUpperCase() === cleanCat
+  );
+
+  const moduleEnabled = isIC3ModuleEnabled(moduleRec);
+  const categoryEnabled = isKnowledgeCategoryEnabled(categoryRec);
+
+  const inScopeQuestions = input.questions.filter(
+    (q) =>
+      q.module === input.module &&
+      q.category.trim().toUpperCase() === cleanCat
+  );
+
+  if (!moduleEnabled || !categoryEnabled) {
+    return {
+      moduleEnabled,
+      categoryEnabled,
+      totalInScope: inScopeQuestions.length,
+      excludedDisabledPartsCount: 0,
+      eligibleQuestions: [],
+      enabledPartCodes: [],
+      partBreakdown: [],
+    };
+  }
+
+  const partsMap = new Map<string, KnowledgePart>();
+  for (const part of input.knowledgeParts ?? []) {
+    if (
+      part.module === input.module &&
+      part.category.trim().toUpperCase() === cleanCat
+    ) {
+      partsMap.set(part.code.trim().toUpperCase(), part);
+    }
+  }
+
+  const eligibleQuestions: Question[] = [];
+  let excludedDisabledPartsCount = 0;
+  const breakdownMap = new Map<string, RandomSetPartSummary>();
+
+  for (const q of inScopeQuestions) {
+    const partCode = (q.contentCode || `${cleanCat}1`).trim().toUpperCase();
+    const partRec = partsMap.get(partCode);
+    if (!isKnowledgePartEnabled(partRec)) {
+      excludedDisabledPartsCount += 1;
+      continue;
+    }
+    eligibleQuestions.push(q);
+    const existing = breakdownMap.get(partCode);
+    if (existing) {
+      existing.questionCount += 1;
+    } else {
+      breakdownMap.set(partCode, {
+        code: partCode,
+        title: partRec?.title || q.topic || `Chuyên đề ${partCode}`,
+        questionCount: 1,
+      });
+    }
+  }
+
+  const partBreakdown = Array.from(breakdownMap.values()).sort((a, b) => {
+    const partA = partsMap.get(a.code);
+    const partB = partsMap.get(b.code);
+    if (partA && partB && partA.orderIndex !== partB.orderIndex) {
+      return partA.orderIndex - partB.orderIndex;
+    }
+    return a.code.localeCompare(b.code, 'vi', { numeric: true });
+  });
+
+  return {
+    moduleEnabled,
+    categoryEnabled,
+    totalInScope: inScopeQuestions.length,
+    excludedDisabledPartsCount,
+    eligibleQuestions,
+    enabledPartCodes: partBreakdown.map((p) => p.code),
+    partBreakdown,
+  };
+}
+
+/**
+ * Chọn ngẫu nhiên không trùng lặp đúng `count` câu hỏi bằng thuật toán Fisher-Yates.
+ */
+export function pickRandomQuestions<T>(
+  eligibleQuestions: T[],
+  count: number,
+  rng: () => number = Math.random
+): T[] {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error('Số lượng câu hỏi phải là số nguyên lớn hơn hoặc bằng 1.');
+  }
+  if (count > eligibleQuestions.length) {
+    throw new Error(
+      `Số lượng yêu cầu (${count}) vượt quá số câu hỏi khả dụng (${eligibleQuestions.length}).`
+    );
+  }
+
+  const pool = [...eligibleQuestions];
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const raw = rng();
+    const clamped = Number.isFinite(raw)
+      ? Math.min(0.999999999, Math.max(0, raw))
+      : 0;
+    const j = Math.floor(clamped * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+
+  return pool.slice(0, count);
+}
+
+/**
+ * Tạo payload hoàn chỉnh để lưu QuestionSet mới từ danh sách câu hỏi đã chọn ngẫu nhiên.
+ */
+export function buildRandomQuestionSetPayload(input: {
+  module: IC3Module;
+  level: IC3Level;
+  moduleTitle?: string;
+  category: KnowledgeCategory;
+  categoryTitle?: string;
+  pickedQuestions: Question[];
+  customTitle?: string;
+  customDescription?: string;
+}): Omit<QuestionSet, 'id' | 'createdAt' | 'updatedAt'> {
+  if (input.pickedQuestions.length === 0) {
+    throw new Error('Không thể tạo bộ đề ngẫu nhiên khi chưa có câu hỏi nào được chọn.');
+  }
+
+  const cleanCat = input.category.trim().toUpperCase();
+  const partCodes = Array.from(
+    new Set(
+      input.pickedQuestions
+        .map((q) => (q.contentCode || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
+
+  const defaultTitle = `Đề ngẫu nhiên ${input.level} · ${cleanCat} (${input.pickedQuestions.length} câu)`;
+  const modLabel = input.moduleTitle || MODULE_LABELS[input.module] || input.level;
+  const catLabel =
+    input.categoryTitle || CATEGORY_LABELS[cleanCat]?.name || `Nhóm ${cleanCat}`;
+  const partsSuffix =
+    partCodes.length > 0 ? ` từ các phần: ${partCodes.join(', ')}` : '';
+  const defaultDescription = `Tạo ngẫu nhiên ${input.pickedQuestions.length} câu hỏi đang mở thuộc ${modLabel} — ${catLabel}${partsSuffix}.`;
+
+  return {
+    title: input.customTitle?.trim() || defaultTitle,
+    description: input.customDescription?.trim() || defaultDescription,
+    level: input.level,
+    category: cleanCat,
+    contentCode:
+      partCodes.length === 1 ? partCodes[0] : `${cleanCat}-Ngẫu nhiên`,
+    questionIds: input.pickedQuestions.map((q) => q.id),
+  };
+}
+
+export interface QuestionSearchFields {
+  promptTexts: string[];
+  answerTexts: string[];
+}
+
+export interface QuestionKeywordMatch {
+  matched: boolean;
+  matchedInPrompt: boolean;
+  matchedInAnswer: boolean;
+  matchedAnswerSnippets: string[];
+}
+
+export interface QuestionKeywordSearchResult {
+  question: Question;
+  matchedInPrompt: boolean;
+  matchedInAnswer: boolean;
+  matchedAnswerSnippets: string[];
+}
+
+function normalizeSearchText(raw: string): string {
+  return raw.normalize('NFC').toLowerCase();
+}
+
+/**
+ * Trích xuất toàn bộ văn bản trong phần nội dung câu hỏi và phần đáp án/phương án
+ * của cả 6 dạng câu hỏi IC3 để phục vụ tìm kiếm theo từ khóa.
+ */
+export function extractQuestionSearchFields(
+  question: Question
+): QuestionSearchFields {
+  const promptTexts: string[] = [];
+  const answerTexts: string[] = [];
+
+  if (question.prompt?.trim()) {
+    promptTexts.push(question.prompt.trim());
+  }
+
+  const payload = question.payload;
+  switch (question.type) {
+    case 'single':
+    case 'multiple': {
+      if ('options' in payload && Array.isArray(payload.options)) {
+        for (const opt of payload.options) {
+          if (opt?.text?.trim()) answerTexts.push(opt.text.trim());
+        }
+      }
+      break;
+    }
+    case 'true_false': {
+      if ('statements' in payload && Array.isArray(payload.statements)) {
+        for (const stmt of payload.statements) {
+          if (stmt?.text?.trim()) answerTexts.push(stmt.text.trim());
+        }
+      }
+      break;
+    }
+    case 'matching': {
+      if ('matchingLeft' in payload && Array.isArray(payload.matchingLeft)) {
+        for (const left of payload.matchingLeft) {
+          if (left?.text?.trim()) answerTexts.push(left.text.trim());
+        }
+      }
+      if ('matchingRight' in payload && Array.isArray(payload.matchingRight)) {
+        for (const right of payload.matchingRight) {
+          if (right?.text?.trim()) answerTexts.push(right.text.trim());
+        }
+      }
+      break;
+    }
+    case 'matrix_choice': {
+      if ('templateText' in payload && payload.templateText?.trim()) {
+        promptTexts.push(payload.templateText.trim());
+      }
+      if ('options' in payload && Array.isArray(payload.options)) {
+        for (const opt of payload.options) {
+          if (opt?.text?.trim()) answerTexts.push(opt.text.trim());
+        }
+      }
+      if ('slots' in payload && Array.isArray(payload.slots)) {
+        for (const slot of payload.slots) {
+          if (slot?.label?.trim()) answerTexts.push(slot.label.trim());
+        }
+      }
+      break;
+    }
+    case 'hotspot': {
+      if ('hotspotTarget' in payload && payload.hotspotTarget?.label?.trim()) {
+        answerTexts.push(payload.hotspotTarget.label.trim());
+      }
+      if ('imageAlt' in payload && payload.imageAlt?.trim()) {
+        answerTexts.push(payload.imageAlt.trim());
+      }
+      break;
+    }
+    default:
+      break;
+  }
+
+  return { promptTexts, answerTexts };
+}
+
+/**
+ * Kiểm tra một câu hỏi có chứa từ khóa trong nội dung câu hỏi hoặc trong các phương án/đáp án hay không.
+ */
+export function matchQuestionByKeyword(
+  question: Question,
+  keyword: string
+): QuestionKeywordMatch {
+  const needle = normalizeSearchText(keyword.trim());
+  if (!needle) {
+    return {
+      matched: true,
+      matchedInPrompt: false,
+      matchedInAnswer: false,
+      matchedAnswerSnippets: [],
+    };
+  }
+
+  const { promptTexts, answerTexts } = extractQuestionSearchFields(question);
+  const matchedInPrompt = promptTexts.some((t) =>
+    normalizeSearchText(t).includes(needle)
+  );
+
+  const seenSnippets = new Set<string>();
+  const matchedAnswerSnippets: string[] = [];
+  for (const text of answerTexts) {
+    if (normalizeSearchText(text).includes(needle) && !seenSnippets.has(text)) {
+      seenSnippets.add(text);
+      matchedAnswerSnippets.push(text);
+    }
+  }
+
+  const matchedInAnswer = matchedAnswerSnippets.length > 0;
+  return {
+    matched: matchedInPrompt || matchedInAnswer,
+    matchedInPrompt,
+    matchedInAnswer,
+    matchedAnswerSnippets,
+  };
+}
+
+/**
+ * Tìm kiếm câu hỏi trên toàn ngân hàng hoặc trong phạm vi Mô-đun / Nhóm / Dạng câu hỏi,
+ * khớp từ khóa trong nội dung câu hỏi hoặc đáp án.
+ */
+export function searchQuestionsByKeyword(
+  questions: Question[],
+  keyword: string,
+  filters?: {
+    module?: IC3Module | null;
+    category?: KnowledgeCategory | null;
+    type?: 'all' | QuestionType;
+  }
+): QuestionKeywordSearchResult[] {
+  const cleanKeyword = keyword.trim();
+  const typeFilter = filters?.type ?? 'all';
+  if (!cleanKeyword && typeFilter === 'all') {
+    return [];
+  }
+
+  const cleanModule = filters?.module?.trim() || null;
+  const cleanCategory = filters?.category?.trim().toUpperCase() || null;
+
+  const results: QuestionKeywordSearchResult[] = [];
+  for (const question of questions) {
+    if (cleanModule && question.module !== cleanModule) continue;
+    if (
+      cleanCategory &&
+      question.category.trim().toUpperCase() !== cleanCategory
+    ) {
+      continue;
+    }
+    if (typeFilter !== 'all' && question.type !== typeFilter) continue;
+
+    const match = matchQuestionByKeyword(question, cleanKeyword);
+    if (!match.matched) continue;
+
+    results.push({
+      question,
+      matchedInPrompt: match.matchedInPrompt,
+      matchedInAnswer: match.matchedInAnswer,
+      matchedAnswerSnippets: match.matchedAnswerSnippets,
+    });
+  }
+
+  results.sort((a, b) => {
+    const qa = a.question;
+    const qb = b.question;
+    if (qa.level !== qb.level) {
+      return qa.level.localeCompare(qb.level, 'vi', { numeric: true });
+    }
+    if (qa.category !== qb.category) {
+      return qa.category.localeCompare(qb.category, 'vi', { numeric: true });
+    }
+    const codeCmp = (qa.contentCode || '').localeCompare(
+      qb.contentCode || '',
+      'vi',
+      { numeric: true }
+    );
+    if (codeCmp !== 0) return codeCmp;
+    return (qa.topicOrder ?? 0) - (qb.topicOrder ?? 0);
+  });
+
+  return results;
+}
+
+
 
 
 

@@ -26,6 +26,7 @@ import {
   getNextTopicOrder,
   isSafeRemoteSupabaseUrl,
   isStudentBreakUnlocked,
+  joinStudentFullName,
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
@@ -33,6 +34,7 @@ import {
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  resolveStudentNameParts,
 } from '../src/utils/ic3Rules.js';
 import {
   createHashedSeedDatabase,
@@ -1365,9 +1367,10 @@ export function createApp(): express.Express {
     '/api/students',
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { classId, fullName, studentCode, alwaysBreakReady } =
+      const { classId, lastName, firstName, fullName, studentCode, alwaysBreakReady } =
         req.body ?? {};
-      if (!classId || !fullName || !studentCode) {
+      const nameParts = resolveStudentNameParts({ lastName, firstName, fullName });
+      if (!classId || !nameParts.fullName || !studentCode) {
         return res
           .status(400)
           .json({ error: 'Thiếu lớp, họ tên hoặc mã học sinh.' });
@@ -1376,7 +1379,9 @@ export function createApp(): express.Express {
       if (client) {
         const student = await createStudentOnSupabase(client, {
           classId: String(classId),
-          fullName: String(fullName),
+          lastName: nameParts.lastName,
+          firstName: nameParts.firstName,
+          fullName: nameParts.fullName,
           studentCode: String(studentCode),
           alwaysBreakReady: Boolean(alwaysBreakReady),
         });
@@ -1395,13 +1400,14 @@ export function createApp(): express.Express {
           .status(409)
           .json({ error: `Mã học sinh ${trimmedCode} đã tồn tại trong lớp.` });
       }
-      const trimmedName = String(fullName).trim();
       const student: StudentProfile = {
         id: makeId('st'),
         classId: String(classId),
-        fullName: trimmedName,
+        lastName: nameParts.lastName,
+        firstName: nameParts.firstName,
+        fullName: nameParts.fullName,
         studentCode: trimmedCode,
-        passwordHash: normalizeVietnamesePassword(trimmedName),
+        passwordHash: normalizeVietnamesePassword(nameParts.fullName),
         isCustomPassword: false,
         alwaysBreakReady: Boolean(alwaysBreakReady),
         createdAt: new Date().toISOString(),
@@ -1445,8 +1451,12 @@ export function createApp(): express.Express {
       const skipped: string[] = [];
 
       for (const row of rows) {
-        const fullName = String(row.fullName ?? '').trim();
-        if (!fullName) continue;
+        const nameParts = resolveStudentNameParts({
+          lastName: row?.lastName,
+          firstName: row?.firstName,
+          fullName: row?.fullName,
+        });
+        if (!nameParts.fullName) continue;
 
         const explicitCode = String(row.studentCode ?? '').trim().toUpperCase();
         let studentCode = explicitCode;
@@ -1465,9 +1475,11 @@ export function createApp(): express.Express {
         const student: StudentProfile = {
           id: makeId('st'),
           classId,
-          fullName,
+          lastName: nameParts.lastName,
+          firstName: nameParts.firstName,
+          fullName: nameParts.fullName,
           studentCode,
-          passwordHash: normalizeVietnamesePassword(fullName),
+          passwordHash: normalizeVietnamesePassword(nameParts.fullName),
           isCustomPassword: false,
           alwaysBreakReady: false,
           createdAt: new Date().toISOString(),
@@ -1485,10 +1497,13 @@ export function createApp(): express.Express {
     '/api/students/:id',
     requireAuth,
     asyncHandler(async (req, res) => {
-      const { fullName, studentCode, alwaysBreakReady } = req.body ?? {};
+      const { lastName, firstName, fullName, studentCode, alwaysBreakReady } =
+        req.body ?? {};
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
         const updated = await updateStudentOnSupabase(client, req.params.id, {
+          lastName: typeof lastName === 'string' ? lastName : undefined,
+          firstName: typeof firstName === 'string' ? firstName : undefined,
           fullName: typeof fullName === 'string' ? fullName : undefined,
           studentCode: typeof studentCode === 'string' ? studentCode : undefined,
           alwaysBreakReady:
@@ -1500,8 +1515,30 @@ export function createApp(): express.Express {
       const student = db.students.find((s) => s.id === req.params.id);
       if (!student)
         return res.status(404).json({ error: 'Không tìm thấy học sinh.' });
-      if (fullName) {
-        student.fullName = String(fullName).trim();
+      const currentParts = resolveStudentNameParts(student);
+      student.lastName = currentParts.lastName;
+      student.firstName = currentParts.firstName;
+      student.fullName = currentParts.fullName;
+
+      if (typeof lastName === 'string' || typeof firstName === 'string') {
+        const nextLast =
+          typeof lastName === 'string' ? lastName.trim() : student.lastName;
+        const nextFirst =
+          typeof firstName === 'string' ? firstName.trim() : student.firstName;
+        const joined = joinStudentFullName(nextLast, nextFirst);
+        if (joined) {
+          student.lastName = nextLast;
+          student.firstName = nextFirst;
+          student.fullName = joined;
+          if (!student.isCustomPassword) {
+            student.passwordHash = normalizeVietnamesePassword(student.fullName);
+          }
+        }
+      } else if (typeof fullName === 'string' && fullName.trim()) {
+        const resolved = resolveStudentNameParts({ fullName });
+        student.lastName = resolved.lastName;
+        student.firstName = resolved.firstName;
+        student.fullName = resolved.fullName;
         if (!student.isCustomPassword) {
           student.passwordHash = normalizeVietnamesePassword(student.fullName);
         }
@@ -1622,6 +1659,7 @@ export function createApp(): express.Express {
         title,
         description: String(body.description ?? '').trim(),
         orderIndex: db.modules.length + 1,
+        isEnabled: typeof body.isEnabled === 'boolean' ? body.isEnabled : true,
       };
       db.modules.push(created);
       saveLocalDb();
@@ -1672,6 +1710,11 @@ export function createApp(): express.Express {
       mod.title = nextTitle;
       if (body.description !== undefined) {
         mod.description = String(body.description).trim();
+      }
+      if (typeof body.isEnabled === 'boolean') {
+        mod.isEnabled = body.isEnabled;
+      } else if (typeof mod.isEnabled !== 'boolean') {
+        mod.isEnabled = true;
       }
       if (levelChanged) {
         for (const p of db.knowledgeParts) {
@@ -2096,6 +2139,7 @@ export function createApp(): express.Express {
         title: `Mô-đun ${level || moduleCode}`,
         description: '',
         orderIndex: db.modules.length + 1,
+        isEnabled: true,
       });
     }
     if (

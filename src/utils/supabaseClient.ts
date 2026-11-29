@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   buildQuestionBankSupabasePayload,
+  resolveStudentNameParts,
   type SupabasePendingTask,
 } from './ic3Rules';
 import {
@@ -227,7 +228,7 @@ export async function testSupabaseConnection(
     {
       table: 'ic3_modules',
       label: 'Mô-đun IC3 (LV1, LV2...)',
-      selectCols: 'id, code, level',
+      selectCols: 'id, code, level, is_enabled',
       localCount: localDb?.modules?.length ?? null,
     },
     {
@@ -465,16 +466,21 @@ export async function syncLocalDatabaseToSupabase(
 
     if (db.students.length > 0) {
       const { error } = await client.from('students').upsert(
-        db.students.map((st) => ({
-          id: st.id,
-          class_id: st.classId,
-          full_name: st.fullName,
-          student_code: st.studentCode,
-          password_hash: st.passwordHash,
-          is_custom_password: st.isCustomPassword,
-          always_break_ready: st.alwaysBreakReady,
-          created_at: st.createdAt,
-        }))
+        db.students.map((st) => {
+          const nameParts = resolveStudentNameParts(st);
+          return {
+            id: st.id,
+            class_id: st.classId,
+            last_name: nameParts.lastName,
+            first_name: nameParts.firstName,
+            full_name: nameParts.fullName,
+            student_code: st.studentCode,
+            password_hash: st.passwordHash,
+            is_custom_password: st.isCustomPassword,
+            always_break_ready: st.alwaysBreakReady,
+            created_at: st.createdAt,
+          };
+        })
       );
       if (error) throw new Error(`students: ${error.message}`);
     }
@@ -796,6 +802,10 @@ export async function fetchQuestionBankFromSupabase(
         title: String(m.title || MODULE_LABELS[code] || `Mô-đun ${level}`),
         description: String(m.description || ''),
         orderIndex: typeof m.order_index === 'number' ? m.order_index : 1,
+        isEnabled:
+          m.is_enabled === undefined || m.is_enabled === null
+            ? true
+            : Boolean(m.is_enabled),
       };
     });
 
@@ -811,6 +821,7 @@ export async function fetchQuestionBankFromSupabase(
           title: MODULE_LABELS[item.module] || `${item.module} (${level})`,
           description: '',
           orderIndex: modules.length + 1,
+          isEnabled: true,
         });
       }
     }
@@ -1017,6 +1028,7 @@ async function upsertModuleRaw(
       title: mod.title,
       description: mod.description,
       order_index: mod.orderIndex,
+      is_enabled: mod.isEnabled !== false,
     },
     { onConflict: 'code' }
   );
@@ -1214,6 +1226,7 @@ async function ensureModuleParentRaw(
       title: mod.title,
       description: mod.description,
       order_index: mod.orderIndex,
+      is_enabled: mod.isEnabled !== false,
     },
     { onConflict: 'code', ignoreDuplicates: true }
   );
@@ -1364,6 +1377,7 @@ export async function syncQuestionWithParentsOnSupabase(
         title: MODULE_LABELS[q.module] || `${q.level} — ${q.module}`,
         description: '',
         orderIndex: 99,
+        isEnabled: true,
       });
     }
 
