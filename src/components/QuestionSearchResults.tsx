@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowRight, Pencil, Search, X } from 'lucide-react';
 import { QUESTION_TYPE_LABELS, type Question } from '../types/ic3';
-import type { QuestionKeywordSearchResult } from '../utils/ic3Rules';
+import { getHotspotTargets, type QuestionKeywordSearchResult } from '../utils/ic3Rules';
 import { HotspotCanvas } from './HotspotCanvas';
 
 interface QuestionSearchResultsProps {
@@ -301,24 +301,35 @@ export const QuestionSearchResults: React.FC<QuestionSearchResultsProps> = ({
                     </div>
                   )}
 
-                {q.type === 'hotspot' && 'hotspotTarget' in q.payload && (
-                  <div className="space-y-2">
-                    <div>
-                      Vùng đáp án đúng:{' '}
-                      <strong className="text-emerald-700 dark:text-emerald-400">
-                        {q.payload.hotspotTarget.label}
-                      </strong>
+                {q.type === 'hotspot' && (() => {
+                  const targets = getHotspotTargets(q.payload);
+                  if (targets.length === 0) return null;
+                  const hotspotPayload = q.payload as {
+                    imageUrl?: string;
+                    imageAlt?: string;
+                    hotspotType?: 'word_ribbon' | 'excel_ribbon' | 'pc_hardware_ports' | 'browser_security';
+                  };
+                  return (
+                    <div className="space-y-2">
+                      <div>
+                        {targets.length > 1 ? `Các vùng đáp án đúng (${targets.length}): ` : 'Vùng đáp án đúng: '}
+                        <strong className="text-emerald-700 dark:text-emerald-400">
+                          {targets.length > 1
+                            ? targets.map((t, idx) => `#${idx + 1} ${t.label}`).join(' · ')
+                            : targets[0].label}
+                        </strong>
+                      </div>
+                      <div className="max-w-lg">
+                        <HotspotCanvas
+                          imageUrl={hotspotPayload.imageUrl}
+                          imageAlt={hotspotPayload.imageAlt}
+                          hotspotType={hotspotPayload.hotspotType}
+                          targets={targets}
+                        />
+                      </div>
                     </div>
-                    <div className="max-w-lg">
-                      <HotspotCanvas
-                        imageUrl={q.payload.imageUrl}
-                        imageAlt={q.payload.imageAlt}
-                        hotspotType={q.payload.hotspotType}
-                        target={q.payload.hotspotTarget}
-                      />
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </article>
           ))}

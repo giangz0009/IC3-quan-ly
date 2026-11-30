@@ -411,10 +411,15 @@ export const api = {
     });
   },
 
-  resetClassPasswords(classId: string) {
+  resetClassPasswords(classId: string, studentIds?: string[]) {
     return request<{ ok: boolean; count: number }>(
       `/api/classes/${classId}/reset-passwords`,
-      { method: 'POST' }
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          Array.isArray(studentIds) ? { studentIds } : {}
+        ),
+      }
     );
   },
 

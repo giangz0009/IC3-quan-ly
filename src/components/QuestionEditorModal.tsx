@@ -25,6 +25,9 @@ import { api } from '../utils/api';
 import {
   extractImageFileFromClipboardData,
   getDefaultInstructionForQuestionType,
+  getHotspotTargetCenter,
+  getHotspotTargets,
+  normalizeHotspotTargets,
   shouldUploadQuestionImageOnSave,
 } from '../utils/ic3Rules';
 import {
@@ -286,20 +289,14 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     };
   }, [pendingHotspotPreviewUrl]);
 
-  const [hotspotTarget, setHotspotTarget] = useState<HotspotTarget>(
-    initialPayload && 'hotspotTarget' in initialPayload
-      ? initialPayload.hotspotTarget
-      : {
-          label: 'Điểm đáp án đúng',
-          minX: 46,
-          minY: 44,
-          maxX: 54,
-          maxY: 56,
-        }
+  const initialHotspotTargets: HotspotTarget[] =
+    initialQuestion?.type === 'hotspot' ? getHotspotTargets(initialPayload) : [];
+  const [hotspotTargets, setHotspotTargets] = useState<HotspotTarget[]>(initialHotspotTargets);
+  const [activeHotspotIndex, setActiveHotspotIndex] = useState<number>(0);
+  const [hotspotDrawMode, setHotspotDrawMode] = useState<'replace_active' | 'add_new'>(
+    initialHotspotTargets.length === 0 ? 'add_new' : 'replace_active'
   );
-  const [hasHotspotTarget, setHasHotspotTarget] = useState<boolean>(
-    Boolean(initialPayload && 'hotspotTarget' in initialPayload)
-  );
+  const hasHotspotTarget = hotspotTargets.length > 0;
   const [imageAlt, setImageAlt] = useState<string>(
     initialQuestion?.type === 'hotspot' &&
       initialPayload &&
@@ -368,7 +365,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setPendingHotspotFile(file);
     setPendingHotspotPreviewUrl(previewUrl);
     setHotspotType(undefined);
-    setHasHotspotTarget(false);
+    setHotspotTargets([]);
+    setActiveHotspotIndex(0);
+    setHotspotDrawMode('add_new');
     setHotspotUploadNote(
       isSupabaseConfigured() || serverEnvReady
         ? `Đã ${actionVerb} xem trước (chưa lưu vào Storage). Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi" để tải lên Supabase.`
@@ -521,16 +520,20 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setError('Vui lòng tải lên hình ảnh cho câu hỏi chọn điểm trên hình.');
       return null;
     }
-    if (!hasHotspotTarget) {
-      setError('Vui lòng nhấp chuột hoặc kéo khoanh vùng để chỉ ra điểm đúng trên hình.');
+    if (hotspotTargets.length === 0) {
+      setError(
+        'Vui lòng nhấp chuột hoặc kéo khoanh vùng để chỉ ra ít nhất 1 vùng đáp án đúng trên hình.'
+      );
       return null;
     }
+    const cleanTargets = normalizeHotspotTargets(hotspotTargets);
     return {
       ...(savedHotspotImageUrl && !pendingHotspotFile
         ? { imageUrl: savedHotspotImageUrl }
         : {}),
       ...(hotspotType && !displayedHotspotImageUrl ? { hotspotType } : {}),
-      hotspotTarget,
+      hotspotTarget: cleanTargets[0],
+      hotspotTargets: cleanTargets,
       imageAlt: imageAlt.trim() || 'Ảnh câu hỏi chọn điểm trên hình',
     };
   }
@@ -1423,7 +1426,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                           setPendingHotspotPreviewUrl('');
                           setSavedHotspotImageUrl('');
                           setHotspotType(undefined);
-                          setHasHotspotTarget(false);
+                          setHotspotTargets([]);
+                          setActiveHotspotIndex(0);
+                          setHotspotDrawMode('add_new');
                           setHotspotUploadNote(null);
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer"
@@ -1441,48 +1446,180 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="hs-label" className="block text-xs font-medium mb-1">
-                      Nhãn điểm / vùng đáp án đúng
-                    </label>
-                    <input
-                      id="hs-label"
-                      type="text"
-                      value={hotspotTarget.label}
-                      onChange={(e) =>
-                        setHotspotTarget({ ...hotspotTarget, label: e.target.value })
-                      }
-                      className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="hs-alt" className="block text-xs font-medium mb-1">
-                      Mô tả ảnh (Alt text)
-                    </label>
-                    <input
-                      id="hs-alt"
-                      type="text"
-                      value={imageAlt}
-                      onChange={(e) => setImageAlt(e.target.value)}
-                      className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    />
-                  </div>
+                <div>
+                  <label htmlFor="hs-alt" className="block text-xs font-medium mb-1">
+                    Mô tả ảnh (Alt text)
+                  </label>
+                  <input
+                    id="hs-alt"
+                    type="text"
+                    value={imageAlt}
+                    onChange={(e) => setImageAlt(e.target.value)}
+                    className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
                 </div>
 
                 {displayedHotspotImageUrl || hotspotType ? (
-                  <HotspotCanvas
-                    imageUrl={displayedHotspotImageUrl || undefined}
-                    imageAlt={imageAlt}
-                    hotspotType={hotspotType}
-                    target={hotspotTarget}
-                    hasTarget={hasHotspotTarget}
-                    editable
-                    onChangeTarget={(next) => {
-                      setHotspotTarget(next);
-                      setHasHotspotTarget(true);
-                    }}
-                  />
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="text-xs text-slate-600 dark:text-slate-300">
+                        <span className="font-semibold">
+                          Vùng đáp án đúng ({hotspotTargets.length})
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {' '}
+                          — Có thể chọn 1 hoặc nhiều vùng; học sinh nhấp trúng bất kỳ vùng nào đều được tính đúng.
+                        </span>
+                      </div>
+                      {hotspotTargets.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="hotspot-add-region-btn"
+                          onClick={() =>
+                            setHotspotDrawMode((prev) =>
+                              prev === 'add_new' ? 'replace_active' : 'add_new'
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                            hotspotDrawMode === 'add_new'
+                              ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-white dark:bg-slate-900 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>
+                            {hotspotDrawMode === 'add_new'
+                              ? 'Đang vẽ vùng mới (Bấm để hủy)'
+                              : 'Thêm vùng mới'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <HotspotCanvas
+                      imageUrl={displayedHotspotImageUrl || undefined}
+                      imageAlt={imageAlt}
+                      hotspotType={hotspotType}
+                      targets={hotspotTargets}
+                      hasTarget={hasHotspotTarget}
+                      editable
+                      activeTargetIndex={activeHotspotIndex}
+                      drawMode={hotspotDrawMode}
+                      onSelectTargetIndex={(idx) => {
+                        setActiveHotspotIndex(idx);
+                        setHotspotDrawMode('replace_active');
+                      }}
+                      onChangeTargets={(next) => {
+                        setHotspotTargets(next);
+                        setHotspotDrawMode('replace_active');
+                      }}
+                    />
+
+                    {/* Configured Hotspot Target Regions List */}
+                    <div
+                      data-testid="hotspot-targets-list"
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <span>Danh sách vùng đáp án đúng ({hotspotTargets.length})</span>
+                        {hotspotTargets.length > 0 && (
+                          <span className="font-normal text-[11px] text-slate-500 dark:text-slate-400">
+                            Chọn một vùng để chỉnh lại vị trí trên ảnh hoặc sửa tên nhãn
+                          </span>
+                        )}
+                      </div>
+
+                      {hotspotTargets.length === 0 ? (
+                        <div className="text-xs text-amber-700 dark:text-amber-400 py-1">
+                          Chưa có vùng đáp án nào. Hãy nhấp trực tiếp hoặc kéo chuột trên hình để đánh dấu vùng #1.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {hotspotTargets.map((region, idx) => {
+                            const isSelected =
+                              idx === activeHotspotIndex && hotspotDrawMode === 'replace_active';
+                            const center = getHotspotTargetCenter(region);
+                            return (
+                              <div
+                                key={idx}
+                                data-testid={`hotspot-target-row-${idx}`}
+                                className={`flex flex-wrap sm:flex-nowrap items-center gap-2 p-2 rounded-lg border transition-colors ${
+                                  isSelected
+                                    ? 'border-blue-400 bg-blue-50/70 dark:border-blue-600 dark:bg-blue-950/35'
+                                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  data-testid={`hotspot-select-region-${idx}`}
+                                  onClick={() => {
+                                    setActiveHotspotIndex(idx);
+                                    setHotspotDrawMode('replace_active');
+                                  }}
+                                  className={`px-2 py-1 rounded text-xs font-mono font-bold shrink-0 cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-blue-600 text-white'
+                                      : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700'
+                                  }`}
+                                  title="Chọn vùng này để chỉnh vị trí trên ảnh"
+                                >
+                                  #{idx + 1}
+                                </button>
+
+                                <input
+                                  id={idx === 0 ? 'hs-label' : `hs-label-${idx}`}
+                                  data-testid={`hotspot-label-input-${idx}`}
+                                  type="text"
+                                  aria-label={`Nhãn vùng đáp án ${idx + 1}`}
+                                  placeholder={`Tên vùng đáp án ${idx + 1}...`}
+                                  value={region.label}
+                                  onFocus={() => {
+                                    setActiveHotspotIndex(idx);
+                                    setHotspotDrawMode('replace_active');
+                                  }}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setHotspotTargets((prev) =>
+                                      prev.map((item, itemIdx) =>
+                                        itemIdx === idx ? { ...item, label: val } : item
+                                      )
+                                    );
+                                  }}
+                                  className="flex-1 min-w-[160px] px-2.5 py-1 text-sm rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                />
+
+                                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                  ({center.x}%, {center.y}%)
+                                </span>
+
+                                <button
+                                  type="button"
+                                  data-testid={`hotspot-delete-region-${idx}`}
+                                  aria-label={`Xóa vùng đáp án ${idx + 1}`}
+                                  onClick={() => {
+                                    const next = hotspotTargets.filter((_, i) => i !== idx);
+                                    setHotspotTargets(next);
+                                    if (next.length === 0) {
+                                      setActiveHotspotIndex(0);
+                                      setHotspotDrawMode('add_new');
+                                    } else if (activeHotspotIndex >= next.length) {
+                                      setActiveHotspotIndex(next.length - 1);
+                                    } else if (idx < activeHotspotIndex) {
+                                      setActiveHotspotIndex(activeHotspotIndex - 1);
+                                    }
+                                  }}
+                                  className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
+                                  title="Xóa vùng đáp án này"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <button
                     type="button"

@@ -9,10 +9,15 @@ interface HotspotCanvasProps {
   imageUrl?: string;
   imageAlt?: string;
   hotspotType?: HotspotType;
-  target: HotspotTarget;
+  target?: HotspotTarget;
+  targets?: HotspotTarget[];
   hasTarget?: boolean;
   editable?: boolean;
+  activeTargetIndex?: number;
+  drawMode?: 'replace_active' | 'add_new';
+  onSelectTargetIndex?: (index: number) => void;
   onChangeTarget?: (next: HotspotTarget) => void;
+  onChangeTargets?: (next: HotspotTarget[]) => void;
 }
 
 export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
@@ -20,13 +25,29 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
   imageAlt,
   hotspotType,
   target,
+  targets,
   hasTarget = true,
   editable = false,
+  activeTargetIndex = 0,
+  drawMode = 'replace_active',
+  onSelectTargetIndex,
   onChangeTarget,
+  onChangeTargets,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
+
+  const resolvedTargets: HotspotTarget[] = targets
+    ? targets
+    : target && hasTarget
+      ? [target]
+      : [];
+  const safeActiveIndex =
+    resolvedTargets.length > 0
+      ? Math.min(Math.max(0, activeTargetIndex), resolvedTargets.length - 1)
+      : 0;
+  const activeTarget = resolvedTargets[safeActiveIndex];
 
   function toPercent(clientX: number, clientY: number) {
     const el = containerRef.current;
@@ -38,7 +59,7 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if (!editable || !onChangeTarget) return;
+    if (!editable || (!onChangeTargets && !onChangeTarget)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toPercent(e.clientX, e.clientY);
     setDragStart(pt);
@@ -51,23 +72,47 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
   }
 
   function handlePointerUp() {
-    if (!editable || !dragStart || !dragCurrent || !onChangeTarget) {
+    if (!editable || !dragStart || !dragCurrent || (!onChangeTargets && !onChangeTarget)) {
       setDragStart(null);
       setDragCurrent(null);
       return;
     }
-    const nextTarget = buildHotspotTargetFromPoints(
-      dragStart,
-      dragCurrent,
-      target.label
-    );
-    onChangeTarget(nextTarget);
+
+    if (onChangeTargets) {
+      const shouldAppend = drawMode === 'add_new' || resolvedTargets.length === 0;
+      if (shouldAppend) {
+        const nextIndex = resolvedTargets.length;
+        const defaultLabel =
+          nextIndex === 0 && target?.label
+            ? target.label
+            : `Vùng đáp án ${nextIndex + 1}`;
+        const created = buildHotspotTargetFromPoints(dragStart, dragCurrent, defaultLabel);
+        const nextList = [...resolvedTargets, created];
+        onChangeTargets(nextList);
+        onSelectTargetIndex?.(nextIndex);
+      } else {
+        const currentLabel = activeTarget?.label || `Vùng đáp án ${safeActiveIndex + 1}`;
+        const updated = buildHotspotTargetFromPoints(dragStart, dragCurrent, currentLabel);
+        const nextList = resolvedTargets.map((item, idx) =>
+          idx === safeActiveIndex ? updated : item
+        );
+        onChangeTargets(nextList);
+      }
+    } else if (onChangeTarget) {
+      const nextTarget = buildHotspotTargetFromPoints(
+        dragStart,
+        dragCurrent,
+        target?.label || 'Điểm đáp án đúng'
+      );
+      onChangeTarget(nextTarget);
+    }
+
     setDragStart(null);
     setDragCurrent(null);
   }
 
   const isDragging = Boolean(dragStart && dragCurrent);
-  const previewBox =
+  const dragBox =
     dragStart && dragCurrent
       ? {
           minX: Math.min(dragStart.x, dragCurrent.x),
@@ -75,10 +120,10 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
           maxX: Math.max(dragStart.x, dragCurrent.x),
           maxY: Math.max(dragStart.y, dragCurrent.y),
         }
-      : target;
+      : null;
 
-  const showOverlay = isDragging || hasTarget;
-  const center = getHotspotTargetCenter(target);
+  const activeCenter = activeTarget ? getHotspotTargetCenter(activeTarget) : null;
+  const showMultiPrefix = resolvedTargets.length > 1 || editable;
 
   return (
     <div className="space-y-2">
@@ -87,6 +132,7 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        data-testid="hotspot-canvas-surface"
         className={`relative w-full ${
           imageUrl ? '' : 'aspect-[16/7]'
         } rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden select-none bg-slate-100 dark:bg-slate-900 ${
@@ -108,40 +154,113 @@ export const HotspotCanvas: React.FC<HotspotCanvasProps> = ({
           </div>
         )}
 
-        {/* Target Hotspot Box & Center Point Marker */}
-        {showOverlay && (
+        {/* Saved / Current Target Regions */}
+        {resolvedTargets.map((item, idx) => {
+          const isBeingReplaced =
+            isDragging && editable && drawMode === 'replace_active' && idx === safeActiveIndex;
+          if (isBeingReplaced) return null;
+
+          const isActive = editable && idx === safeActiveIndex && drawMode === 'replace_active';
+          const boxClass = isActive
+            ? 'border-blue-600 bg-blue-500/25 dark:border-blue-400 dark:bg-blue-400/30 ring-2 ring-blue-400/70 z-10'
+            : resolvedTargets.length > 1 && !editable
+              ? 'border-emerald-600 bg-emerald-500/20 dark:border-emerald-400 dark:bg-emerald-400/25'
+              : editable
+                ? 'border-emerald-600 bg-emerald-500/15 dark:border-emerald-400 dark:bg-emerald-400/20'
+                : 'border-blue-600 bg-blue-500/20 dark:border-blue-400 dark:bg-blue-400/25';
+
+          const badgeClass = isActive
+            ? 'bg-blue-600 text-white'
+            : resolvedTargets.length > 1 || editable
+              ? 'bg-emerald-700 text-white dark:bg-emerald-600'
+              : 'bg-blue-600 text-white';
+
+          const dotClass = isActive ? 'bg-red-600' : 'bg-emerald-600';
+          const badgeText = showMultiPrefix
+            ? `#${idx + 1} · ${item.label || `Vùng đáp án ${idx + 1}`}`
+            : item.label || 'Điểm đáp án đúng';
+
+          return (
+            <div
+              key={`${idx}-${item.minX}-${item.minY}`}
+              data-testid={`hotspot-region-overlay-${idx}`}
+              style={{
+                left: `${item.minX}%`,
+                top: `${item.minY}%`,
+                width: `${Math.max(1, item.maxX - item.minX)}%`,
+                height: `${Math.max(1, item.maxY - item.minY)}%`,
+              }}
+              className={`absolute border-2 pointer-events-none rounded flex items-center justify-center ${boxClass}`}
+            >
+              <span className={`w-3 h-3 rounded-full border-2 border-white shadow-sm ${dotClass}`} />
+              <span
+                className={`absolute left-0 px-1.5 py-0.5 text-[11px] font-medium rounded whitespace-nowrap shadow-sm ${badgeClass} ${
+                  item.minY < 12 ? 'top-full mt-1' : '-top-6'
+                }`}
+              >
+                {badgeText}
+              </span>
+            </div>
+          );
+        })}
+
+        {/* Active Drag Preview Box */}
+        {dragBox && (
           <div
             style={{
-              left: `${previewBox.minX}%`,
-              top: `${previewBox.minY}%`,
-              width: `${Math.max(1, previewBox.maxX - previewBox.minX)}%`,
-              height: `${Math.max(1, previewBox.maxY - previewBox.minY)}%`,
+              left: `${dragBox.minX}%`,
+              top: `${dragBox.minY}%`,
+              width: `${Math.max(1, dragBox.maxX - dragBox.minX)}%`,
+              height: `${Math.max(1, dragBox.maxY - dragBox.minY)}%`,
             }}
-            className="absolute border-2 border-blue-600 bg-blue-500/20 dark:border-blue-400 dark:bg-blue-400/25 pointer-events-none rounded flex items-center justify-center"
+            className="absolute border-2 border-dashed border-blue-600 bg-blue-500/25 dark:border-blue-400 dark:bg-blue-400/30 pointer-events-none rounded flex items-center justify-center z-20"
           >
             <span className="w-3 h-3 rounded-full bg-red-600 border-2 border-white shadow-sm" />
             <span
               className={`absolute left-0 px-1.5 py-0.5 text-[11px] font-medium bg-blue-600 text-white rounded whitespace-nowrap shadow-sm ${
-                previewBox.minY < 12 ? 'top-full mt-1' : '-top-6'
+                dragBox.minY < 12 ? 'top-full mt-1' : '-top-6'
               }`}
             >
-              {target.label || 'Điểm đáp án đúng'}
+              {drawMode === 'add_new' || resolvedTargets.length === 0
+                ? `#${resolvedTargets.length + 1} · Vùng đáp án mới`
+                : `#${safeActiveIndex + 1} · ${activeTarget?.label || 'Đang chỉnh vị trí'}`}
             </span>
           </div>
         )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span className={editable && !hasTarget ? 'text-amber-700 dark:text-amber-400 font-medium' : ''}>
+        <span
+          className={
+            editable && resolvedTargets.length === 0
+              ? 'text-amber-700 dark:text-amber-400 font-medium'
+              : ''
+          }
+        >
           {editable
-            ? hasTarget
-              ? 'Nhấp vào điểm mới hoặc kéo chuột trên hình để chỉnh lại vùng đáp án.'
-              : 'Nhấp trực tiếp vào điểm đúng trên hình (hoặc kéo chuột khoanh vùng rộng hơn).'
-            : 'Điểm đáp án đúng đã lưu (chấm điểm với dung sai ±1.5%).'}
+            ? resolvedTargets.length === 0
+              ? 'Nhấp trực tiếp vào điểm đúng trên hình (hoặc kéo chuột khoanh vùng rộng hơn).'
+              : drawMode === 'add_new'
+                ? `Đang ở chế độ vẽ vùng mới (#${resolvedTargets.length + 1}): nhấp hoặc kéo chuột trên hình để thêm vùng đáp án đúng.`
+                : `Nhấp hoặc kéo chuột trên hình để chỉnh vị trí Vùng #${safeActiveIndex + 1}, hoặc bấm "+ Thêm vùng mới".`
+            : resolvedTargets.length > 1
+              ? `${resolvedTargets.length} vùng đáp án đúng đã lưu (học sinh chọn 1 trong các vùng này, dung sai ±1.5%).`
+              : 'Điểm đáp án đúng đã lưu (chấm điểm với dung sai ±1.5%).'}
         </span>
-        {hasTarget && (
+        {resolvedTargets.length === 1 && activeCenter && (
           <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-            Tâm: ({center.x}%, {center.y}%) · Vùng: {target.minX}%–{target.maxX}% × {target.minY}%–{target.maxY}%
+            Tâm: ({activeCenter.x}%, {activeCenter.y}%) · Vùng: {resolvedTargets[0].minX}%–
+            {resolvedTargets[0].maxX}% × {resolvedTargets[0].minY}%–{resolvedTargets[0].maxY}%
+          </span>
+        )}
+        {resolvedTargets.length > 1 && editable && activeCenter && activeTarget && (
+          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+            Đang chọn #{safeActiveIndex + 1}: Tâm ({activeCenter.x}%, {activeCenter.y}%)
+          </span>
+        )}
+        {resolvedTargets.length > 1 && !editable && (
+          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+            {resolvedTargets.length} vùng đáp án
           </span>
         )}
       </div>

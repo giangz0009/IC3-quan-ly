@@ -1,7 +1,7 @@
 # Lưu trữ Kiến trúc Backend API: `server/app.ts`
 
-**Nguồn gốc:** `server/app.ts` (3.031 dòng)  
-**Cập nhật bản lưu:** 2026-11-29
+**Nguồn gốc:** `server/app.ts`  
+**Cập nhật bản lưu:** 2026-11-30
 
 ---
 
@@ -196,14 +196,14 @@ app.use((req, _res, next) => {
 ### 4.3. Phân cấp Trường học, Lớp học & Học sinh
 - `POST /api/schools` *(Master)*, `PUT /api/schools/:id` *(Master)*, `DELETE /api/schools/:id` *(Master)* — xóa cascade lớp, học sinh, bài tập, bài nộp, giải lao, thi đấu.
 - `POST /api/classes` *(Auth)*, `POST /api/classes/batch` *(Auth)*, `PUT /api/classes/:id` *(Auth)*, `DELETE /api/classes/:id` *(Auth)* — nhập hàng loạt lớp (chuẩn hóa khối & bỏ qua trùng tên trong trường) và xóa cascade học sinh & cấu hình lớp.
-- `POST /api/students` *(Auth)*, `POST /api/students/batch` *(Auth)*, `PUT /api/students/:id` *(Auth)*, `DELETE /api/students/:id` *(Auth)* — kiểm tra trùng `studentCode` trong lớp (`409`), tự sinh mật khẩu mặc định bằng `normalizeVietnamesePassword(fullName)`; riêng `POST /api/students/batch` tự động đánh mã HS nối tiếp theo lớp (`generateNextStudentCode`, VD: `6A1-06`, `6A1-07`) khi không truyền mã và luôn đặt `alwaysBreakReady = false` (giải lao demo về mặc định).
-- `POST /api/students/:id/reset-password` *(Auth)*, `POST /api/classes/:id/reset-passwords` *(Auth)*.
+- `POST /api/students` *(Auth)*, `POST /api/students/batch` *(Auth)*, `PUT /api/students/:id` *(Auth)*, `DELETE /api/students/:id` *(Auth)* — tách riêng `lastName` & `firstName` (tự đồng bộ `fullName`), kiểm tra trùng `studentCode` trong lớp (`409`), tự sinh mật khẩu mặc định bằng `normalizeVietnamesePassword(fullName)`; riêng `POST /api/students/batch` tự động đánh mã HS nối tiếp theo lớp (`generateNextStudentCode`, VD: `6A1-06`, `6A1-07`) khi không truyền mã và luôn đặt `alwaysBreakReady = false` (giải lao demo về mặc định).
+- `POST /api/students/:id/reset-password` *(Auth)*, `POST /api/classes/:id/reset-passwords` *(Auth)* — hỗ trợ tùy chọn `{ studentIds?: string[] }` để reset mật khẩu mặc định cho nhóm học sinh đã chọn hoặc cả lớp khi không truyền `studentIds`.
 
 ### 4.4. Ngân hàng Câu hỏi 4 tầng, Bộ đề & Nhập hàng loạt
 - **Mô-đun:** `POST /api/modules`, `PUT /api/modules/:id`, `DELETE /api/modules/:id` *(`teacher_lv2`, `master`)* — hỗ trợ lưu cờ `isEnabled`/`is_enabled` khi tạo và cập nhật trực tiếp trạng thái sẵn sàng cho học sinh làm bài mà không cần gửi lại `level`/`title`.
 - **Nhóm kiến thức:** `POST /api/knowledge-categories`, `PUT /api/knowledge-categories/:id`, `DELETE /api/knowledge-categories/:id` *(`teacher_lv2`, `master`)* — hỗ trợ cập nhật trực tiếp cờ `isEnabled` (bật/tắt trạng thái sẵn sàng cho học sinh làm bài) mà không cần gửi lại toàn bộ `title`.
 - **Phần kiến thức:** `POST /api/knowledge-parts`, `POST /api/knowledge-parts/batch-readiness`, `PUT /api/knowledge-parts/:id`, `DELETE /api/knowledge-parts/:id` *(`teacher_lv2`, `master`)* — hỗ trợ tạo kèm `isEnabled`, cập nhật trực tiếp cờ `isEnabled` từng phần (không cần gửi lại `title`), và bật/tắt hàng loạt tất cả các phần trong cùng một nhóm (`Bật tất cả` / `Tắt tất cả`).
-- **Câu hỏi:** `POST /api/questions`, `POST /api/questions/reorder`, `PUT /api/questions/:id`, `DELETE /api/questions/:id`, `POST /api/questions/batch-delete` *(`teacher_lv2`, `master`)* — tự đảm bảo bản ghi cha (`ensureLocalQuestionParents` / `server/supabaseStore.ts`), tự gỡ ID khỏi `questionSets` & `classTaskConfigs`, tự dọn ảnh Hotspot cũ trên Storage.
+- **Câu hỏi:** `POST /api/questions`, `POST /api/questions/reorder`, `PUT /api/questions/:id`, `DELETE /api/questions/:id`, `POST /api/questions/batch-delete` *(`teacher_lv2`, `master`)* — tự đảm bảo bản ghi cha (`ensureLocalQuestionParents` / `server/supabaseStore.ts`), hỗ trợ `payload` của cả 6 dạng (gồm `matrix_choice`, ảnh minh họa tùy chọn `imageUrl`/`imageAlt`, và `hotspotTargets` nhiều vùng đúng cho Hotspot), tự gỡ ID khỏi `questionSets` & `classTaskConfigs`, tự dọn ảnh Hotspot cũ trên Storage.
 - **Bộ đề & Nhập dữ liệu:** `POST /api/question-sets`, `PUT /api/question-sets/:id`, `DELETE /api/question-sets/:id`, `POST /api/question-bank/import-remote` *(`teacher_lv2`, `master`)* — hỗ trợ `mode: 'merge' | 'replace'`.
 
 ### 4.5. Giao bài tập, Nộp bài & Thi đấu Realtime

@@ -46,6 +46,7 @@ import {
   filterKnowledgePartsByReadiness,
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
+  getHotspotTargets,
   getNextTopicOrder,
   getPartQuestionsSorted,
   isIC3ModuleEnabled,
@@ -3228,16 +3229,37 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                           </div>
                           );
                         })()}
-                      {q.type === 'hotspot' && 'hotspotTarget' in q.payload && (
-                        <div className="mt-2 max-w-2xl">
-                          <HotspotCanvas
-                            imageUrl={q.payload.imageUrl}
-                            imageAlt={q.payload.imageAlt}
-                            hotspotType={q.payload.hotspotType}
-                            target={q.payload.hotspotTarget}
-                          />
-                        </div>
-                      )}
+                      {q.type === 'hotspot' && (() => {
+                        const targets = getHotspotTargets(q.payload);
+                        if (targets.length === 0) return null;
+                        const hotspotPayload = q.payload as {
+                          imageUrl?: string;
+                          imageAlt?: string;
+                          hotspotType?: 'word_ribbon' | 'excel_ribbon' | 'pc_hardware_ports' | 'browser_security';
+                        };
+                        return (
+                          <div className="mt-2 max-w-2xl space-y-2">
+                            {targets.length > 1 && (
+                              <div className="text-xs text-slate-600 dark:text-slate-300">
+                                <span className="font-semibold">
+                                  Các vùng đáp án đúng ({targets.length}):
+                                </span>{' '}
+                                <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                                  {targets
+                                    .map((t, idx) => `#${idx + 1} ${t.label}`)
+                                    .join(' · ')}
+                                </span>
+                              </div>
+                            )}
+                            <HotspotCanvas
+                              imageUrl={hotspotPayload.imageUrl}
+                              imageAlt={hotspotPayload.imageAlt}
+                              hotspotType={hotspotPayload.hotspotType}
+                              targets={targets}
+                            />
+                          </div>
+                        );
+                      })()}
                     </div>
                   </article>
                   );

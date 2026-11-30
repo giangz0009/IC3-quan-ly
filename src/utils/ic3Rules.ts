@@ -204,22 +204,109 @@ export function gradeQuestion(question: Question, answer: unknown): boolean {
       return payload.slots.every((slot) => map[slot.id] === slot.correctOptionId);
     }
     case 'hotspot': {
-      if (!('hotspotTarget' in payload)) return false;
+      const targets = getHotspotTargets(payload);
+      if (targets.length === 0) return false;
       if (typeof answer !== 'object' || Array.isArray(answer)) return false;
       const point = answer as { x?: unknown; y?: unknown };
       if (typeof point.x !== 'number' || typeof point.y !== 'number') return false;
+      const px = point.x;
+      const py = point.y;
       const tolerance = 1.5;
-      const t = payload.hotspotTarget;
-      return (
-        point.x >= t.minX - tolerance &&
-        point.x <= t.maxX + tolerance &&
-        point.y >= t.minY - tolerance &&
-        point.y <= t.maxY + tolerance
+      return targets.some(
+        (t) =>
+          px >= t.minX - tolerance &&
+          px <= t.maxX + tolerance &&
+          py >= t.minY - tolerance &&
+          py <= t.maxY + tolerance
       );
     }
     default:
       return false;
   }
+}
+
+/**
+ * Kiểm tra một đối tượng HotspotTarget hợp lệ.
+ */
+export function isValidHotspotTarget(value: unknown): value is HotspotTarget {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.minX === 'number' &&
+    Number.isFinite(v.minX) &&
+    typeof v.minY === 'number' &&
+    Number.isFinite(v.minY) &&
+    typeof v.maxX === 'number' &&
+    Number.isFinite(v.maxX) &&
+    typeof v.maxY === 'number' &&
+    Number.isFinite(v.maxY)
+  );
+}
+
+/**
+ * Chuẩn hóa danh sách các vùng đáp án đúng cho câu hỏi Hotspot.
+ */
+export function normalizeHotspotTargets(
+  targets: HotspotTarget[],
+  fallbackLabelPrefix = 'Vùng đáp án'
+): HotspotTarget[] {
+  const clamp = (val: number) => Number(Math.min(100, Math.max(0, val)).toFixed(1));
+  return targets.map((t, idx) => {
+    const minX = clamp(Math.min(t.minX, t.maxX));
+    const maxX = clamp(Math.max(t.minX, t.maxX));
+    const minY = clamp(Math.min(t.minY, t.maxY));
+    const maxY = clamp(Math.max(t.minY, t.maxY));
+    const trimmedLabel = typeof t.label === 'string' ? t.label.trim() : '';
+    return {
+      label:
+        trimmedLabel ||
+        (targets.length === 1 ? 'Điểm đáp án đúng' : `${fallbackLabelPrefix} ${idx + 1}`),
+      minX,
+      minY,
+      maxX,
+      maxY,
+    };
+  });
+}
+
+/**
+ * Lấy danh sách vùng đáp án đúng từ payload Hotspot (hỗ trợ cả hotspotTargets mới và hotspotTarget cũ).
+ */
+export function getHotspotTargets(
+  payload: QuestionPayload | Record<string, unknown> | null | undefined
+): HotspotTarget[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const p = payload as Record<string, unknown>;
+  if (Array.isArray(p.hotspotTargets)) {
+    const validList = p.hotspotTargets.filter(isValidHotspotTarget);
+    if (validList.length > 0) {
+      return validList.map((t, idx) => ({
+        label:
+          typeof t.label === 'string' && t.label.trim()
+            ? t.label
+            : validList.length === 1
+              ? 'Điểm đáp án đúng'
+              : `Vùng đáp án ${idx + 1}`,
+        minX: Math.min(t.minX, t.maxX),
+        minY: Math.min(t.minY, t.maxY),
+        maxX: Math.max(t.minX, t.maxX),
+        maxY: Math.max(t.minY, t.maxY),
+      }));
+    }
+  }
+  if (isValidHotspotTarget(p.hotspotTarget)) {
+    const t = p.hotspotTarget;
+    return [
+      {
+        label: typeof t.label === 'string' && t.label.trim() ? t.label : 'Điểm đáp án đúng',
+        minX: Math.min(t.minX, t.maxX),
+        minY: Math.min(t.minY, t.maxY),
+        maxX: Math.max(t.minX, t.maxX),
+        maxY: Math.max(t.minY, t.maxY),
+      },
+    ];
+  }
+  return [];
 }
 
 /**
@@ -2309,7 +2396,7 @@ function isValidPayloadForType(type: QuestionType, payload: unknown): boolean {
       );
     case 'hotspot':
       return (
-        Boolean(p.hotspotTarget && typeof p.hotspotTarget === 'object') &&
+        getHotspotTargets(p).length >= 1 &&
         (typeof p.imageUrl === 'string' || typeof p.hotspotType === 'string')
       );
     case 'matrix_choice':
@@ -3745,8 +3832,13 @@ export function extractQuestionSearchFields(
       break;
     }
     case 'hotspot': {
-      if ('hotspotTarget' in payload && payload.hotspotTarget?.label?.trim()) {
-        answerTexts.push(payload.hotspotTarget.label.trim());
+      const seenLabels = new Set<string>();
+      for (const target of getHotspotTargets(payload)) {
+        const cleanLabel = target.label?.trim();
+        if (cleanLabel && !seenLabels.has(cleanLabel)) {
+          seenLabels.add(cleanLabel);
+          answerTexts.push(cleanLabel);
+        }
       }
       if ('imageAlt' in payload && payload.imageAlt?.trim()) {
         answerTexts.push(payload.imageAlt.trim());
@@ -3864,6 +3956,90 @@ export function searchQuestionsByKeyword(
 
   return results;
 }
+
+/**
+ * Bật/tắt chọn 1 học sinh trong danh sách ID đã chọn.
+ */
+export function toggleStudentSelection(
+  selectedIds: string[],
+  studentId: string
+): string[] {
+  if (!studentId) return selectedIds;
+  return selectedIds.includes(studentId)
+    ? selectedIds.filter((id) => id !== studentId)
+    : [...selectedIds, studentId];
+}
+
+/**
+ * Chọn tất cả hoặc bỏ chọn tất cả các học sinh đang hiển thị (theo bộ lọc hiện tại).
+ * Nếu tất cả visibleIds đều đang được chọn thì bỏ chọn chúng; ngược lại thêm toàn bộ visibleIds vào danh sách chọn.
+ */
+export function toggleSelectAllVisibleStudents(
+  selectedIds: string[],
+  visibleIds: string[]
+): string[] {
+  if (visibleIds.length === 0) return selectedIds;
+  const selectedSet = new Set(selectedIds);
+  const allVisibleSelected = visibleIds.every((id) => selectedSet.has(id));
+  if (allVisibleSelected) {
+    const visibleSet = new Set(visibleIds);
+    return selectedIds.filter((id) => !visibleSet.has(id));
+  }
+  const merged = [...selectedIds];
+  for (const id of visibleIds) {
+    if (!selectedSet.has(id)) {
+      selectedSet.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Tính trạng thái chọn của danh sách học sinh đang hiển thị (dùng cho nút Chọn tất cả & checkbox indeterminate).
+ */
+export function getVisibleSelectionState(
+  selectedIds: string[],
+  visibleIds: string[]
+): {
+  selectedVisibleCount: number;
+  allVisibleSelected: boolean;
+  someVisibleSelected: boolean;
+} {
+  if (visibleIds.length === 0) {
+    return {
+      selectedVisibleCount: 0,
+      allVisibleSelected: false,
+      someVisibleSelected: false,
+    };
+  }
+  const selectedSet = new Set(selectedIds);
+  let selectedVisibleCount = 0;
+  for (const id of visibleIds) {
+    if (selectedSet.has(id)) selectedVisibleCount++;
+  }
+  const allVisibleSelected = selectedVisibleCount === visibleIds.length;
+  const someVisibleSelected =
+    selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length;
+  return {
+    selectedVisibleCount,
+    allVisibleSelected,
+    someVisibleSelected,
+  };
+}
+
+/**
+ * Loại bỏ các ID không còn nằm trong danh sách hợp lệ (khi đổi lớp hoặc xóa học sinh).
+ */
+export function pruneSelectedStudentIds(
+  selectedIds: string[],
+  validIds: string[]
+): string[] {
+  if (selectedIds.length === 0 || validIds.length === 0) return [];
+  const validSet = new Set(validIds);
+  return selectedIds.filter((id) => validSet.has(id));
+}
+
 
 
 

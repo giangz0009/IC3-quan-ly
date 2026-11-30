@@ -284,6 +284,79 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
   assert.equal(batchRes.data.created[1].firstName, 'Bình');
   assert.equal(batchRes.data.created[1].alwaysBreakReady, false);
 
+  // Give custom passwords to batch-created students so we can verify selective vs full reset
+  const s1Id = updatedStudentRes.data.id;
+  const s2Id = batchRes.data.created[0].id;
+  const s3Id = batchRes.data.created[1].id;
+  const { getLocalDb, saveLocalDb } = await import('./localStore');
+  const testDb = getLocalDb();
+  for (const [sid, pw] of [
+    [s1Id, 'custom1'],
+    [s2Id, 'custom2'],
+    [s3Id, 'custom3'],
+  ] as const) {
+    const rec = testDb.students.find((s) => s.id === sid);
+    assert(rec);
+    rec.passwordHash = pw;
+    rec.isCustomPassword = true;
+  }
+  saveLocalDb();
+
+  // Empty studentIds array is rejected with 400
+  const emptyResetRes = await apiFetch<{ error: string }>(
+    `/api/classes/${classId}/reset-passwords`,
+    {
+      method: 'POST',
+      token: lv1Token,
+      body: { studentIds: [] },
+    }
+  );
+  assert.equal(emptyResetRes.status, 400);
+
+  // Reset only selected subset [s1Id, s2Id]
+  const partialResetRes = await apiFetch<{ ok: boolean; count: number }>(
+    `/api/classes/${classId}/reset-passwords`,
+    {
+      method: 'POST',
+      token: lv1Token,
+      body: { studentIds: [s1Id, s2Id] },
+    }
+  );
+  assert.equal(partialResetRes.status, 200);
+  assert.equal(partialResetRes.data.count, 2);
+
+  const dbAfterPartial = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const st1AfterPartial = dbAfterPartial.data.students.find((s) => s.id === s1Id);
+  const st2AfterPartial = dbAfterPartial.data.students.find((s) => s.id === s2Id);
+  const st3AfterPartial = dbAfterPartial.data.students.find((s) => s.id === s3Id);
+  assert.equal(st1AfterPartial?.passwordHash, 'hoangminhkhoi');
+  assert.equal(st1AfterPartial?.isCustomPassword, false);
+  assert.equal(st2AfterPartial?.passwordHash, 'nguyenminhan');
+  assert.equal(st2AfterPartial?.isCustomPassword, false);
+  assert.equal(st3AfterPartial?.passwordHash, 'custom3');
+  assert.equal(st3AfterPartial?.isCustomPassword, true);
+
+  // Omit studentIds to reset the entire class
+  const fullResetRes = await apiFetch<{ ok: boolean; count: number }>(
+    `/api/classes/${classId}/reset-passwords`,
+    {
+      method: 'POST',
+      token: lv1Token,
+      body: {},
+    }
+  );
+  assert.equal(fullResetRes.status, 200);
+  assert.equal(fullResetRes.data.count, 3);
+
+  const dbAfterFull = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const st3AfterFull = dbAfterFull.data.students.find((s) => s.id === s3Id);
+  assert.equal(st3AfterFull?.passwordHash, 'tranthibinh');
+  assert.equal(st3AfterFull?.isCustomPassword, false);
+
   const delSchool = await apiFetch<{ ok: boolean }>(`/api/schools/${schoolId}`, {
     method: 'DELETE',
     token: masterToken,

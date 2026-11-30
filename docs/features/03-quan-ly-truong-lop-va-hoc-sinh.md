@@ -1,7 +1,7 @@
 # Tính năng 03: Quản lý Trường học, Lớp học, Học sinh & Phân quyền Giáo viên
 
 **Trạng thái:** Đã hoàn thành  
-**Cập nhật lần cuối:** 2026-11-29
+**Cập nhật lần cuối:** 2026-11-30
 
 ---
 
@@ -9,12 +9,12 @@
 
 | Lớp | File | Thành phần / Hàm chính |
 |---|---|---|
-| Frontend | `src/components/SchoolsStudentsView.tsx` | Giao diện phân cấp 3 bước (Trường học → Lớp học → Học sinh) kèm Breadcrumb + Quay lại, bảng học sinh 6 cột tách riêng `Họ` và `Tên`, skeleton loading (`CardGridSkeleton` / `TableSkeletonRows` 6 cột), Modal Thêm/Sửa Trường/Lớp/Học sinh (2 ô `Họ (và tên đệm)` & `Tên`), Modal Nhập/Xuất Excel & CSV Lớp học (Bước 2) và Học sinh (Bước 3), Confirm Modal Xóa & Reset mật khẩu cả lớp |
+| Frontend | `src/components/SchoolsStudentsView.tsx` | Giao diện phân cấp 3 bước (Trường học → Lớp học → Học sinh) kèm Breadcrumb + Quay lại, bảng học sinh 7 cột (cột checkbox chọn 1/nhiều + tách riêng `Họ` và `Tên`), nút **Chọn tất cả / Bỏ chọn**, nút Reset mật khẩu thích ứng theo số lượng đã chọn, skeleton loading (`CardGridSkeleton` / `TableSkeletonRows` 7 cột), Modal Thêm/Sửa Trường/Lớp/Học sinh (2 ô `Họ (và tên đệm)` & `Tên`), Modal Nhập/Xuất Excel & CSV Lớp học (Bước 2) và Học sinh (Bước 3), Confirm Modal Xóa & Reset mật khẩu (cả lớp hoặc học sinh đã chọn) |
 | Frontend | `src/components/TeacherManagementView.tsx` | Tab Quản lý Giáo viên riêng cho `master` (tìm kiếm, lọc 3 cấp quyền, skeleton loading bảng giáo viên, Modal Cấp/Sửa tài khoản, Confirm Modal Xóa, nút icon Chi tiết quyền, đồng bộ 2 chiều với Supabase `public.admin_teachers`) |
-| Logic thuần | `src/utils/ic3Rules.ts` & `src/utils/ic3Excel.ts` | `splitVietnameseFullName()`, `joinStudentFullName()`, `resolveStudentNameParts()`, `normalizeVietnamesePassword()`, `generateNextStudentCode()`, `normalizeSchoolClassGrade()`, `parseClassesCsv()`, `parseClassesTabularRows()`, `formatClassesToCsv()`, `parseStudentsCsv()`, `parseStudentsTabularRows()`, `formatStudentsToCsv()`, `readTabularExcelWorkbookBuffer()`, `buildClassesExcelBuffer()`, `buildClassesSampleExcelBuffer()`, `parseClassesExcelSheet()`, `buildStudentsExcelBuffer()`, `buildStudentsSampleExcelBuffer()`, `parseStudentsExcelSheet()`, cùng các hàm lọc/tổng hợp phân cấp & phân quyền |
-| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/ic3Excel.test.ts`, `src/utils/supabaseMappers.test.ts`, `server/app.test.ts` | Unit test tách/ghép họ tên VN, chuẩn hóa mật khẩu & khối lớp, parse/export CSV & Excel `.xlsx` Lớp học & Học sinh (`Họ` / `Tên` + tương thích file cũ `Họ và tên`), mapper `last_name`/`first_name`, test tích hợp `POST /api/classes/batch` & CRUD/nhập hàng loạt `/api/students*` |
-| API Client | `src/utils/api.ts` | `createSchool`, `updateSchool`, `deleteSchool`, `createClass`, `batchImportClasses`, `updateClass`, `deleteClass`, `createStudent`, `batchImportStudents`, `updateStudent`, `deleteStudent`, `resetStudentPassword`, `resetClassPasswords`, `createTeacher`, `updateTeacher`, `deleteTeacher`, `syncTeachersToSupabase`, `pullTeachersFromSupabase` |
-| Backend | `server/app.ts` & `server/supabaseStore.ts` | Các route `/api/schools*` (`master`), `/api/classes*` (bao gồm `POST /api/classes/batch`), `/api/students*` (mọi GV, lưu `last_name`, `first_name` và đồng bộ `full_name` kèm fallback tương thích DB cũ), `/api/teachers*` (`master`) ghi trực tiếp xuống bảng `schools`, `classes`, `students`, `admin_teachers` trên Supabase (fallback Local DB nếu chưa cấu hình Supabase) |
+| Logic thuần | `src/utils/ic3Rules.ts` & `src/utils/ic3Excel.ts` | `splitVietnameseFullName()`, `joinStudentFullName()`, `resolveStudentNameParts()`, `toggleStudentSelection()`, `toggleSelectAllVisibleStudents()`, `getVisibleSelectionState()`, `pruneSelectedStudentIds()`, `normalizeVietnamesePassword()`, `generateNextStudentCode()`, `normalizeSchoolClassGrade()`, `parseClassesCsv()`, `parseClassesTabularRows()`, `formatClassesToCsv()`, `parseStudentsCsv()`, `parseStudentsTabularRows()`, `formatStudentsToCsv()`, `readTabularExcelWorkbookBuffer()`, `buildClassesExcelBuffer()`, `buildClassesSampleExcelBuffer()`, `parseClassesExcelSheet()`, `buildStudentsExcelBuffer()`, `buildStudentsSampleExcelBuffer()`, `parseStudentsExcelSheet()`, cùng các hàm lọc/tổng hợp phân cấp & phân quyền |
+| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/ic3Excel.test.ts`, `src/utils/supabaseMappers.test.ts`, `server/app.test.ts` | Unit test tách/ghép họ tên VN, helper chọn 1/nhiều/tất cả học sinh, chuẩn hóa mật khẩu & khối lớp, parse/export CSV & Excel `.xlsx` Lớp học & Học sinh (`Họ` / `Tên` + tương thích file cũ `Họ và tên`), mapper `last_name`/`first_name`, test tích hợp `POST /api/classes/batch`, CRUD/nhập hàng loạt `/api/students*` & `POST /api/classes/:id/reset-passwords` (cả lớp và theo `studentIds`) |
+| API Client | `src/utils/api.ts` | `createSchool`, `updateSchool`, `deleteSchool`, `createClass`, `batchImportClasses`, `updateClass`, `deleteClass`, `createStudent`, `batchImportStudents`, `updateStudent`, `deleteStudent`, `resetStudentPassword`, `resetClassPasswords(classId, studentIds?)`, `createTeacher`, `updateTeacher`, `deleteTeacher`, `syncTeachersToSupabase`, `pullTeachersFromSupabase` |
+| Backend | `server/app.ts` & `server/supabaseStore.ts` | Các route `/api/schools*` (`master`), `/api/classes*` (bao gồm `POST /api/classes/batch` và `POST /api/classes/:id/reset-passwords` hỗ trợ tùy chọn `studentIds`), `/api/students*` (mọi GV, lưu `last_name`, `first_name` và đồng bộ `full_name` kèm fallback tương thích DB cũ), `/api/teachers*` (`master`) ghi trực tiếp xuống bảng `schools`, `classes`, `students`, `admin_teachers` trên Supabase (fallback Local DB nếu chưa cấu hình Supabase) |
 
 ---
 
@@ -36,8 +36,8 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
     - **Xuất DS lớp (Modal Box):** Cho phép chọn phạm vi (*Toàn bộ lớp của trường* hoặc *Theo bộ lọc hiện tại*) và định dạng **Excel (`.xlsx`)** (kèm sheet `HuongDan` + thống kê sĩ số, tự đổi MK, giải lao demo) hoặc **CSV (`.csv` UTF-8 BOM)**.
 
 ### 2.2. Quản lý Học sinh trong Lớp (Bước 3 — Chi tiết nhất)
-- Mở toàn chiều rộng bảng học sinh khi chọn một thẻ Lớp ở Bước 2, gồm thẻ tóm tắt lớp (nút **Reset mật khẩu cả lớp** kèm Confirm Modal xác nhận), thanh tìm kiếm theo **Họ**, **Tên**, họ tên đầy đủ hoặc **Mã HS** và bộ lọc trạng thái (*Tất cả học sinh*, *Dùng mật khẩu mặc định*, *Đã tự đổi mật khẩu*, *Đang bật giải lao demo*).
-- Bảng danh sách học sinh hiển thị 6 cột tách riêng **`Mã HS` | `Họ` | `Tên` | `Mật khẩu hiện hành` | `Giải lao demo` | `Thao tác`**.
+- Mở toàn chiều rộng bảng học sinh khi chọn một thẻ Lớp ở Bước 2, gồm thẻ tóm tắt lớp (nút **Chọn tất cả / Bỏ chọn tất cả**, nút **Bỏ chọn (N)** khi chọn một phần và nút Reset mật khẩu thích ứng theo lựa chọn kèm Confirm Modal xác nhận), thanh tìm kiếm theo **Họ**, **Tên**, họ tên đầy đủ hoặc **Mã HS** và bộ lọc trạng thái (*Tất cả học sinh*, *Dùng mật khẩu mặc định*, *Đã tự đổi mật khẩu*, *Đang bật giải lao demo*).
+- Bảng danh sách học sinh hiển thị 7 cột gồm cột checkbox chọn 1 hoặc nhiều học sinh (kèm checkbox đầu bảng hỗ trợ trạng thái `indeterminate`) và 6 cột thông tin tách riêng **`Mã HS` | `Họ` | `Tên` | `Mật khẩu hiện hành` | `Giải lao demo` | `Thao tác`**.
 - **Thêm / Sửa 1 học sinh (qua Modal Box):** Nhập hoặc cập nhật riêng **`Họ (và tên đệm)`** và **`Tên`**, Mã HS (duy nhất trong lớp, tự viết hoa) và cờ `alwaysBreakReady` (*tài khoản kiểm thử giải lao*); khi thêm mới tự động xem trước mật khẩu mặc định sinh từ `Họ + Tên`.
 - **Nhập hàng loạt từ Excel / CSV (`Nhập DS học sinh`):**
   - Hỗ trợ 2 chế độ: **Tải tệp `.xlsx`/`.xls`/`.csv`** (kéo thả hoặc chọn file, hỗ trợ chọn sheet) và **Dán văn bản CSV** (mỗi học sinh một dòng), kèm nút **Tải file Excel mẫu** (`mau-nhap-hoc-sinh-lop-*.xlsx`).
@@ -46,9 +46,10 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
   - Server (`POST /api/students/batch`) tự động đánh mã nối tiếp khi nhận danh sách `{ lastName, firstName, fullName }`, ép `alwaysBreakReady = false` và trả về `{ created, skipped }`.
 - **Xuất danh sách Học sinh (`Xuất DS học sinh`):**
   - Cho phép xuất *Toàn bộ học sinh của lớp* hoặc *Theo bộ lọc hiện tại* ra **Excel (`.xlsx`)** hoặc **CSV (`.csv` UTF-8 BOM)** đầy đủ 8 cột tách riêng Họ & Tên: `Mã HS`, `Họ`, `Tên`, `Mật khẩu hiện hành`, `Trạng thái mật khẩu`, `Giải lao demo`, `Lớp`, `Trường học`.
-- **Quản lý mật khẩu & Xóa an toàn:**
+- **Chọn nhiều học sinh & Quản lý mật khẩu / Xóa an toàn:**
   - Hiển thị rõ học sinh đang dùng mật khẩu mặc định hay `Đã tự đổi (...)`.
-  - Hỗ trợ **Reset MK** cho từng học sinh hoặc **Reset mật khẩu cả lớp** (đặt `passwordHash = normalizeVietnamesePassword(fullName)` và `isCustomPassword = false`), và **Xóa** học sinh qua Confirm Modal Box.
+  - Hỗ trợ tích chọn 1 hoặc nhiều học sinh qua checkbox từng dòng, checkbox đầu bảng hoặc nút **Chọn tất cả** / **Bỏ chọn tất cả** (chọn theo danh sách đang hiển thị của lớp, tự làm sạch khi đổi lớp hoặc xóa học sinh).
+  - Nút Reset mật khẩu tự động đổi ngữ cảnh: hiển thị **Reset mật khẩu cả lớp** khi chưa chọn học sinh nào, và chuyển sang **Reset mật khẩu (N đã chọn)** (kèm Confirm Modal liệt kê học sinh sẽ reset, gọi `POST /api/classes/:id/reset-passwords` với `{ studentIds }`) khi đã chọn ít nhất 1 học sinh; đồng thời vẫn giữ nút **Reset MK** lẻ từng dòng và **Xóa** qua Confirm Modal Box.
 - **Cờ `alwaysBreakReady`:** Cho phép bật/tắt nhanh ngay trên từng dòng (`Luôn mở khóa` ↔ `Theo nhiệm vụ`) để phục vụ kiểm thử khu vực giải lao.
 
 ### 2.3. Tab Quản lý Giáo viên (`TeacherManagementView.tsx` — Chỉ dành cho `Giáo viên Master`)
@@ -88,6 +89,7 @@ Tổ chức theo mô hình đi sâu từ tổng quát đến chi tiết (tương
 
 ## 5. Nhật ký thay đổi
 
+- **2026-11-30 (Chọn 1/nhiều/tất cả học sinh & Reset mật khẩu theo lựa chọn):** Thêm cột checkbox chọn 1 hoặc nhiều học sinh trong bảng danh sách học sinh, checkbox đầu bảng (`indeterminate`), nút **Chọn tất cả / Bỏ chọn tất cả** và **Bỏ chọn (N)**; cập nhật nút Reset mật khẩu tự động chuyển đổi giữa **Reset mật khẩu cả lớp** và **Reset mật khẩu (N đã chọn)** kèm Confirm Modal & API `POST /api/classes/:id/reset-passwords` hỗ trợ tùy chọn `{ studentIds }`.
 - **2026-11-29 (Tách riêng cột Họ và Tên trong Quản lý danh sách học sinh & CSDL):** Tách `Họ và tên` thành 2 trường/cột riêng **`Họ`** (`lastName` / `last_name`) và **`Tên`** (`firstName` / `first_name`) xuyên suốt `StudentProfile`, bảng PostgreSQL `public.students` (kèm script `ALTER TABLE` + backfill từ `full_name`), `supabaseMappers.ts`, `localStore.ts`, `server/app.ts`, `server/supabaseStore.ts`, bảng danh sách học sinh (6 cột + skeleton 6 cột), Modal Thêm/Sửa Học sinh, file mẫu/xuất Excel & CSV, bảng xem trước khi nhập và thanh tìm kiếm theo họ/tên/mã số.
 - **2026-11-24 (Tự động đánh Mã HS & mặc định Giải lao demo khi nhập DS học sinh):** Bỏ cột `Mã HS` và `Giải lao demo` khỏi file Excel mẫu & luồng nhập danh sách học sinh (chỉ cần nhập `Họ và tên`), tự động đánh mã HS nối tiếp theo lớp (`generateNextStudentCode`, VD: `6A1-06`, `6A1-07`) ở cả preview lẫn server (`POST /api/students/batch`), và luôn đặt `alwaysBreakReady = false`.
 - **2026-11-24 (Nhập/Xuất Excel & CSV Lớp học và Học sinh):** Thêm mới **Nhập DS lớp / Xuất DS lớp** (Bước 2) kèm API `POST /api/classes/batch`, và nâng cấp **Nhập DS học sinh / Xuất DS học sinh** (Bước 3) hỗ trợ tải tệp `.xlsx`/`.xls`/`.csv`, file mẫu `.xlsx`, chọn sheet, và xuất `.xlsx` / `.csv` UTF-8 BOM.

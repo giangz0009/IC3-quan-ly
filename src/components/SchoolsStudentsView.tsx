@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  CheckSquare,
   ChevronRight,
   Download,
   FileSpreadsheet,
@@ -32,13 +33,17 @@ import {
   formatClassesToCsv,
   formatStudentsToCsv,
   getTeacherPermissions,
+  getVisibleSelectionState,
   joinStudentFullName,
   normalizeVietnamesePassword,
   parseClassesCsv,
   parseStudentsCsv,
+  pruneSelectedStudentIds,
   resolveStudentNameParts,
   summarizeClassStudentStats,
   summarizeSchoolHierarchyStats,
+  toggleSelectAllVisibleStudents,
+  toggleStudentSelection,
   type ParsedClassRow,
   type ParsedStudentRow,
   type StudentStatusFilter,
@@ -100,7 +105,8 @@ type ConfirmAction =
   | { type: 'delete_school'; school: School; classCount: number; studentCount: number }
   | { type: 'delete_class'; schoolClass: SchoolClass; studentCount: number }
   | { type: 'delete_student'; student: StudentProfile }
-  | { type: 'reset_class_passwords'; schoolClass: SchoolClass; studentCount: number };
+  | { type: 'reset_class_passwords'; schoolClass: SchoolClass; studentCount: number }
+  | { type: 'reset_selected_passwords'; schoolClass: SchoolClass; students: StudentProfile[] };
 
 export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   db,
@@ -124,6 +130,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   const [studentSearch, setStudentSearch] = useState('');
   const [studentStatusFilter, setStudentStatusFilter] =
     useState<StudentStatusFilter>('all');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   // Add / Edit Modals
   const [showSchoolModal, setShowSchoolModal] = useState(false);
@@ -293,6 +301,51 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     [classStudents, studentStatusFilter, studentSearch]
   );
 
+  const validClassStudentIds = useMemo(
+    () => classStudents.map((st) => st.id),
+    [classStudents]
+  );
+
+  const normalizedSelectedStudentIds = useMemo(
+    () => pruneSelectedStudentIds(selectedStudentIds, validClassStudentIds),
+    [selectedStudentIds, validClassStudentIds]
+  );
+
+  const selectedStudentIdSet = useMemo(
+    () => new Set(normalizedSelectedStudentIds),
+    [normalizedSelectedStudentIds]
+  );
+
+  const selectedStudentsInClass = useMemo(
+    () => classStudents.filter((st) => selectedStudentIdSet.has(st.id)),
+    [classStudents, selectedStudentIdSet]
+  );
+
+  const visibleStudentIds = useMemo(
+    () => filteredStudents.map((st) => st.id),
+    [filteredStudents]
+  );
+
+  const visibleSelection = useMemo(
+    () =>
+      getVisibleSelectionState(
+        normalizedSelectedStudentIds,
+        visibleStudentIds
+      ),
+    [normalizedSelectedStudentIds, visibleStudentIds]
+  );
+
+  useEffect(() => {
+    setSelectedStudentIds([]);
+  }, [selectedClassId]);
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate =
+        visibleSelection.someVisibleSelected;
+    }
+  }, [visibleSelection.someVisibleSelected]);
+
   const activeSchoolStats = useMemo(
     () =>
       activeSchool
@@ -308,11 +361,13 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     setGradeFilter('all');
     setStudentSearch('');
     setStudentStatusFilter('all');
+    setSelectedStudentIds([]);
   }
 
   function selectClass(classId: string) {
     setSelectedClassId(classId);
     setStudentSearch('');
+    setSelectedStudentIds([]);
     setStudentStatusFilter('all');
   }
 
@@ -878,8 +933,21 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       } else if (confirmAction.type === 'reset_class_passwords') {
         const res = await api.resetClassPasswords(confirmAction.schoolClass.id);
         await onRefresh();
+        setSelectedStudentIds([]);
         onNotify(
           `Đã đặt lại mật khẩu mặc định cho ${res.count} học sinh lớp ${confirmAction.schoolClass.name}.`
+        );
+      } else if (confirmAction.type === 'reset_selected_passwords') {
+        const targetIds = confirmAction.students.map((s) => s.id);
+        const res = await api.resetClassPasswords(
+          confirmAction.schoolClass.id,
+          targetIds
+        );
+        await onRefresh();
+        const targetSet = new Set(targetIds);
+        setSelectedStudentIds((prev) => prev.filter((id) => !targetSet.has(id)));
+        onNotify(
+          `Đã đặt lại mật khẩu mặc định cho ${res.count} học sinh đã chọn của lớp ${confirmAction.schoolClass.name}.`
         );
       }
       setConfirmAction(null);
@@ -1421,21 +1489,72 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
             </div>
 
             {classStudents.length > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  setConfirmAction({
-                    type: 'reset_class_passwords',
-                    schoolClass: activeClass,
-                    studentCount: classStudents.length,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start lg:self-auto"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Reset mật khẩu cả lớp</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                <button
+                  type="button"
+                  disabled={busy || filteredStudents.length === 0}
+                  onClick={() =>
+                    setSelectedStudentIds((prev) =>
+                      toggleSelectAllVisibleStudents(
+                        pruneSelectedStudentIds(prev, validClassStudentIds),
+                        visibleStudentIds
+                      )
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>
+                    {visibleSelection.allVisibleSelected
+                      ? 'Bỏ chọn tất cả'
+                      : 'Chọn tất cả'}
+                  </span>
+                </button>
+
+                {selectedStudentsInClass.length > 0 &&
+                  !visibleSelection.allVisibleSelected && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setSelectedStudentIds([])}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Bỏ chọn ({selectedStudentsInClass.length})</span>
+                    </button>
+                  )}
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (selectedStudentsInClass.length > 0) {
+                      setConfirmAction({
+                        type: 'reset_selected_passwords',
+                        schoolClass: activeClass,
+                        students: selectedStudentsInClass,
+                      });
+                    } else {
+                      setConfirmAction({
+                        type: 'reset_class_passwords',
+                        schoolClass: activeClass,
+                        studentCount: classStudents.length,
+                      });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedStudentsInClass.length > 0
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {selectedStudentsInClass.length > 0
+                      ? `Reset mật khẩu (${selectedStudentsInClass.length} đã chọn)`
+                      : 'Reset mật khẩu cả lớp'}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1474,7 +1593,25 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 whitespace-nowrap">
-                    <th className="py-3 pl-5 pr-4 font-medium">Mã HS</th>
+                    <th className="py-3 pl-5 pr-2 w-10">
+                      <input
+                        ref={selectAllCheckboxRef}
+                        type="checkbox"
+                        checked={visibleSelection.allVisibleSelected}
+                        disabled={busy || filteredStudents.length === 0}
+                        onChange={() =>
+                          setSelectedStudentIds((prev) =>
+                            toggleSelectAllVisibleStudents(
+                              pruneSelectedStudentIds(prev, validClassStudentIds),
+                              visibleStudentIds
+                            )
+                          )
+                        }
+                        aria-label="Chọn tất cả học sinh"
+                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
+                      />
+                    </th>
+                    <th className="py-3 pl-2 pr-4 font-medium">Mã HS</th>
                     <th className="py-3 pr-4 font-medium">Họ</th>
                     <th className="py-3 pr-4 font-medium">Tên</th>
                     <th className="py-3 pr-4 font-medium">Mật khẩu hiện hành</th>
@@ -1487,7 +1624,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     rows={6}
                     ariaLabel="Đang tải danh sách học sinh..."
                     columns={[
-                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2.5 pl-5 pr-4' },
+                      { variant: 'text', widths: ['w-4'], cellClassName: 'py-2.5 pl-5 pr-2 w-10' },
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2.5 pl-2 pr-4' },
                       { variant: 'text', widths: ['w-28', 'w-32', 'w-24'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'text', widths: ['w-16', 'w-20', 'w-14'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'mono', widths: ['w-24', 'w-32', 'w-28'], cellClassName: 'py-2.5 pr-4' },
@@ -1500,12 +1638,37 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     {filteredStudents.map((st) => {
                       const nameParts = resolveStudentNameParts(st);
                       const defaultPw = normalizeVietnamesePassword(nameParts.fullName);
+                      const isSelected = selectedStudentIdSet.has(st.id);
                       return (
                         <tr
                           key={st.id}
-                          className="h-11 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                          className={`h-11 transition-colors ${
+                            isSelected
+                              ? 'bg-blue-50/60 dark:bg-blue-950/30 hover:bg-blue-50/90 dark:hover:bg-blue-950/45'
+                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                          }`}
                         >
-                          <td className="py-2.5 pl-5 pr-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          <td className="py-2.5 pl-5 pr-2 w-10">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={busy}
+                              onChange={() =>
+                                setSelectedStudentIds((prev) =>
+                                  toggleStudentSelection(
+                                    pruneSelectedStudentIds(
+                                      prev,
+                                      validClassStudentIds
+                                    ),
+                                    st.id
+                                  )
+                                )
+                              }
+                              aria-label={`Chọn học sinh ${nameParts.fullName} (${st.studentCode})`}
+                              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
+                            />
+                          </td>
+                          <td className="py-2.5 pl-2 pr-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {st.studentCode}
                           </td>
                           <td className="py-2.5 pr-4 font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -1578,7 +1741,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     {filteredStudents.length === 0 && (
                       <tr>
                         <td
-                          colSpan={6}
+                          colSpan={7}
                           className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400 space-y-3"
                         >
                           <div>
@@ -2806,7 +2969,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               <div className="flex items-start gap-3">
                 <div
                   className={`p-2 rounded-lg shrink-0 ${
-                    confirmAction.type === 'reset_class_passwords'
+                    confirmAction.type === 'reset_class_passwords' ||
+                    confirmAction.type === 'reset_selected_passwords'
                       ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
                       : 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
                   }`}
@@ -2826,6 +2990,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                       'Xác nhận xóa Học sinh'}
                     {confirmAction.type === 'reset_class_passwords' &&
                       'Xác nhận Reset mật khẩu cả lớp'}
+                    {confirmAction.type === 'reset_selected_passwords' &&
+                      'Xác nhận Reset mật khẩu học sinh đã chọn'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {confirmAction.type === 'delete_school' && (
@@ -2884,6 +3050,29 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                         sẽ được đặt lại về mật khẩu mặc định (họ tên viết thường không dấu).
                       </>
                     )}
+                    {confirmAction.type === 'reset_selected_passwords' && (
+                      <>
+                        Đặt lại về mật khẩu mặc định (họ tên viết thường không dấu) cho{' '}
+                        <strong className="tabular-nums text-slate-900 dark:text-white">
+                          {confirmAction.students.length} học sinh
+                        </strong>{' '}
+                        đã chọn thuộc{' '}
+                        <strong className="text-slate-900 dark:text-white">
+                          Lớp {confirmAction.schoolClass.name}
+                        </strong>
+                        :{' '}
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {confirmAction.students
+                            .slice(0, 5)
+                            .map((s) => `${s.fullName} (${s.studentCode})`)
+                            .join(', ')}
+                          {confirmAction.students.length > 5
+                            ? ` và ${confirmAction.students.length - 5} học sinh khác`
+                            : ''}
+                          .
+                        </span>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -2902,14 +3091,16 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                   disabled={busy}
                   onClick={handleExecuteConfirmAction}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-white disabled:opacity-50 cursor-pointer ${
-                    confirmAction.type === 'reset_class_passwords'
+                    confirmAction.type === 'reset_class_passwords' ||
+                    confirmAction.type === 'reset_selected_passwords'
                       ? 'bg-amber-600 hover:bg-amber-700'
                       : 'bg-red-600 hover:bg-red-700'
                   }`}
                 >
                   {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
-                    {confirmAction.type === 'reset_class_passwords'
+                    {confirmAction.type === 'reset_class_passwords' ||
+                    confirmAction.type === 'reset_selected_passwords'
                       ? 'Xác nhận Reset'
                       : 'Xác nhận xóa'}
                   </span>

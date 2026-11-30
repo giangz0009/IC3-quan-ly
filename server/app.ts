@@ -1600,16 +1600,47 @@ export function createApp(): express.Express {
     '/api/classes/:id/reset-passwords',
     requireAuth,
     asyncHandler(async (req, res) => {
+      const rawStudentIds = (req.body as { studentIds?: unknown } | undefined)
+        ?.studentIds;
+      let targetStudentIds: string[] | undefined;
+      if (rawStudentIds !== undefined) {
+        if (!Array.isArray(rawStudentIds)) {
+          return res.status(400).json({
+            error: 'Danh sách mã định danh học sinh không hợp lệ.',
+          });
+        }
+        targetStudentIds = Array.from(
+          new Set(
+            rawStudentIds
+              .map((id) => (typeof id === 'string' ? id.trim() : ''))
+              .filter(Boolean)
+          )
+        );
+        if (targetStudentIds.length === 0) {
+          return res.status(400).json({
+            error: 'Vui lòng chọn ít nhất 1 học sinh để đặt lại mật khẩu.',
+          });
+        }
+      }
+
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
-        const count = await resetClassPasswordsOnSupabase(client, req.params.id);
+        const count = await resetClassPasswordsOnSupabase(
+          client,
+          req.params.id,
+          targetStudentIds
+        );
         return res.json({ ok: true, count });
       }
       const db = getLocalDb();
       const classId = req.params.id;
+      const targetSet = targetStudentIds ? new Set(targetStudentIds) : null;
       let count = 0;
       for (const student of db.students) {
-        if (student.classId === classId) {
+        if (
+          student.classId === classId &&
+          (!targetSet || targetSet.has(student.id))
+        ) {
           student.passwordHash = normalizeVietnamesePassword(student.fullName);
           student.isCustomPassword = false;
           count++;

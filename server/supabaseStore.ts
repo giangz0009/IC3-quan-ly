@@ -1070,7 +1070,8 @@ export async function resetStudentPasswordOnSupabase(
 
 export async function resetClassPasswordsOnSupabase(
   client: SupabaseClient,
-  classId: string
+  classId: string,
+  studentIds?: string[]
 ): Promise<number> {
   const { data: rows, error: fetchErr } = await client
     .from('students')
@@ -1078,9 +1079,14 @@ export async function resetClassPasswordsOnSupabase(
     .eq('class_id', classId);
   assertNoError(fetchErr, 'Lỗi đọc danh sách học sinh lớp trên Supabase');
 
-  const students = (rows ?? []).map((r) =>
+  const allStudents = (rows ?? []).map((r) =>
     mapStudentRowToDomain(r as Record<string, unknown>)
   );
+  const targetSet =
+    Array.isArray(studentIds) ? new Set(studentIds) : null;
+  const students = targetSet
+    ? allStudents.filter((st) => targetSet.has(st.id))
+    : allStudents;
   if (students.length === 0) return 0;
 
   await Promise.all(

@@ -1,7 +1,7 @@
 # Lưu trữ Mô hình Dữ liệu Domain: `src/types/ic3.ts`
 
 **Nguồn gốc:** `src/types/ic3.ts` (bản sao đầy đủ toàn bộ kiểu dữ liệu & hằng số nhãn)  
-**Cập nhật bản lưu:** 2026-11-29
+**Cập nhật bản lưu:** 2026-11-30
 
 ---
 
@@ -154,6 +154,7 @@ export type QuestionPayload =
       imageUrl?: string;
       hotspotType?: HotspotType;
       hotspotTarget: HotspotTarget;
+      hotspotTargets?: HotspotTarget[];
       imageAlt: string;
     };
 

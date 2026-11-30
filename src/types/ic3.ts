@@ -132,6 +132,7 @@ export type QuestionPayload =
       imageUrl?: string;
       hotspotType?: HotspotType;
       hotspotTarget: HotspotTarget;
+      hotspotTargets?: HotspotTarget[];
       imageAlt: string;
     };
 

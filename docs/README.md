@@ -3,7 +3,7 @@
 > **Tài liệu sống (Living Documentation):** Thư mục `/docs/` là nguồn sự thật chuẩn hóa theo từng tính năng và kiến trúc của dự án **IC3 Master Admin**.  
 > **Quy ước bắt buộc:** **Luôn cập nhật lại toàn bộ tài liệu liên quan trong `/docs/` ngay sau mỗi yêu cầu (prompt) thay đổi tính năng, giao diện, cấu trúc hoặc cấu hình của người dùng**, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-11-29
+**Cập nhật lần cuối:** 2026-11-30
 
 ---
 
@@ -55,7 +55,7 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (77 test cases)
+# Chạy toàn bộ 4 bộ kiểm thử tự động (64 test cases)
 npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
@@ -102,13 +102,13 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 │       ├── TableSkeleton.tsx          # Hệ thống Skeleton Loading (TableSkeletonRows, TableSkeletonCard, CardGridSkeleton, ListSkeleton)
 │       ├── ToastContainer.tsx         # Hệ thống thông báo Toast nổi góc dưới bên phải (Success / Warning / Error / Info)
 │       ├── OverviewView.tsx           # Tab Tổng quan (KPI + tiến độ lớp + lượt nộp gần nhất)
-│       ├── SchoolsStudentsView.tsx    # Tab Trường & Học sinh (phân cấp 3 bước Trường → Lớp → HS, Nhập/Xuất Excel & CSV Lớp học & Học sinh, Reset MK)
+│       ├── SchoolsStudentsView.tsx    # Tab Trường & Học sinh (3 bước Trường → Lớp → HS, tách Họ/Tên, chọn nhiều HS & Reset MK, Nhập/Xuất Excel & CSV)
 │       ├── TeacherManagementView.tsx  # Tab Quản lý Giáo viên (chỉ Master): thống kê 3 nhóm quyền, tìm kiếm, lọc và CRUD tài khoản
 │       ├── QuestionBankView.tsx       # Tab Ngân hàng Câu hỏi (4 bước) & Bộ đề (ghi trực tiếp Supabase; thanh tìm kiếm từ khóa nội dung/đáp án; tạm ẩn nút Nhập/Xuất)
 │       ├── QuestionSearchResults.tsx  # Hiển thị kết quả tìm kiếm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án
 │       ├── RandomQuestionSetModal.tsx # Modal tạo Bộ đề ngẫu nhiên từ Mô-đun, Nhóm và câu hỏi đang ở trạng thái bật (enable)
 │       ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, ảnh minh họa tùy chọn & ảnh Hotspot
-│       ├── HotspotCanvas.tsx          # Hiển thị ảnh theo đúng tỷ lệ & nhấp/kéo chọn điểm đúng Hotspot
+│       ├── HotspotCanvas.tsx          # Hiển thị ảnh theo đúng tỷ lệ & nhấp/kéo chọn 1 hoặc nhiều vùng đáp án đúng Hotspot
 │       ├── ClassTasksView.tsx         # Tab Giao Bài tập Lớp & theo dõi mở khóa Giải lao
 │       ├── BattleControlView.tsx      # Tab Điều phối Thi đấu Realtime theo lớp
 │       ├── ReportsView.tsx            # Tab Thống kê, lịch sử nộp/thi đấu & xuất CSV Excel
@@ -121,12 +121,12 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 | Mã | Tính năng | File mô tả chi tiết | Trạng thái hiện tại | Phạm vi lưu trữ Supabase hiện tại |
 |---|---|---|---|---|
-| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu & SQL Schema | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện | Kiến trúc Serverless `api/index.ts` + lưu trực tiếp **17 bảng Supabase** & `hotspot-images` |
-| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-11-24 | Lưu trữ code cốt lõi, route, middleware & union/interface để tra cứu kiến trúc nhanh |
+| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-11-30) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, `hotspot-images` & Checklist đồng bộ App Làm bài Học sinh |
+| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-11-30 | Lưu trữ code cốt lõi, route, middleware & union/interface để tra cứu kiến trúc nhanh |
 | **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (`scrypt` + HMAC stateless + fallback schema `admin_teachers`) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth` |
 | **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành | Đọc live toàn hệ thống từ 17 bảng Supabase qua `GET /api/bootstrap` |
-| **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách cột Họ/Tên + Nhập/Xuất Excel & CSV Lớp & HS) | Đọc/ghi trực tiếp `schools`, `classes`, `students` (kèm `last_name`, `first_name`), `admin_teachers` qua server |
-| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (bật/tắt sẵn sàng Mô-đun, Nhóm & Phần kiến thức; gỡ UI đồng bộ tay; **tạm ẩn UI Nhập/Xuất**) | Đọc/ghi trực tiếp `ic3_modules` (kèm `is_enabled`), `knowledge_categories` (kèm `is_enabled`), `knowledge_parts` (kèm `is_enabled`), `questions`, `question_sets` + bucket `hotspot-images` |
+| **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều HS & Reset MK + Nhập/Xuất Excel & CSV) | Đọc/ghi trực tiếp `schools`, `classes`, `students` (kèm `last_name`, `first_name`), `admin_teachers` qua server |
+| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (bật/tắt Mô-đun, Nhóm & Phần; tạo bộ đề ngẫu nhiên; tìm từ khóa; **Hotspot nhiều vùng**; tạm ẩn UI Nhập/Xuất) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts` (kèm `is_enabled`), `questions`, `question_sets` + `hotspot-images` |
 | **05** | Giao Bài tập Lớp & Mở khóa Giải lao | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành | Đọc/ghi trực tiếp `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` |
 | **06** | Điều phối Thi đấu Realtime | [features/06-thi-dau-realtime.md](./features/06-thi-dau-realtime.md) | Hoàn thành (LV2 & Master) | Đọc/ghi trực tiếp `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events` |
 | **07** | Thống kê & Báo cáo Excel CSV | [features/07-thong-ke-va-bao-cao.md](./features/07-thong-ke-va-bao-cao.md) | Hoàn thành | Đọc live `student_task_submissions` & `battle_rooms` từ Supabase qua server |
@@ -136,6 +136,7 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-11-30 (Hotspot hỗ trợ 1 hoặc nhiều vùng đáp án đúng):** Bổ sung `hotspotTargets?: HotspotTarget[]` vào `QuestionPayload` (`payload` JSONB, giữ `hotspotTarget` cho vùng đầu để tương thích ngược không cần sửa DDL Supabase), nâng cấp `HotspotCanvas.tsx`, `QuestionEditorModal.tsx`, `QuestionBankView.tsx`, `QuestionSearchResults.tsx` và `ic3Rules.ts` (`getHotspotTargets`, `normalizeHotspotTargets`, `gradeQuestion`, `isValidPayloadForType`, `extractQuestionSearchFields`) để giáo viên tạo, chỉnh sửa, đặt nhãn và xóa nhiều vùng đúng trên hình; học sinh nhấp trúng bất kỳ vùng nào đều được tính đúng.
 - **2026-11-29 (Tách riêng cột Họ và Tên trong Quản lý danh sách học sinh & CSDL):** Tách `Họ và tên` thành 2 cột riêng **`Họ`** (`lastName` / `last_name`) và **`Tên`** (`firstName` / `first_name`) trong `StudentProfile`, bảng `public.students` (`SUPABASE_SCHEMA_SQL` kèm câu lệnh `ALTER TABLE` + backfill từ `full_name`), `supabaseMappers.ts`, `localStore.ts`, `server/app.ts`, `server/supabaseStore.ts`, bảng danh sách học sinh, Modal Thêm/Sửa, Nhập/Xuất Excel & CSV (`SchoolsStudentsView.tsx`, `ic3Rules.ts`, `ic3Excel.ts`).
 - **2026-11-29 (Thanh tìm kiếm câu hỏi theo từ khóa nội dung hoặc đáp án):** Bổ sung thanh tìm kiếm từ khóa `#qb-keyword-search` xuyên suốt Bước 1–3 (`QuestionBankView.tsx`), component `QuestionSearchResults.tsx` và các hàm thuần `extractQuestionSearchFields()`, `matchQuestionByKeyword()`, `searchQuestionsByKeyword()` (`ic3Rules.ts`) hỗ trợ tìm kiếm câu hỏi theo nội dung câu hỏi hoặc các phương án/đáp án trên cả 6 dạng câu hỏi (kèm bộ lọc dạng, chuyển phạm vi nhánh/toàn ngân hàng, mở nhanh phần chứa câu hỏi và nâng cấp ô tìm kiếm Bước 4).
 - **2026-11-29 (Tạo bộ đề ngẫu nhiên trong Ngân hàng Câu hỏi):** Bổ sung nút **Tạo bộ đề ngẫu nhiên** trên trang Ngân hàng Câu hỏi và Modal `RandomQuestionSetModal.tsx` (kèm helper thuần trong `ic3Rules.ts`) cho phép GV LV2 & Master chọn Mô-đun → Nhóm kiến thức → số lượng câu hỏi (chỉ lấy từ Mô-đun, Nhóm và Phần kiến thức đang ở trạng thái `enable`) để tự động tạo Bộ đề mới (`QuestionSet`).

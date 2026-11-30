@@ -33,11 +33,13 @@ import {
   getDefaultInstructionForQuestionType,
   getEligibleQuestionsForRandomSet,
   getHotspotTargetCenter,
+  getHotspotTargets,
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
   getPartQuestionsSorted,
   getTeacherPermissionDetails,
   getTeacherPermissions,
+  getVisibleSelectionState,
   gradeQuestion,
   isIC3ModuleEnabled,
   isKnowledgeCategoryEnabled,
@@ -51,6 +53,7 @@ import {
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
+  normalizeHotspotTargets,
   normalizeSchoolClassGrade,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
@@ -61,6 +64,7 @@ import {
   parseStudentsTabularRows,
   pickQuestionsBySelectedIds,
   pickRandomQuestions,
+  pruneSelectedStudentIds,
   rankBattleParticipants,
   resolveStudentNameParts,
   resolveToastVariant,
@@ -77,6 +81,8 @@ import {
   summarizeTeachersByRole,
   summarizeTeacherStatuses,
   toggleSelectAllVisibleIds,
+  toggleSelectAllVisibleStudents,
+  toggleStudentSelection,
   validateStudentPassword,
 } from './ic3Rules';
 import type {
@@ -2364,3 +2370,145 @@ test('splitVietnameseFullName, joinStudentFullName, and resolveStudentNameParts 
     fullName: 'Lê Hoàng Phúc',
   });
 });
+
+test('student selection helpers toggle individual rows, select/deselect visible students, compute indeterminate state, and prune stale IDs', () => {
+  let selected: string[] = [];
+  selected = toggleStudentSelection(selected, 'st1');
+  assert.deepEqual(selected, ['st1']);
+  selected = toggleStudentSelection(selected, 'st2');
+  assert.deepEqual(selected, ['st1', 'st2']);
+  selected = toggleStudentSelection(selected, 'st1');
+  assert.deepEqual(selected, ['st2']);
+
+  assert.deepEqual(getVisibleSelectionState(['st2'], ['st1', 'st2', 'st3']), {
+    selectedVisibleCount: 1,
+    allVisibleSelected: false,
+    someVisibleSelected: true,
+  });
+
+  // Select all visible merges missing visible IDs without duplicating st2
+  selected = toggleSelectAllVisibleStudents(selected, ['st1', 'st2', 'st3']);
+  assert.deepEqual(selected, ['st2', 'st1', 'st3']);
+  assert.deepEqual(getVisibleSelectionState(selected, ['st1', 'st2', 'st3']), {
+    selectedVisibleCount: 3,
+    allVisibleSelected: true,
+    someVisibleSelected: false,
+  });
+
+  // Clicking select-all again when all visible are selected deselects only visible IDs
+  const withHidden = [...selected, 'st_hidden'];
+  assert.deepEqual(
+    toggleSelectAllVisibleStudents(withHidden, ['st1', 'st2', 'st3']),
+    ['st_hidden']
+  );
+
+  // Empty visible list leaves state safe
+  assert.deepEqual(getVisibleSelectionState(selected, []), {
+    selectedVisibleCount: 0,
+    allVisibleSelected: false,
+    someVisibleSelected: false,
+  });
+  assert.deepEqual(toggleSelectAllVisibleStudents(['st1'], []), ['st1']);
+
+  // Pruning removes deleted/other-class student IDs
+  assert.deepEqual(
+    pruneSelectedStudentIds(['st1', 'deleted_id', 'st3'], ['st1', 'st2', 'st3']),
+    ['st1', 'st3']
+  );
+  assert.deepEqual(pruneSelectedStudentIds(['st1'], []), []);
+});
+
+test('multi-region hotspot supports normalization, grading, import validation, and keyword search', () => {
+  const legacyPayload = {
+    hotspotType: 'word_ribbon' as const,
+    imageAlt: 'Word Ribbon',
+    hotspotTarget: { label: 'Nút Paste', minX: 5, minY: 25, maxX: 15, maxY: 60 },
+  };
+  assert.deepEqual(getHotspotTargets(legacyPayload), [
+    { label: 'Nút Paste', minX: 5, minY: 25, maxX: 15, maxY: 60 },
+  ]);
+
+  const normalized = normalizeHotspotTargets([
+    { label: '  Cổng USB 3.0 trái  ', minX: 20, minY: 40, maxX: 10, maxY: 30 },
+    { label: '', minX: 70, minY: 45, maxX: 105, maxY: 65 },
+  ]);
+  assert.deepEqual(normalized, [
+    { label: 'Cổng USB 3.0 trái', minX: 10, minY: 30, maxX: 20, maxY: 40 },
+    { label: 'Vùng đáp án 2', minX: 70, minY: 45, maxX: 100, maxY: 65 },
+  ]);
+
+  const multiHotspotQ: Question = {
+    id: 'q_hs_multi',
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 2,
+    topic: 'Phần cứng',
+    type: 'hotspot',
+    prompt: 'Nhấp vào một trong hai cổng kết nối USB hoặc Ethernet trên hình.',
+    payload: {
+      hotspotType: 'pc_hardware_ports',
+      imageAlt: 'Các cổng mặt sau máy tính',
+      hotspotTarget: normalized[0],
+      hotspotTargets: [
+        normalized[0],
+        { label: 'Cổng Ethernet RJ-45', minX: 55, minY: 35, maxX: 72, maxY: 62 },
+      ],
+    },
+    explanation: '',
+    createdAt: '',
+    updatedAt: '',
+  };
+
+  assert.equal(getHotspotTargets(multiHotspotQ.payload).length, 2);
+
+  // Region 1 click & outside
+  assert.equal(gradeQuestion(multiHotspotQ, { x: 15, y: 35 }), true);
+  // Region 2 click & ±1.5% tolerance edge
+  assert.equal(gradeQuestion(multiHotspotQ, { x: 63, y: 48 }), true);
+  assert.equal(gradeQuestion(multiHotspotQ, { x: 73.4, y: 63.4 }), true);
+  // Outside all regions
+  assert.equal(gradeQuestion(multiHotspotQ, { x: 35, y: 50 }), false);
+  assert.equal(gradeQuestion(multiHotspotQ, { x: 75, y: 65 }), false);
+
+  // Search extraction & matching across all hotspot target labels
+  const fields = extractQuestionSearchFields(multiHotspotQ);
+  assert.ok(fields.answerTexts.includes('Cổng USB 3.0 trái'));
+  assert.ok(fields.answerTexts.includes('Cổng Ethernet RJ-45'));
+
+  const matchRegion2 = matchQuestionByKeyword(multiHotspotQ, 'Ethernet RJ-45');
+  assert.equal(matchRegion2.matched, true);
+  assert.equal(matchRegion2.matchedInAnswer, true);
+
+  // Import JSON validation accepts multi-region hotspot payload
+  const importRes = parseQuestionBankImportInput(
+    JSON.stringify({
+      questions: [
+        {
+          id: 'q_imp_hs',
+          module: 'computing_fundamentals',
+          level: 'LV1',
+          category: 'GM',
+          contentCode: 'GM1',
+          topicOrder: 1,
+          topic: 'Phần cứng',
+          type: 'hotspot',
+          prompt: 'Chọn cổng mạng hoặc USB.',
+          payload: {
+            hotspotType: 'pc_hardware_ports',
+            imageAlt: 'I/O Shield',
+            hotspotTargets: [
+              { label: 'USB 3.0', minX: 10, minY: 30, maxX: 20, maxY: 50 },
+              { label: 'RJ-45', minX: 55, minY: 30, maxX: 72, maxY: 55 },
+            ],
+          },
+        },
+      ],
+    })
+  );
+  assert.equal(importRes.errors.length, 0);
+  assert.equal(importRes.bundle.questions.length, 1);
+});
+
+

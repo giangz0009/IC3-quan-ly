@@ -1,6 +1,6 @@
 # Kiến trúc Hệ thống, Mô hình Dữ liệu & API
 
-**Cập nhật lần cuối:** 2026-11-29  
+**Cập nhật lần cuối:** 2026-11-30  
 **File nguồn liên quan:** `api/index.ts`, `vercel.json`, `.env.example`, `server.ts`, `server/app.ts`, `server/supabaseStore.ts`, `server/localStore.ts`, `server/security.ts`, `src/utils/supabaseMappers.ts`, `src/utils/ic3Rules.ts`, `src/utils/ic3Excel.ts`, `src/types/ic3.ts`, `src/data/seedData.ts`, `src/utils/api.ts`, `src/utils/supabaseClient.ts`, `src/components/TableSkeleton.tsx`  
 **Bản lưu chi tiết tương ứng:** [App.md](./App.md) · [server-app.md](./server-app.md) · [types-ic3.md](./types-ic3.md)
 
@@ -72,7 +72,7 @@
   - `type`: `'single' | 'multiple' | 'true_false' | 'matching' | 'hotspot' | 'matrix_choice'`
   - `topic`: tự động lấy theo `title` của `KnowledgePart` tương ứng (`module`, `category`, `contentCode`) trong CSDL.
   - `instruction`: tự động gán mặc định theo `type` qua `getDefaultInstructionForQuestionType(type)`.
-  - `payload`: Union type theo 6 dạng câu hỏi (`options/correctOptionId`, `options/correctOptionIds`, `statements`, `matchingLeft/matchingRight/correctPairs`, `{ templateText, options, slots }` cho `matrix_choice`, hoặc `{ imageUrl?, hotspotType?, hotspotTarget, imageAlt }` cho `hotspot`). Cả 5 dạng không phải Hotspot đều hỗ trợ thêm trường tùy chọn `imageUrl?: string` và `imageAlt?: string` ngay trong `payload` JSONB.
+  - `payload`: Union type theo 6 dạng câu hỏi (`options/correctOptionId`, `options/correctOptionIds`, `statements`, `matchingLeft/matchingRight/correctPairs`, `{ templateText, options, slots }` cho `matrix_choice`, hoặc `{ imageUrl?, hotspotType?, hotspotTarget, hotspotTargets?, imageAlt }` cho `hotspot` hỗ trợ 1 hoặc nhiều vùng đáp án đúng). Cả 5 dạng không phải Hotspot đều hỗ trợ thêm trường tùy chọn `imageUrl?: string` và `imageAlt?: string` ngay trong `payload` JSONB.
 - **`QuestionSet`**: `{ id, title, description, level?, category?, contentCode?, questionIds: string[], createdAt, updatedAt }`
 
 ### 3.3. Giao bài tập, Giải lao & Báo cáo
@@ -128,6 +128,54 @@ Kịch bản SQL tại `src/data/seedData.ts` định nghĩa **17 bảng** trong
    - `class_battle_configs` (`class_id PK` → `classes(id) ON DELETE CASCADE`, `question_set_id` → `question_sets(id) ON DELETE SET NULL`)
    - `battle_rooms` (`class_id` → `classes(id) ON DELETE CASCADE`) → `battle_participants` (`PK(room_id, student_id)`) & `battle_events` (`room_id` FK)
 5. **Lưu trữ ảnh Hotspot (Supabase Storage):**
-   - Bucket công khai `hotspot-images` trên `storage.buckets` cùng 4 policy RLS trên `storage.objects` (`select`, `insert`, `update`, `delete` cho `anon, authenticated`). Đường dẫn ảnh (`imageUrl`) và tọa độ vùng/điểm đúng (`hotspotTarget`) được lưu trực tiếp trong cột `questions.payload` (`jsonb`).
+   - Bucket công khai `hotspot-images` trên `storage.buckets` cùng 4 policy RLS trên `storage.objects` (`select`, `insert`, `update`, `delete` cho `anon, authenticated`). Đường dẫn ảnh (`imageUrl`) và tọa độ 1 hoặc nhiều vùng đáp án đúng (`hotspotTarget`, `hotspotTargets?`) được lưu trực tiếp trong cột `questions.payload` (`jsonb`) nên không cần thay đổi lược đồ SQL.
 
 > **Lưu ý khi nâng cấp DB cũ trên Supabase:** `SUPABASE_SCHEMA_SQL` có sẵn đoạn nâng cấp bảng `students` (bổ sung `last_name text not null default ''`, `first_name text not null default ''` và câu lệnh `UPDATE public.students` tự động tách ngược từ `full_name` cho dữ liệu cũ), nâng cấp bảng `admin_teachers` (gỡ FK `admin_teachers_user_id_fkey` để chuyển `user_id` sang `text`, bổ sung `password_hash`, ánh xạ `super_admin` → `master`, `teacher` → `teacher_lv1`, cập nhật `CHECK` constraint sang 3 vai trò mới, `DROP COLUMN IF EXISTS school_id` và bật RLS trên `admin_teachers`), gỡ bỏ các ràng buộc `CHECK` cứng cũ trên `module/level/category`, tự động `DROP COLUMN IF EXISTS difficulty` trên bảng `questions`, **cập nhật ràng buộc `questions_type_check` bổ sung `'matrix_choice'`** (trong khi ảnh minh họa tùy chọn lưu ngay trong `payload` `jsonb` nên không cần thêm cột), **bổ sung cột `is_enabled boolean not null default true` trên cả 3 bảng `ic3_modules`, `knowledge_categories` và `knowledge_parts`**, khởi tạo bucket `hotspot-images` trên Storage, và tự động `INSERT ... ON CONFLICT DO NOTHING` để tạo dữ liệu cha còn thiếu từ `questions`/`knowledge_parts` trước khi gắn 3 ràng buộc khóa ngoại `fk_knowledge_categories_module`, `fk_knowledge_parts_category`, `fk_questions_part`.
+
+---
+
+## 6. Hợp đồng Dữ liệu Đồng bộ với App Làm bài Học sinh
+
+> Mục này tổng hợp các thay đổi và quy ước mới nhất từ **IC3 Master Admin** để áp dụng sang **ứng dụng làm bài của học sinh** khi dùng chung cơ sở dữ liệu Supabase (17 bảng + bucket `hotspot-images`).
+
+### 6.1. Học sinh & Đăng nhập (`public.students`)
+- **Các cột hiện có:** `id`, `class_id`, `last_name` *(Họ và tên đệm)*, `first_name` *(Tên)*, `full_name` *(được đồng bộ tự động từ `last_name + ' ' + first_name`)*, `student_code`, `password_hash`, `is_custom_password`, `always_break_ready`, `created_at`.
+- **Hiển thị tên:** Có thể đọc `full_name` trực tiếp hoặc ghép `last_name` / `first_name` khi cần sắp xếp theo Tên.
+- **Mật khẩu mặc định:** Chuẩn hóa từ `full_name` bằng `normalizeVietnamesePassword()` (`đ/Đ` → `d/D`, bỏ dấu NFD, viết thường, chỉ giữ `[a-z0-9]`, VD: `"Đỗ Gia Huy"` → `"dogiahuy"`). Khi giáo viên reset mật khẩu (lẻ từng em, theo danh sách chọn `studentIds`, hoặc cả lớp), `password_hash` được đặt lại về mật khẩu mặc định này và `is_custom_password = false`.
+
+### 6.2. Trạng thái Bật/Tắt Sẵn sàng 3 tầng (`is_enabled`)
+Cả 3 bảng phân cấp đều có cột `is_enabled boolean not null default true`:
+- `public.ic3_modules.is_enabled`
+- `public.knowledge_categories.is_enabled`
+- `public.knowledge_parts.is_enabled`
+
+**Quy tắc lọc hiển thị ở chế độ Luyện tập tự do của Học sinh:**
+- Một **Mô-đun** chỉ mở khi `module.is_enabled !== false`.
+- Một **Nhóm kiến thức** chỉ mở khi `module.is_enabled !== false && category.is_enabled !== false`.
+- Một **Phần kiến thức** (`GM1`, `OT1`, `OT2`...) chỉ mở cho học sinh làm bài khi **cả 3 tầng đều bật**:
+  `module.is_enabled !== false && category.is_enabled !== false && part.is_enabled !== false`.
+- *Lưu ý:* Nhiệm vụ giao theo lớp (`class_tasks`) và Phòng thi đấu (`class_battle_configs`) chạy theo danh sách `question_ids` giáo viên đã giao.
+
+### 6.3. Lược đồ 6 Dạng Câu hỏi (`public.questions`) & Quy tắc Chấm điểm
+- Bảng `public.questions` gồm: `id`, `module`, `level`, `category`, `content_code`, `topic_order`, `topic`, `type`, `prompt`, `instruction`, `payload (jsonb)`, `explanation`, `tips`, `created_at`, `updated_at`. *(Trường `difficulty` đã bị loại bỏ hoàn toàn).*
+- **Hình ảnh minh họa tùy chọn cho 5 dạng không phải Hotspot:** Mọi dạng `single`, `multiple`, `true_false`, `matching`, `matrix_choice` đều có thể chứa `payload.imageUrl?: string` và `payload.imageAlt?: string`. Nếu `payload.imageUrl` khác rỗng, App học sinh cần hiển thị ảnh minh họa kèm theo nội dung câu hỏi.
+- **Chi tiết từng `type` & `payload`:**
+  1. **`single`:** `{ options: { id, text }[], correctOptionId, imageUrl?, imageAlt? }` → Đúng khi `answer === payload.correctOptionId`.
+  2. **`multiple`:** `{ options: { id, text }[], correctOptionIds: string[], imageUrl?, imageAlt? }` → Đúng khi tập `answer` trùng khớp 100% số lượng & ID với `correctOptionIds`.
+  3. **`true_false`:** `{ statements: { id, text, isTrue, explanation? }[], imageUrl?, imageAlt? }` → `answer` là `Record<statementId, boolean>`; đúng khi tất cả ý đều khớp `stmt.isTrue`.
+  4. **`matching`:** `{ matchingLeft: { id, text }[], matchingRight: { id, text }[], correctPairs: { leftId, rightId }[], imageUrl?, imageAlt? }` → `answer` là `Record<leftId, rightId>`; đúng khi tất cả cặp khớp `correctPairs`.
+  5. **`matrix_choice` *(dạng mới)*:** `{ templateText: string, options: { id, text }[], slots: { id, label, correctOptionId }[], imageUrl?, imageAlt? }`.
+     - Hiển thị đoạn văn `templateText` (chứa các chỗ trống `_(1)_`, `_(2)_`...) cùng bảng lựa chọn nhiều cột (`options`) và nhiều dòng (`slots`).
+     - **Quan trọng:** Nhiều dòng `slots` **có thể dùng chung cùng một cột `correctOptionId`**.
+     - `answer` là `Record<slotId, optionId>`; đúng khi `slots.every(s => answer[s.id] === s.correctOptionId)`.
+  6. **`hotspot` *(nâng cấp 1 hoặc nhiều vùng đúng)*:** `{ imageUrl?: string, hotspotType?: 'word_ribbon' | 'excel_ribbon' | 'pc_hardware_ports' | 'browser_security', hotspotTarget: HotspotTarget, hotspotTargets?: HotspotTarget[], imageAlt: string }` với `HotspotTarget = { label, minX, minY, maxX, maxY }` (đơn vị `%` từ `0..100`).
+     - **Đọc danh sách vùng đúng (`getHotspotTargets(payload)`):** Nếu `Array.isArray(payload.hotspotTargets)` có phần tử hợp lệ thì dùng `payload.hotspotTargets`; ngược lại fallback `[payload.hotspotTarget]` để tương thích ngược dữ liệu cũ.
+     - **Giao diện làm bài học sinh:** Hiển thị ảnh `imageUrl` (hoặc giao diện mẫu theo `hotspotType`), **ẩn các khung đáp án đúng** khi học sinh đang làm bài, ghi nhận tọa độ `{ x, y }` theo `%` (`0..100`) nơi học sinh nhấp chuột. Khi xem đáp án / giải thích sau khi nộp bài, vẽ toàn bộ các vùng trong `getHotspotTargets(payload)`.
+     - **Chấm điểm (`gradeQuestion`):** Với dung sai `tolerance = 1.5` (`%`), học sinh được tính **Đúng** nếu điểm `{ x, y }` rơi vào **bất kỳ vùng nào** trong `targets`:
+       `targets.some(t => x >= t.minX - 1.5 && x <= t.maxX + 1.5 && y >= t.minY - 1.5 && y <= t.maxY + 1.5)`.
+
+### 6.4. Thang điểm, Giao bài tập, Giải lao & Thi đấu Realtime
+- **Thang điểm IC3:** `Math.round((correctCount / totalCount) * 1000)` (`0 – 1000`), ngưỡng đạt chuẩn thi thử mặc định `>= 700`.
+- **Bài tập lớp & Giải lao:** Đọc từ `class_task_configs` và `class_tasks` (sắp theo `order_index`). Khi học sinh nộp bài ghi vào `student_task_submissions` (`attempt_number`, `met_min_score = score >= min_score`); khi hoàn thành 100% nhiệm vụ (mỗi task có số lượt `score >= min_score` đạt `required_attempts`), cập nhật `student_break_states` (`status = 'active'`, cộng/cấp `break_reward_minutes * 60` giây). Tài khoản có `students.always_break_ready = true` luôn được vào khu giải lao.
+- **Thi đấu Realtime:** Kiểm tra `class_battle_configs.is_enabled` của lớp; đồng bộ phòng đấu qua `battle_rooms` (`lobby` → `playing` → `finished`), `battle_participants` (kèm `shield_charges`, `active_debuffs`) và `battle_events` (`blur`, `frost`, `reverse`, `shake` hiệu lực 6 giây).
+
