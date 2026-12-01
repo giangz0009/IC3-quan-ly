@@ -4040,6 +4040,509 @@ export function pruneSelectedStudentIds(
   return selectedIds.filter((id) => validSet.has(id));
 }
 
+export interface ActiveTaskKnowledgeContext {
+  modules?: IC3ModuleRecord[];
+  knowledgeCategories?: KnowledgeCategoryRecord[];
+  knowledgeParts?: KnowledgePart[];
+  questions?: Question[];
+}
+
+function defaultModuleForLevelHint(level?: string): IC3Module {
+  const lv = String(level ?? '').trim().toUpperCase();
+  if (lv === 'LV1') return 'computing_fundamentals';
+  if (lv === 'LV2') return 'key_applications';
+  if (lv === 'LV3') return 'living_online';
+  return lv.toLowerCase();
+}
+
+function buildEffectiveModulesForTasks(
+  context: ActiveTaskKnowledgeContext
+): IC3ModuleRecord[] {
+  const map = new Map<string, IC3ModuleRecord>();
+  for (const m of context.modules ?? []) {
+    const code = m.code.trim();
+    if (!code || map.has(code)) continue;
+    map.set(code, m);
+  }
+
+  if (map.size === 0) {
+    map.set('computing_fundamentals', {
+      id: 'mod_cf',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: MODULE_LABELS.computing_fundamentals || 'Máy tính căn bản (LV1)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    });
+    map.set('key_applications', {
+      id: 'mod_ka',
+      code: 'key_applications',
+      level: 'LV2',
+      title: MODULE_LABELS.key_applications || 'Ứng dụng chủ chốt (LV2)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    });
+    map.set('living_online', {
+      id: 'mod_lo',
+      code: 'living_online',
+      level: 'LV3',
+      title: MODULE_LABELS.living_online || 'Cuộc sống trực tuyến (LV3)',
+      description: '',
+      orderIndex: 3,
+      isEnabled: true,
+    });
+  }
+
+  for (const item of [
+    ...(context.knowledgeCategories ?? []),
+    ...(context.knowledgeParts ?? []),
+    ...(context.questions ?? []),
+  ]) {
+    const code = item.module.trim();
+    if (!code || map.has(code)) continue;
+    const lv =
+      'level' in item && item.level
+        ? item.level.trim().toUpperCase()
+        : defaultLevelForModule(code);
+    map.set(code, {
+      id: `virtual_mod_${code}`,
+      code,
+      level: lv,
+      title: MODULE_LABELS[code] || `${lv} — ${code}`,
+      description: '',
+      orderIndex: map.size + 1,
+      isEnabled: true,
+    });
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.orderIndex - b.orderIndex);
+}
+
+function makeActivePartKey(
+  module: string,
+  category: string,
+  code: string
+): string {
+  return `${module.trim()}::${category.trim().toUpperCase()}::${code.trim().toUpperCase()}`;
+}
+
+/**
+ * Lọc toàn bộ các Phần kiến thức đang ở trạng thái hoạt động (active):
+ * Mô-đun cha bật, Nhóm kiến thức cha bật, và chính Phần kiến thức đó đang bật.
+ */
+export function getActiveKnowledgePartsForTasks(
+  context: ActiveTaskKnowledgeContext
+): KnowledgePart[] {
+  const effectiveModules = buildEffectiveModulesForTasks(context);
+  const moduleMap = new Map(effectiveModules.map((m) => [m.code, m]));
+
+  const categoryMap = new Map<string, KnowledgeCategoryRecord>();
+  for (const cat of context.knowledgeCategories ?? []) {
+    const key = `${cat.module.trim()}::${cat.code.trim().toUpperCase()}`;
+    if (!categoryMap.has(key)) categoryMap.set(key, cat);
+  }
+
+  const allPartsMap = new Map<string, KnowledgePart>();
+  for (const part of context.knowledgeParts ?? []) {
+    const mod = part.module.trim();
+    const cat = part.category.trim().toUpperCase();
+    const code = part.code.trim().toUpperCase();
+    if (!mod || !cat || !code) continue;
+    const key = makeActivePartKey(mod, cat, code);
+    if (!allPartsMap.has(key)) {
+      allPartsMap.set(key, {
+        ...part,
+        module: mod,
+        level:
+          part.level.trim().toUpperCase() ||
+          moduleMap.get(mod)?.level ||
+          defaultLevelForModule(mod),
+        category: cat,
+        code,
+      });
+    }
+  }
+
+  // Bổ sung các phần kiến thức phát sinh từ câu hỏi nếu chưa được khai báo tường minh
+  for (const q of context.questions ?? []) {
+    const mod = q.module.trim();
+    const cat = q.category.trim().toUpperCase();
+    const code = (q.contentCode || `${cat}1`).trim().toUpperCase();
+    if (!mod || !cat || !code) continue;
+    const key = makeActivePartKey(mod, cat, code);
+    if (!allPartsMap.has(key)) {
+      allPartsMap.set(key, {
+        id: `virtual_part_${mod}_${cat}_${code}`,
+        module: mod,
+        level:
+          q.level.trim().toUpperCase() ||
+          moduleMap.get(mod)?.level ||
+          defaultLevelForModule(mod),
+        category: cat,
+        code,
+        title: q.topic?.trim() || `Chuyên đề ${code}`,
+        description: '',
+        orderIndex: allPartsMap.size + 1,
+        isEnabled: true,
+      });
+    }
+  }
+
+  const activeParts: KnowledgePart[] = [];
+  for (const part of allPartsMap.values()) {
+    const modRec = moduleMap.get(part.module);
+    if (!isIC3ModuleEnabled(modRec)) continue;
+    const catRec = categoryMap.get(`${part.module}::${part.category}`);
+    if (!isKnowledgeCategoryEnabled(catRec)) continue;
+    if (!isKnowledgePartEnabled(part)) continue;
+    activeParts.push(part);
+  }
+
+  activeParts.sort((a, b) => {
+    const modOrderA = moduleMap.get(a.module)?.orderIndex ?? 999;
+    const modOrderB = moduleMap.get(b.module)?.orderIndex ?? 999;
+    if (modOrderA !== modOrderB) return modOrderA - modOrderB;
+
+    const catOrderA =
+      categoryMap.get(`${a.module}::${a.category}`)?.orderIndex ?? 999;
+    const catOrderB =
+      categoryMap.get(`${b.module}::${b.category}`)?.orderIndex ?? 999;
+    if (catOrderA !== catOrderB) return catOrderA - catOrderB;
+
+    if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
+    return a.code.localeCompare(b.code, 'vi', { numeric: true });
+  });
+
+  return activeParts;
+}
+
+/**
+ * Lấy danh sách Mô-đun đang bật và có ít nhất 1 phần kiến thức active để giao nhiệm vụ.
+ */
+export function getActiveModulesForTasks(
+  activeParts: KnowledgePart[],
+  modules: IC3ModuleRecord[] = []
+): IC3ModuleRecord[] {
+  const activeModCodes = new Set(activeParts.map((p) => p.module));
+  if (activeModCodes.size === 0) return [];
+
+  const declaredMap = new Map(modules.map((m) => [m.code, m]));
+  const result: IC3ModuleRecord[] = [];
+  for (const code of activeModCodes) {
+    const rec = declaredMap.get(code);
+    if (rec) {
+      if (isIC3ModuleEnabled(rec)) result.push(rec);
+    } else {
+      const samplePart = activeParts.find((p) => p.module === code);
+      const lv = samplePart?.level || defaultLevelForModule(code);
+      result.push({
+        id: `virtual_mod_${code}`,
+        code,
+        level: lv,
+        title: MODULE_LABELS[code] || `${lv} — ${code}`,
+        description: '',
+        orderIndex: result.length + 1,
+        isEnabled: true,
+      });
+    }
+  }
+
+  return result.sort((a, b) => a.orderIndex - b.orderIndex);
+}
+
+/**
+ * Lấy danh sách Nhóm kiến thức đang bật và có ít nhất 1 phần kiến thức active trong mô-đun chỉ định.
+ */
+export function getActiveCategoriesForModuleInTasks(
+  moduleCode: IC3Module,
+  activeParts: KnowledgePart[],
+  categories: KnowledgeCategoryRecord[] = []
+): KnowledgeCategoryRecord[] {
+  const partsInModule = activeParts.filter((p) => p.module === moduleCode);
+  if (partsInModule.length === 0) return [];
+
+  const activeCatCodes = new Set(
+    partsInModule.map((p) => p.category.trim().toUpperCase())
+  );
+  const declaredMap = new Map<string, KnowledgeCategoryRecord>();
+  for (const c of categories) {
+    if (c.module === moduleCode) {
+      declaredMap.set(c.code.trim().toUpperCase(), c);
+    }
+  }
+
+  const result: KnowledgeCategoryRecord[] = [];
+  for (const catCode of activeCatCodes) {
+    const rec = declaredMap.get(catCode);
+    if (rec) {
+      if (isKnowledgeCategoryEnabled(rec)) result.push(rec);
+    } else {
+      result.push({
+        id: `virtual_cat_${moduleCode}_${catCode}`,
+        module: moduleCode,
+        code: catCode,
+        title: CATEGORY_LABELS[catCode]?.name || `Nhóm ${catCode}`,
+        description: CATEGORY_LABELS[catCode]?.description || '',
+        orderIndex: result.length + 1,
+        isEnabled: true,
+      });
+    }
+  }
+
+  return result.sort((a, b) => {
+    if (a.orderIndex !== b.orderIndex) return a.orderIndex - b.orderIndex;
+    return a.code.localeCompare(b.code, 'vi', { numeric: true });
+  });
+}
+
+/**
+ * Lọc danh sách Bộ đề (QuestionSet) hợp lệ để giao nhiệm vụ:
+ * toàn bộ câu hỏi (hoặc phần kiến thức tham chiếu) trong bộ đề đều phải thuộc phần đang active.
+ */
+export function getActiveQuestionSetsForTasks(
+  input: ActiveTaskKnowledgeContext & { questionSets: QuestionSet[] }
+): QuestionSet[] {
+  const activeParts = getActiveKnowledgePartsForTasks(input);
+  if (activeParts.length === 0) return [];
+
+  const activePartKeys = new Set(
+    activeParts.map((p) => makeActivePartKey(p.module, p.category, p.code))
+  );
+  const effectiveModules = buildEffectiveModulesForTasks(input);
+  const questionMap = new Map((input.questions ?? []).map((q) => [q.id, q]));
+  const hasQuestionBank = (input.questions ?? []).length > 0;
+
+  return input.questionSets.filter((qs) => {
+    if (!Array.isArray(qs.questionIds) || qs.questionIds.length === 0) {
+      return false;
+    }
+
+    const resolved = qs.questionIds
+      .map((id) => questionMap.get(id))
+      .filter((q): q is Question => Boolean(q));
+
+    if (resolved.length > 0) {
+      return resolved.every((q) =>
+        activePartKeys.has(
+          makeActivePartKey(
+            q.module,
+            q.category,
+            q.contentCode || `${q.category}1`
+          )
+        )
+      );
+    }
+
+    if (hasQuestionBank) {
+      return false;
+    }
+
+    const modRec = effectiveModules.find(
+      (m) => m.level.toUpperCase() === (qs.level || '').toUpperCase()
+    );
+    const modCode = modRec?.code || defaultModuleForLevelHint(qs.level);
+    const cleanCat = (qs.category || '').trim().toUpperCase();
+    const cleanCode = (qs.contentCode || '').trim().toUpperCase();
+
+    if (!cleanCode) return false;
+    if (cleanCode === 'TỔNG HỢP') return activeParts.length > 0;
+    if (cleanCode.endsWith('-NGẪU NHIÊN')) {
+      return activeParts.some(
+        (p) => p.module === modCode && p.category === cleanCat
+      );
+    }
+    return activePartKeys.has(makeActivePartKey(modCode, cleanCat, cleanCode));
+  });
+}
+
+/**
+ * Lấy toàn bộ câu hỏi thuộc các Phần kiến thức đang active trong một Nhóm kiến thức của Mô-đun,
+ * sắp xếp theo thứ tự phần kiến thức -> thứ tự câu hỏi (topicOrder) tăng dần và loại bỏ trùng lặp.
+ */
+export function getCategoryAggregateQuestionsSorted(input: {
+  module: IC3Module;
+  category: KnowledgeCategory;
+  activeParts: KnowledgePart[];
+  questions: Question[];
+}): Question[] {
+  const cleanCat = input.category.trim().toUpperCase();
+  const matchingParts = input.activeParts.filter(
+    (p) =>
+      p.module === input.module &&
+      p.category.trim().toUpperCase() === cleanCat
+  );
+  if (matchingParts.length === 0) return [];
+
+  const seenIds = new Set<string>();
+  const collected: Question[] = [];
+  for (const part of matchingParts) {
+    const partQuestions = getPartQuestionsSorted(
+      input.questions,
+      part.module,
+      part.category,
+      part.code
+    );
+    for (const q of partQuestions) {
+      if (!seenIds.has(q.id)) {
+        seenIds.add(q.id);
+        collected.push(q);
+      }
+    }
+  }
+  return collected;
+}
+
+/**
+ * Kiểm tra xem một nhiệm vụ sắp thêm/lưu có tham chiếu tới Mô-đun, Nhóm hoặc Phần kiến thức đang tạm tắt hay không.
+ * Trả về thông báo lỗi tiếng Việt nếu vi phạm, hoặc `null` nếu hợp lệ.
+ */
+export function findInactiveTaskPartError(
+  task: Pick<
+    ClassTaskItem,
+    'level' | 'category' | 'contentCode' | 'moduleFilter' | 'questionIds'
+  >,
+  context: ActiveTaskKnowledgeContext
+): string | null {
+  const activeParts = getActiveKnowledgePartsForTasks(context);
+  if (activeParts.length === 0) {
+    return 'Hiện chưa có phần kiến thức nào đang bật (active) trong Ngân hàng Câu hỏi để giao nhiệm vụ.';
+  }
+
+  const effectiveModules = buildEffectiveModulesForTasks(context);
+  const activePartKeys = new Set(
+    activeParts.map((p) => makeActivePartKey(p.module, p.category, p.code))
+  );
+
+  const levelClean = String(task.level ?? '').trim().toUpperCase();
+  const cleanCat = String(task.category ?? '').trim().toUpperCase();
+  const cleanCode = String(task.contentCode ?? '').trim().toUpperCase();
+
+  const modRec =
+    task.moduleFilter && task.moduleFilter !== 'all'
+      ? effectiveModules.find((m) => m.code === task.moduleFilter)
+      : effectiveModules.find((m) => m.level.toUpperCase() === levelClean);
+  const modCode =
+    modRec?.code ||
+    (task.moduleFilter && task.moduleFilter !== 'all'
+      ? task.moduleFilter
+      : defaultModuleForLevelHint(levelClean));
+
+  const catRec = (context.knowledgeCategories ?? []).find(
+    (c) => c.module === modCode && c.code.trim().toUpperCase() === cleanCat
+  );
+
+  if (modRec && !isIC3ModuleEnabled(modRec)) {
+    return `Mô-đun "${modRec.title || levelClean}" đang tạm tắt. Chỉ được thêm nhiệm vụ từ phần kiến thức đang hoạt động.`;
+  }
+  if (catRec && !isKnowledgeCategoryEnabled(catRec)) {
+    return `Nhóm kiến thức "${catRec.title || cleanCat}" đang tạm tắt. Chỉ được thêm nhiệm vụ từ phần kiến thức đang hoạt động.`;
+  }
+
+  const questions = context.questions ?? [];
+  const questionMap = new Map(questions.map((q) => [q.id, q]));
+  const isCompositeCode =
+    cleanCode === 'TỔNG HỢP' || cleanCode.endsWith('-NGẪU NHIÊN');
+
+  if (isCompositeCode) {
+    const isScopedCategoryAggregate =
+      cleanCode.endsWith('-NGẪU NHIÊN') ||
+      (cleanCode === 'TỔNG HỢP' &&
+        Boolean(task.moduleFilter && task.moduleFilter !== 'all'));
+
+    if (isScopedCategoryAggregate) {
+      const hasAnyInScope = activeParts.some(
+        (p) => p.module === modCode && p.category === cleanCat
+      );
+      if (!hasAnyInScope) {
+        return `Nhóm kiến thức "${cleanCat}" (${levelClean}) không còn phần kiến thức nào đang bật.`;
+      }
+    }
+
+    if (questions.length > 0) {
+      const requestedIds = Array.isArray(task.questionIds) ? task.questionIds : [];
+      const resolved = requestedIds
+        .map((id) => questionMap.get(id))
+        .filter((q): q is Question => Boolean(q));
+
+      const hasQuestionsInScopedCategory =
+        isScopedCategoryAggregate &&
+        cleanCode === 'TỔNG HỢP' &&
+        getCategoryAggregateQuestionsSorted({
+          module: modCode,
+          category: cleanCat,
+          activeParts,
+          questions,
+        }).length > 0;
+
+      if (
+        resolved.length === 0 &&
+        (requestedIds.length > 0 ||
+          !isScopedCategoryAggregate ||
+          cleanCode !== 'TỔNG HỢP' ||
+          hasQuestionsInScopedCategory)
+      ) {
+        return 'Bộ đề hoặc phần Tổng hợp được chọn chưa có câu hỏi hợp lệ thuộc phần kiến thức đang hoạt động.';
+      }
+
+      const inactiveQ = resolved.find(
+        (q) =>
+          !activePartKeys.has(
+            makeActivePartKey(
+              q.module,
+              q.category,
+              q.contentCode || `${q.category}1`
+            )
+          )
+      );
+      if (inactiveQ) {
+        return `Nhiệm vụ được chọn chứa câu hỏi thuộc phần kiến thức đang tạm tắt (${inactiveQ.level} · ${inactiveQ.contentCode || inactiveQ.category}).`;
+      }
+    }
+    return null;
+  }
+
+  if (!cleanCode) {
+    return 'Vui lòng chọn một phần kiến thức đang hoạt động.';
+  }
+
+  const targetKey = makeActivePartKey(modCode, cleanCat, cleanCode);
+  if (!activePartKeys.has(targetKey)) {
+    const declaredDisabled = (context.knowledgeParts ?? []).find(
+      (p) =>
+        makeActivePartKey(p.module, p.category, p.code) === targetKey &&
+        !isKnowledgePartEnabled(p)
+    );
+    if (declaredDisabled) {
+      return `Phần kiến thức "${cleanCode}" đang tạm tắt. Chỉ được thêm nhiệm vụ từ phần kiến thức đang hoạt động.`;
+    }
+    return `Phần kiến thức "${cleanCode}" (${levelClean} · ${cleanCat}) không tồn tại hoặc đang tạm tắt.`;
+  }
+
+  if (questions.length > 0 && Array.isArray(task.questionIds) && task.questionIds.length > 0) {
+    const inactiveQ = task.questionIds
+      .map((id) => questionMap.get(id))
+      .filter((q): q is Question => Boolean(q))
+      .find(
+        (q) =>
+          !activePartKeys.has(
+            makeActivePartKey(
+              q.module,
+              q.category,
+              q.contentCode || `${q.category}1`
+            )
+          )
+      );
+    if (inactiveQ) {
+      return `Danh sách câu hỏi có câu thuộc phần kiến thức đang tạm tắt (${inactiveQ.level} · ${inactiveQ.contentCode || inactiveQ.category}).`;
+    }
+  }
+
+  return null;
+}
+
+
 
 
 

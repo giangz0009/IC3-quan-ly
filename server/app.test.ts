@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AdminDatabase } from '../src/types/ic3';
+import type { AdminDatabase, ClassTaskConfig } from '../src/types/ic3';
 import type { SafeTeacher } from '../src/utils/api';
 
 let server: http.Server;
@@ -1214,6 +1214,360 @@ test('modules API persists isEnabled on create, supports partial readiness toggl
   assert.equal(lv5?.isEnabled, false);
   assert.equal(lv6?.isEnabled, true);
 });
+
+test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowledge parts while preserving existing tasks', async () => {
+  const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(beforeBoot.status, 200);
+
+  const firstClass = beforeBoot.data.classes[0];
+  assert(firstClass);
+
+  // Create a dedicated test part under LV1 -> GM, initially enabled
+  const createdPartRes = await apiFetch<{ id: string; code: string; isEnabled: boolean }>(
+    '/api/knowledge-parts',
+    {
+      method: 'POST',
+      token: masterToken,
+      body: {
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'GM',
+        code: 'GM99',
+        title: 'Phần kiểm thử Active-Only',
+        isEnabled: true,
+      },
+    }
+  );
+  assert.equal(createdPartRes.status, 201);
+
+  const existingConfig = beforeBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  const baseTasks = existingConfig?.tasks ?? [];
+
+  // Save a task while GM99 is enabled -> succeeds
+  const addWhileEnabledRes = await apiFetch<ClassTaskConfig>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
+        teacherName: existingConfig?.teacherName || 'GV Test',
+        breakRewardMinutes: existingConfig?.breakRewardMinutes ?? 10,
+        tasks: [
+          ...baseTasks,
+          {
+            id: 'task_gm99_existing',
+            classId: firstClass.id,
+            orderIndex: baseTasks.length + 1,
+            title: 'Nhiệm vụ GM99 hợp lệ',
+            description: '',
+            level: 'LV1',
+            category: 'GM',
+            contentCode: 'GM99',
+            moduleFilter: 'computing_fundamentals',
+            quizMode: 'practice',
+            questionIds: [],
+            estimatedMinutes: 5,
+            requiredAttempts: 1,
+            minScore: 700,
+          },
+        ],
+      },
+    }
+  );
+  assert.equal(addWhileEnabledRes.status, 200);
+
+  // Now disable GM99
+  const disablePartRes = await apiFetch<{ isEnabled: boolean }>(
+    `/api/knowledge-parts/${createdPartRes.data.id}`,
+    {
+      method: 'PUT',
+      token: masterToken,
+      body: { isEnabled: false },
+    }
+  );
+  assert.equal(disablePartRes.status, 200);
+  assert.equal(disablePartRes.data.isEnabled, false);
+
+  // Trying to ADD a NEW task targeting disabled GM99 must fail with 400
+  const addNewDisabledRes = await apiFetch<{ error: string }>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: addWhileEnabledRes.data.assignmentTitle,
+        teacherName: addWhileEnabledRes.data.teacherName,
+        breakRewardMinutes: addWhileEnabledRes.data.breakRewardMinutes,
+        tasks: [
+          ...addWhileEnabledRes.data.tasks,
+          {
+            id: 'task_gm99_new_blocked',
+            classId: firstClass.id,
+            orderIndex: addWhileEnabledRes.data.tasks.length + 1,
+            title: 'Nhiệm vụ GM99 bị chặn',
+            description: '',
+            level: 'LV1',
+            category: 'GM',
+            contentCode: 'GM99',
+            moduleFilter: 'computing_fundamentals',
+            quizMode: 'practice',
+            questionIds: [],
+            estimatedMinutes: 5,
+            requiredAttempts: 1,
+            minScore: 700,
+          },
+        ],
+      },
+    }
+  );
+  assert.equal(addNewDisabledRes.status, 400);
+  assert.match(addNewDisabledRes.data.error, /GM99|tạm tắt/i);
+
+  // Updating settings of the already-existing GM99 task (same part) still succeeds
+  const updateExistingRes = await apiFetch<ClassTaskConfig>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: addWhileEnabledRes.data.assignmentTitle,
+        teacherName: addWhileEnabledRes.data.teacherName,
+        breakRewardMinutes: addWhileEnabledRes.data.breakRewardMinutes,
+        tasks: addWhileEnabledRes.data.tasks.map((t) =>
+          t.id === 'task_gm99_existing' ? { ...t, minScore: 800 } : t
+        ),
+      },
+    }
+  );
+  assert.equal(updateExistingRes.status, 200);
+
+  // Cleanup: restore baseTasks & delete test part
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
+      teacherName: existingConfig?.teacherName || 'GV Test',
+      breakRewardMinutes: existingConfig?.breakRewardMinutes ?? 10,
+      tasks: baseTasks,
+    },
+  });
+  await apiFetch(`/api/knowledge-parts/${createdPartRes.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+});
+
+test('PUT /api/class-tasks/:classId supports category-scoped Tổng hợp across active parts and blocks disabled-part questions', async () => {
+  const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(beforeBoot.status, 200);
+
+  const firstClass = beforeBoot.data.classes[0];
+  assert(firstClass);
+  const existingConfig = beforeBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  const baseTasks = existingConfig?.tasks ?? [];
+
+  // Create category CATAGG under LV1 with 2 active parts (CATAGG1, CATAGG2) + 1 disabled part (CATAGG3)
+  const catRes = await apiFetch<{ id: string }>('/api/knowledge-categories', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      module: 'computing_fundamentals',
+      code: 'CATAGG',
+      title: 'Nhóm Ôn tập Tổng hợp',
+      isEnabled: true,
+    },
+  });
+  assert.equal(catRes.status, 201);
+
+  const p1Res = await apiFetch<{ id: string }>('/api/knowledge-parts', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'CATAGG',
+      code: 'CATAGG1',
+      title: 'Phần CATAGG1',
+      isEnabled: true,
+    },
+  });
+  const p2Res = await apiFetch<{ id: string }>('/api/knowledge-parts', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'CATAGG',
+      code: 'CATAGG2',
+      title: 'Phần CATAGG2',
+      isEnabled: true,
+    },
+  });
+  const p3Res = await apiFetch<{ id: string }>('/api/knowledge-parts', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'CATAGG',
+      code: 'CATAGG3',
+      title: 'Phần CATAGG3 (tạm tắt)',
+      isEnabled: false,
+    },
+  });
+  assert.equal(p1Res.status, 201);
+  assert.equal(p2Res.status, 201);
+  assert.equal(p3Res.status, 201);
+
+  const createQ = async (contentCode: string, prompt: string) =>
+    apiFetch<{ id: string }>('/api/questions', {
+      method: 'POST',
+      token: masterToken,
+      body: {
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'CATAGG',
+        contentCode,
+        type: 'single',
+        prompt,
+        payload: {
+          options: [
+            { id: 'a', text: 'Đúng' },
+            { id: 'b', text: 'Sai' },
+          ],
+          correctOptionId: 'a',
+        },
+        explanation: '',
+      },
+    });
+
+  const q1 = await createQ('CATAGG1', 'Câu hỏi CATAGG1?');
+  const q2 = await createQ('CATAGG2', 'Câu hỏi CATAGG2?');
+  const q3 = await createQ('CATAGG3', 'Câu hỏi CATAGG3 (disabled)?');
+  assert.equal(q1.status, 201);
+  assert.equal(q2.status, 201);
+  assert.equal(q3.status, 201);
+
+  // Saving a Tổng hợp task using questions from active parts CATAGG1 + CATAGG2 succeeds
+  const validAggRes = await apiFetch<ClassTaskConfig>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử Tổng hợp',
+        teacherName: existingConfig?.teacherName || 'GV Test',
+        breakRewardMinutes: existingConfig?.breakRewardMinutes ?? 10,
+        tasks: [
+          ...baseTasks,
+          {
+            id: 'task_catagg_tong_hop_ok',
+            classId: firstClass.id,
+            orderIndex: baseTasks.length + 1,
+            title: 'LV1 — Tổng hợp CATAGG (2 câu)',
+            description: '',
+            level: 'LV1',
+            category: 'CATAGG',
+            contentCode: 'Tổng hợp',
+            moduleFilter: 'computing_fundamentals',
+            quizMode: 'practice',
+            questionIds: [q1.data.id, q2.data.id],
+            estimatedMinutes: 10,
+            requiredAttempts: 1,
+            minScore: 700,
+          },
+        ],
+      },
+    }
+  );
+  assert.equal(validAggRes.status, 200);
+  const savedTask = validAggRes.data.tasks.find(
+    (t) => t.id === 'task_catagg_tong_hop_ok'
+  );
+  assert(savedTask);
+  assert.equal(savedTask.contentCode, 'Tổng hợp');
+  assert.deepEqual(savedTask.questionIds, [q1.data.id, q2.data.id]);
+
+  // Saving a NEW Tổng hợp task that mixes in question q3 from disabled CATAGG3 must fail with 400
+  const blockedDisabledQRes = await apiFetch<{ error: string }>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: validAggRes.data.assignmentTitle,
+        teacherName: validAggRes.data.teacherName,
+        breakRewardMinutes: validAggRes.data.breakRewardMinutes,
+        tasks: [
+          ...validAggRes.data.tasks,
+          {
+            id: 'task_catagg_tong_hop_blocked',
+            classId: firstClass.id,
+            orderIndex: validAggRes.data.tasks.length + 1,
+            title: 'LV1 — Tổng hợp lỗi chứa câu tạm tắt',
+            description: '',
+            level: 'LV1',
+            category: 'CATAGG',
+            contentCode: 'Tổng hợp',
+            moduleFilter: 'computing_fundamentals',
+            quizMode: 'practice',
+            questionIds: [q1.data.id, q3.data.id],
+            estimatedMinutes: 10,
+            requiredAttempts: 1,
+            minScore: 700,
+          },
+        ],
+      },
+    }
+  );
+  assert.equal(blockedDisabledQRes.status, 400);
+  assert.match(blockedDisabledQRes.data.error, /tạm tắt/i);
+
+  // Cleanup created test records
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
+      teacherName: existingConfig?.teacherName || 'GV Test',
+      breakRewardMinutes: existingConfig?.breakRewardMinutes ?? 10,
+      tasks: baseTasks,
+    },
+  });
+  await apiFetch('/api/questions/batch-delete', {
+    method: 'POST',
+    token: masterToken,
+    body: { ids: [q1.data.id, q2.data.id, q3.data.id] },
+  });
+  await apiFetch(`/api/knowledge-parts/${p1Res.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+  await apiFetch(`/api/knowledge-parts/${p2Res.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+  await apiFetch(`/api/knowledge-parts/${p3Res.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+  await apiFetch(`/api/knowledge-categories/${catRes.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+});
+
+
 
 
 

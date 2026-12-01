@@ -3,7 +3,7 @@
 > **Tài liệu sống (Living Documentation):** Thư mục `/docs/` là nguồn sự thật chuẩn hóa theo từng tính năng và kiến trúc của dự án **IC3 Master Admin**.  
 > **Quy ước bắt buộc:** **Luôn cập nhật lại toàn bộ tài liệu liên quan trong `/docs/` ngay sau mỗi yêu cầu (prompt) thay đổi tính năng, giao diện, cấu trúc hoặc cấu hình của người dùng**, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-11-30
+**Cập nhật lần cuối:** 2026-12-01
 
 ---
 
@@ -55,7 +55,7 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (64 test cases)
+# Chạy toàn bộ 4 bộ kiểm thử tự động (68 test cases)
 npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
@@ -127,7 +127,7 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 | **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành | Đọc live toàn hệ thống từ 17 bảng Supabase qua `GET /api/bootstrap` |
 | **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều HS & Reset MK + Nhập/Xuất Excel & CSV) | Đọc/ghi trực tiếp `schools`, `classes`, `students` (kèm `last_name`, `first_name`), `admin_teachers` qua server |
 | **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (bật/tắt Mô-đun, Nhóm & Phần; tạo bộ đề ngẫu nhiên; tìm từ khóa; **Hotspot nhiều vùng**; tạm ẩn UI Nhập/Xuất) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts` (kèm `is_enabled`), `questions`, `question_sets` + `hotspot-images` |
-| **05** | Giao Bài tập Lớp & Mở khóa Giải lao | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành | Đọc/ghi trực tiếp `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` |
+| **05** | Giao Bài tập Lớp & Mở khóa Giải lao | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành (**chỉ thêm phần active + `Tổng hợp` theo nhóm**) | Đọc/ghi trực tiếp `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` |
 | **06** | Điều phối Thi đấu Realtime | [features/06-thi-dau-realtime.md](./features/06-thi-dau-realtime.md) | Hoàn thành (LV2 & Master) | Đọc/ghi trực tiếp `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events` |
 | **07** | Thống kê & Báo cáo Excel CSV | [features/07-thong-ke-va-bao-cao.md](./features/07-thong-ke-va-bao-cao.md) | Hoàn thành | Đọc live `student_task_submissions` & `battle_rooms` từ Supabase qua server |
 | **08** | Kết nối, Chẩn đoán & Modal Loading Supabase | [features/08-ket-noi-dong-bo-va-loading-supabase.md](./features/08-ket-noi-dong-bo-va-loading-supabase.md) | Hoàn thành (chỉ Master) | Chẩn đoán 15/17 bảng, nạp dữ liệu mẫu, đồng bộ/kéo GV & RBAC qua server |
@@ -136,6 +136,8 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-01 (Giao Bài tập Lớp — thêm option `Tổng hợp` theo Nhóm kiến thức):** Bổ sung lựa chọn **`Tổng hợp`** trong ô chọn Phần kiến thức (`#task-modal-code` ở `ClassTasksView.tsx`) cùng hàm thuần `getCategoryAggregateQuestionsSorted()` (`ic3Rules.ts`) để khi chọn `Tổng hợp`, nhiệm vụ tự động gom toàn bộ câu hỏi từ các Phần kiến thức đang ở trạng thái active của Nhóm kiến thức tương ứng (ví dụ chọn `Tổng hợp` trong nhóm `OT` sẽ lấy toàn bộ câu hỏi của `OT1`, `OT2` đang active và bỏ qua phần tạm tắt), đồng thời cập nhật kiểm tra hợp lệ ở `findInactiveTaskPartError()` và `PUT /api/class-tasks/:classId`.
+- **2026-12-01 (Giao Bài tập Lớp — chỉ thêm phần kiến thức đang active):** Cập nhật chức năng Thêm Nhiệm vụ trong `ClassTasksView.tsx`, `ic3Rules.ts` (`getActiveKnowledgePartsForTasks`, `getActiveModulesForTasks`, `getActiveCategoriesForModuleInTasks`, `getActiveQuestionSetsForTasks`, `findInactiveTaskPartError`) và endpoint `PUT /api/class-tasks/:classId` (`server/app.ts`, `server/supabaseStore.ts`) để chỉ cho phép chọn và lưu nhiệm vụ mới từ các Mô-đun, Nhóm kiến thức, Phần kiến thức và Bộ đề đang ở trạng thái bật (`isEnabled !== false`), kèm tự động nạp câu hỏi của phần đã chọn, cảnh báo khi chưa có phần nào active và giữ tương thích ngược khi chỉnh sửa nhiệm vụ cũ.
 - **2026-11-30 (Hotspot hỗ trợ 1 hoặc nhiều vùng đáp án đúng):** Bổ sung `hotspotTargets?: HotspotTarget[]` vào `QuestionPayload` (`payload` JSONB, giữ `hotspotTarget` cho vùng đầu để tương thích ngược không cần sửa DDL Supabase), nâng cấp `HotspotCanvas.tsx`, `QuestionEditorModal.tsx`, `QuestionBankView.tsx`, `QuestionSearchResults.tsx` và `ic3Rules.ts` (`getHotspotTargets`, `normalizeHotspotTargets`, `gradeQuestion`, `isValidPayloadForType`, `extractQuestionSearchFields`) để giáo viên tạo, chỉnh sửa, đặt nhãn và xóa nhiều vùng đúng trên hình; học sinh nhấp trúng bất kỳ vùng nào đều được tính đúng.
 - **2026-11-29 (Tách riêng cột Họ và Tên trong Quản lý danh sách học sinh & CSDL):** Tách `Họ và tên` thành 2 cột riêng **`Họ`** (`lastName` / `last_name`) và **`Tên`** (`firstName` / `first_name`) trong `StudentProfile`, bảng `public.students` (`SUPABASE_SCHEMA_SQL` kèm câu lệnh `ALTER TABLE` + backfill từ `full_name`), `supabaseMappers.ts`, `localStore.ts`, `server/app.ts`, `server/supabaseStore.ts`, bảng danh sách học sinh, Modal Thêm/Sửa, Nhập/Xuất Excel & CSV (`SchoolsStudentsView.tsx`, `ic3Rules.ts`, `ic3Excel.ts`).
 - **2026-11-29 (Thanh tìm kiếm câu hỏi theo từ khóa nội dung hoặc đáp án):** Bổ sung thanh tìm kiếm từ khóa `#qb-keyword-search` xuyên suốt Bước 1–3 (`QuestionBankView.tsx`), component `QuestionSearchResults.tsx` và các hàm thuần `extractQuestionSearchFields()`, `matchQuestionByKeyword()`, `searchQuestionsByKeyword()` (`ic3Rules.ts`) hỗ trợ tìm kiếm câu hỏi theo nội dung câu hỏi hoặc các phương án/đáp án trên cả 6 dạng câu hỏi (kèm bộ lọc dạng, chuyển phạm vi nhánh/toàn ngân hàng, mở nhanh phần chứa câu hỏi và nâng cấp ô tìm kiếm Bước 4).

@@ -24,6 +24,7 @@ import {
   buildQuestionBankSupabasePayload,
   calculateIC3Score,
   collectHotspotStoragePathsToDelete,
+  findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
   getNextTopicOrder,
@@ -2630,6 +2631,76 @@ export async function saveClassTaskConfigOnSupabase(
     questionIds: Array.isArray(t.questionIds) ? t.questionIds : [],
   }));
 
+  const { data: existingTasks, error: existingErr } = await client
+    .from('class_tasks')
+    .select('id, level, category, content_code')
+    .eq('class_id', classId);
+  assertNoError(existingErr, 'Lỗi kiểm tra bài tập hiện có trên Supabase');
+
+  const existingById = new Map<
+    string,
+    { level: string; category: string; contentCode: string }
+  >();
+  for (const r of existingTasks ?? []) {
+    existingById.set(String(r.id), {
+      level: String(r.level ?? ''),
+      category: String(r.category ?? ''),
+      contentCode: String(r.content_code ?? ''),
+    });
+  }
+
+  const tasksToValidate = normalizedTasks.filter((task) => {
+    const prevTask = existingById.get(task.id);
+    return (
+      !prevTask ||
+      prevTask.level !== task.level ||
+      prevTask.category !== task.category ||
+      prevTask.contentCode !== task.contentCode
+    );
+  });
+
+  if (tasksToValidate.length > 0) {
+    const [modulesRes, categoriesRes, partsRes, questionsRes] =
+      await Promise.all([
+        client.from('ic3_modules').select('*').order('order_index'),
+        client.from('knowledge_categories').select('*').order('order_index'),
+        client.from('knowledge_parts').select('*').order('order_index'),
+        client.from('questions').select('*'),
+      ]);
+    assertNoError(modulesRes.error, 'Lỗi đọc bảng ic3_modules');
+    assertNoError(categoriesRes.error, 'Lỗi đọc bảng knowledge_categories');
+    assertNoError(partsRes.error, 'Lỗi đọc bảng knowledge_parts');
+    assertNoError(questionsRes.error, 'Lỗi đọc bảng questions');
+
+    const qb = mapQuestionBankRowsToDomain({
+      moduleRows: (modulesRes.data ?? []) as Array<Record<string, unknown>>,
+      categoryRows: (categoriesRes.data ?? []) as Array<Record<string, unknown>>,
+      partRows: (partsRes.data ?? []) as Array<Record<string, unknown>>,
+      questionRows: (questionsRes.data ?? []) as Array<Record<string, unknown>>,
+      setRows: [],
+    });
+
+    const hasKnowledgeCatalog =
+      qb.modules.length > 0 ||
+      qb.knowledgeCategories.length > 0 ||
+      qb.knowledgeParts.length > 0 ||
+      qb.questions.length > 0;
+
+    if (hasKnowledgeCatalog) {
+      for (const task of tasksToValidate) {
+        const inactiveError = findInactiveTaskPartError(task, {
+          modules: qb.modules,
+          knowledgeCategories: qb.knowledgeCategories,
+          knowledgeParts: qb.knowledgeParts,
+          questions: qb.questions,
+        });
+        if (inactiveError) {
+          throw new SupabaseStoreError(400, inactiveError);
+        }
+      }
+    }
+  }
+
   const config: ClassTaskConfig = {
     classId,
     assignmentTitle: (
@@ -2645,12 +2716,6 @@ export async function saveClassTaskConfigOnSupabase(
     .from('class_task_configs')
     .upsert(mapClassTaskConfigToRow(config), { onConflict: 'class_id' });
   assertNoError(cfgErr, 'Lỗi lưu cấu hình bài tập lớp lên Supabase');
-
-  const { data: existingTasks, error: existingErr } = await client
-    .from('class_tasks')
-    .select('id')
-    .eq('class_id', classId);
-  assertNoError(existingErr, 'Lỗi kiểm tra bài tập hiện có trên Supabase');
 
   const keepIds = new Set(config.tasks.map((t) => t.id));
   const toDeleteIds = (existingTasks ?? [])

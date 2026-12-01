@@ -1,7 +1,7 @@
 # Lưu trữ Kiến trúc Backend API: `server/app.ts`
 
 **Nguồn gốc:** `server/app.ts`  
-**Cập nhật bản lưu:** 2026-11-30
+**Cập nhật bản lưu:** 2026-12-01
 
 ---
 
@@ -207,7 +207,7 @@ app.use((req, _res, next) => {
 - **Bộ đề & Nhập dữ liệu:** `POST /api/question-sets`, `PUT /api/question-sets/:id`, `DELETE /api/question-sets/:id`, `POST /api/question-bank/import-remote` *(`teacher_lv2`, `master`)* — hỗ trợ `mode: 'merge' | 'replace'`.
 
 ### 4.5. Giao bài tập, Nộp bài & Thi đấu Realtime
-- **Bài tập & Nộp bài:** `PUT /api/class-tasks/:classId` *(Auth)*, `POST /api/submissions` *(Auth)* — tự tính điểm thang `1000` (`calculateIC3Score`), đánh giá `metMinScore`, tự mở khóa `student_break_states` khi `isStudentBreakUnlocked(...)` đạt `true`.
+- **Bài tập & Nộp bài:** `PUT /api/class-tasks/:classId` *(Auth — kiểm tra `findInactiveTaskPartError()` chặn thêm mới hoặc chuyển sang Mô-đun/Nhóm/Phần kiến thức đang tạm tắt)*, `POST /api/submissions` *(Auth)* — tự tính điểm thang `1000` (`calculateIC3Score`), đánh giá `metMinScore`, tự mở khóa `student_break_states` khi `isStudentBreakUnlocked(...)` đạt `true`.
 - **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `POST /api/battle-rooms/:roomId/join`, `start`, `simulate-step`, `finish`, `reset` *(`teacher_lv2`, `master`)* — tính combo, khiên (`+2`), 4 debuff (`blur`, `frost`, `reverse`, `shake`), xếp hạng `rankBattleParticipants()` và cộng phút giải lao cho Top X khi kết thúc.
 
 ---

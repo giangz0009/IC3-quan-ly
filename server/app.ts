@@ -21,6 +21,7 @@ import type {
 import {
   calculateIC3Score,
   canDeleteOrDemoteMaster,
+  findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
   getNextTopicOrder,
@@ -2673,6 +2674,36 @@ export function createApp(): express.Express {
         estimatedMinutes: Math.max(1, Number(t.estimatedMinutes ?? 10)),
         questionIds: Array.isArray(t.questionIds) ? t.questionIds : [],
       }));
+
+      const existingConfig = db.classTaskConfigs.find((c) => c.classId === classId);
+      const existingById = new Map(
+        (existingConfig?.tasks ?? []).map((t) => [t.id, t])
+      );
+      const hasKnowledgeCatalog =
+        db.modules.length > 0 ||
+        db.knowledgeCategories.length > 0 ||
+        db.knowledgeParts.length > 0 ||
+        db.questions.length > 0;
+      if (hasKnowledgeCatalog) {
+        for (const task of normalizedTasks) {
+          const prevTask = existingById.get(task.id);
+          const partChanged =
+            !prevTask ||
+            prevTask.level !== task.level ||
+            prevTask.category !== task.category ||
+            prevTask.contentCode !== task.contentCode;
+          if (!partChanged) continue;
+          const inactiveError = findInactiveTaskPartError(task, {
+            modules: db.modules,
+            knowledgeCategories: db.knowledgeCategories,
+            knowledgeParts: db.knowledgeParts,
+            questions: db.questions,
+          });
+          if (inactiveError) {
+            return res.status(400).json({ error: inactiveError });
+          }
+        }
+      }
 
       const config: ClassTaskConfig = {
         classId,

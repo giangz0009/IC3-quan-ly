@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Pencil,
@@ -20,7 +21,14 @@ import type {
 import { api, type SafeTeacher } from '../utils/api';
 import {
   evaluateTaskCompletion,
+  findInactiveTaskPartError,
   formatDuration,
+  getActiveCategoriesForModuleInTasks,
+  getActiveKnowledgePartsForTasks,
+  getActiveModulesForTasks,
+  getActiveQuestionSetsForTasks,
+  getCategoryAggregateQuestionsSorted,
+  getPartQuestionsSorted,
   isStudentBreakUnlocked,
 } from '../utils/ic3Rules';
 import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
@@ -85,6 +93,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [showTaskModal, setShowTaskModal] = useState(false);
   const [editingTaskIdx, setEditingTaskIdx] = useState<number | null>(null);
   const [taskForm, setTaskForm] = useState<ClassTaskItem | null>(null);
+  const [selectedSetId, setSelectedSetId] = useState<string>('');
+  const [titleTouched, setTitleTouched] = useState<boolean>(false);
+  const [taskModalError, setTaskModalError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(buildDraft(effectiveClassId));
@@ -96,15 +107,46 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     [db.students, effectiveClassId]
   );
 
-  const availableModules = useMemo(() => {
-    const base = db.modules ?? [];
-    if (base.length > 0) return base;
-    return [
-      { id: 'm1', code: 'computing_fundamentals', level: 'LV1', title: 'Máy tính căn bản (LV1)', description: '', orderIndex: 1 },
-      { id: 'm2', code: 'key_applications', level: 'LV2', title: 'Ứng dụng chủ chốt (LV2)', description: '', orderIndex: 2 },
-      { id: 'm3', code: 'living_online', level: 'LV3', title: 'Cuộc sống trực tuyến (LV3)', description: '', orderIndex: 3 },
-    ];
-  }, [db.modules]);
+  const knowledgeContext = useMemo(
+    () => ({
+      modules: db.modules,
+      knowledgeCategories: db.knowledgeCategories,
+      knowledgeParts: db.knowledgeParts,
+      questions: db.questions,
+    }),
+    [db.modules, db.knowledgeCategories, db.knowledgeParts, db.questions]
+  );
+
+  const activeParts = useMemo(
+    () => getActiveKnowledgePartsForTasks(knowledgeContext),
+    [knowledgeContext]
+  );
+
+  const activeModules = useMemo(
+    () => getActiveModulesForTasks(activeParts, db.modules),
+    [activeParts, db.modules]
+  );
+
+  const activeQuestionSets = useMemo(
+    () =>
+      getActiveQuestionSetsForTasks({
+        ...knowledgeContext,
+        questionSets: db.questionSets,
+      }),
+    [knowledgeContext, db.questionSets]
+  );
+
+  const partQuestionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const q of db.questions) {
+      const mod = q.module.trim();
+      const cat = q.category.trim().toUpperCase();
+      const code = (q.contentCode || `${cat}1`).trim().toUpperCase();
+      const key = `${mod}::${cat}::${code}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [db.questions]);
 
   function openHeaderEditModal() {
     setHeaderForm({
@@ -143,25 +185,60 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   function openAddTaskModal() {
-    const defaultSet = db.questionSets[0];
+    const firstPart = activeParts[0];
+    const defaultSet = activeQuestionSets[0];
+
+    let initialTitle = '';
+    let initialLevel: IC3Level = firstPart?.level ?? '';
+    let initialCategory: KnowledgeCategory = firstPart?.category ?? '';
+    let initialCode = firstPart?.code ?? '';
+    let initialModuleFilter: 'all' | IC3Module = firstPart?.module ?? 'all';
+    let initialQuestionIds: string[] = firstPart
+      ? getPartQuestionsSorted(
+          db.questions,
+          firstPart.module,
+          firstPart.category,
+          firstPart.code
+        ).map((q) => q.id)
+      : [];
+
+    if (defaultSet) {
+      const matchedMod = activeModules.find(
+        (m) => m.level.toUpperCase() === (defaultSet.level ?? '').toUpperCase()
+      );
+      initialTitle = defaultSet.title;
+      initialLevel = defaultSet.level ?? matchedMod?.level ?? initialLevel;
+      initialCategory = defaultSet.category ?? initialCategory;
+      initialCode = defaultSet.contentCode ?? initialCode;
+      initialModuleFilter =
+        initialCode.toUpperCase() === 'TỔNG HỢP'
+          ? 'all'
+          : matchedMod?.code ?? initialModuleFilter;
+      initialQuestionIds = [...defaultSet.questionIds];
+    } else if (firstPart) {
+      initialTitle = `${firstPart.level} — ${firstPart.title} (${firstPart.code})`;
+    }
+
     const nextTask: ClassTaskItem = {
       id: `task_${Date.now()}`,
       classId: effectiveClassId,
       orderIndex: draft.tasks.length + 1,
-      title: defaultSet?.title ?? 'Nhiệm vụ luyện thi IC3 mới',
+      title: initialTitle,
       description: 'Hoàn thành bài làm đạt điểm sàn quy định.',
-      level: defaultSet?.level ?? 'LV1',
-      category: defaultSet?.category ?? 'GM',
-      contentCode: defaultSet?.contentCode ?? 'GM1',
-      moduleFilter: 'all',
+      level: initialLevel,
+      category: initialCategory,
+      contentCode: initialCode,
+      moduleFilter: initialModuleFilter,
       quizMode: 'practice',
-      questionIds:
-        defaultSet?.questionIds ?? db.questions.slice(0, 5).map((q) => q.id),
+      questionIds: initialQuestionIds,
       estimatedMinutes: 10,
       requiredAttempts: 1,
       minScore: 700,
     };
     setEditingTaskIdx(null);
+    setSelectedSetId(defaultSet?.id ?? '');
+    setTitleTouched(false);
+    setTaskModalError(null);
     setTaskForm(nextTask);
     setShowTaskModal(true);
   }
@@ -170,13 +247,255 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     const target = draft.tasks[idx];
     if (!target) return;
     setEditingTaskIdx(idx);
+    const matchingSet = activeQuestionSets.find(
+      (qs) =>
+        qs.contentCode === target.contentCode &&
+        qs.questionIds.length === target.questionIds.length &&
+        qs.questionIds.every((id, qIdx) => id === target.questionIds[qIdx])
+    );
+    setSelectedSetId(matchingSet?.id ?? '');
+    setTitleTouched(true);
+    setTaskModalError(null);
     setTaskForm({ ...target, questionIds: [...target.questionIds] });
     setShowTaskModal(true);
+  }
+
+  function handleSelectQuestionSetInModal(setId: string) {
+    if (!taskForm) return;
+    setSelectedSetId(setId);
+    setTaskModalError(null);
+    if (!setId) {
+      const currentCodeUpper = taskForm.contentCode.trim().toUpperCase();
+      if (
+        currentCodeUpper === 'TỔNG HỢP' ||
+        currentCodeUpper.endsWith('-NGẪU NHIÊN')
+      ) {
+        const currentMod =
+          activeModules.find(
+            (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
+          ) ?? activeModules[0];
+        if (currentMod) {
+          const cats = getActiveCategoriesForModuleInTasks(
+            currentMod.code,
+            activeParts,
+            db.knowledgeCategories
+          );
+          const matchedCat =
+            cats.find((c) => c.code === taskForm.category.toUpperCase()) ??
+            cats[0];
+          const nextPart = activeParts.find(
+            (p) => p.module === currentMod.code && p.category === matchedCat?.code
+          );
+          if (nextPart) {
+            const qIds = getPartQuestionsSorted(
+              db.questions,
+              nextPart.module,
+              nextPart.category,
+              nextPart.code
+            ).map((q) => q.id);
+            setTaskForm({
+              ...taskForm,
+              level: nextPart.level,
+              category: nextPart.category,
+              contentCode: nextPart.code,
+              moduleFilter: nextPart.module,
+              questionIds: qIds,
+              title: titleTouched
+                ? taskForm.title
+                : `${nextPart.level} — ${nextPart.title} (${nextPart.code})`,
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    const set = activeQuestionSets.find((qs) => qs.id === setId);
+    if (!set) return;
+    const matchedMod = activeModules.find(
+      (m) => m.level.toUpperCase() === (set.level ?? '').toUpperCase()
+    );
+    const nextCode = set.contentCode ?? taskForm.contentCode;
+    setTitleTouched(false);
+    setTaskForm({
+      ...taskForm,
+      title: set.title,
+      level: set.level ?? matchedMod?.level ?? taskForm.level,
+      category: set.category ?? taskForm.category,
+      contentCode: nextCode,
+      moduleFilter:
+        nextCode.trim().toUpperCase() === 'TỔNG HỢP'
+          ? 'all'
+          : matchedMod?.code ?? taskForm.moduleFilter,
+      questionIds: [...set.questionIds],
+    });
+  }
+
+  function handleChangeLevelInModal(nextLevel: IC3Level) {
+    if (!taskForm) return;
+    setSelectedSetId('');
+    setTaskModalError(null);
+    const nextMod = activeModules.find(
+      (m) => m.level.toUpperCase() === nextLevel.toUpperCase()
+    );
+    if (!nextMod) {
+      setTaskForm({ ...taskForm, level: nextLevel });
+      return;
+    }
+    const cats = getActiveCategoriesForModuleInTasks(
+      nextMod.code,
+      activeParts,
+      db.knowledgeCategories
+    );
+    const nextCat = cats[0]?.code ?? '';
+    const nextPart = activeParts.find(
+      (p) => p.module === nextMod.code && p.category === nextCat
+    );
+    const nextQuestionIds = nextPart
+      ? getPartQuestionsSorted(
+          db.questions,
+          nextMod.code,
+          nextCat,
+          nextPart.code
+        ).map((q) => q.id)
+      : [];
+
+    setTaskForm({
+      ...taskForm,
+      level: nextMod.level,
+      category: nextCat,
+      contentCode: nextPart?.code ?? '',
+      moduleFilter: nextMod.code,
+      questionIds: nextQuestionIds,
+      title:
+        !titleTouched && nextPart
+          ? `${nextMod.level} — ${nextPart.title} (${nextPart.code})`
+          : taskForm.title,
+    });
+  }
+
+  function handleChangeCategoryInModal(nextCat: KnowledgeCategory) {
+    if (!taskForm) return;
+    setSelectedSetId('');
+    setTaskModalError(null);
+    const currentMod = activeModules.find(
+      (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
+    );
+    if (!currentMod) {
+      setTaskForm({ ...taskForm, category: nextCat });
+      return;
+    }
+    const nextPart = activeParts.find(
+      (p) =>
+        p.module === currentMod.code &&
+        p.category === nextCat.trim().toUpperCase()
+    );
+    const nextQuestionIds = nextPart
+      ? getPartQuestionsSorted(
+          db.questions,
+          currentMod.code,
+          nextPart.category,
+          nextPart.code
+        ).map((q) => q.id)
+      : [];
+
+    setTaskForm({
+      ...taskForm,
+      category: nextCat,
+      contentCode: nextPart?.code ?? '',
+      moduleFilter: currentMod.code,
+      questionIds: nextQuestionIds,
+      title:
+        !titleTouched && nextPart
+          ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+          : taskForm.title,
+    });
+  }
+
+  function handleChangePartInModal(nextCode: string) {
+    if (!taskForm) return;
+    setSelectedSetId('');
+    setTaskModalError(null);
+    const currentMod = activeModules.find(
+      (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
+    );
+    const cleanNextCode = nextCode.trim().toUpperCase();
+
+    if (cleanNextCode === 'TỔNG HỢP' && currentMod) {
+      const cleanCat = taskForm.category.trim().toUpperCase();
+      const aggQuestions = getCategoryAggregateQuestionsSorted({
+        module: currentMod.code,
+        category: cleanCat,
+        activeParts,
+        questions: db.questions,
+      });
+      const catRec = db.knowledgeCategories?.find(
+        (c) => c.module === currentMod.code && c.code.trim().toUpperCase() === cleanCat
+      );
+      setTaskForm({
+        ...taskForm,
+        contentCode: 'Tổng hợp',
+        moduleFilter: currentMod.code,
+        questionIds: aggQuestions.map((q) => q.id),
+        title: !titleTouched
+          ? `${currentMod.level} — Tổng hợp ${catRec?.title || cleanCat} (${aggQuestions.length} câu)`
+          : taskForm.title,
+      });
+      return;
+    }
+
+    const nextPart = activeParts.find(
+      (p) =>
+        p.module === currentMod?.code &&
+        p.category === taskForm.category.trim().toUpperCase() &&
+        p.code === cleanNextCode
+    );
+    if (!currentMod || !nextPart) {
+      setTaskForm({ ...taskForm, contentCode: nextCode });
+      return;
+    }
+    const nextQuestionIds = getPartQuestionsSorted(
+      db.questions,
+      currentMod.code,
+      nextPart.category,
+      nextPart.code
+    ).map((q) => q.id);
+
+    setTaskForm({
+      ...taskForm,
+      contentCode: nextPart.code,
+      moduleFilter: currentMod.code,
+      questionIds: nextQuestionIds,
+      title: !titleTouched
+        ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+        : taskForm.title,
+    });
   }
 
   async function handleSaveTaskModal(e: React.FormEvent) {
     e.preventDefault();
     if (!effectiveClassId || !taskForm) return;
+
+    const existingOriginal =
+      editingTaskIdx !== null ? draft.tasks[editingTaskIdx] : null;
+    const partChanged =
+      !existingOriginal ||
+      existingOriginal.level !== taskForm.level ||
+      existingOriginal.category !== taskForm.category ||
+      existingOriginal.contentCode !== taskForm.contentCode;
+
+    if (partChanged) {
+      const validationError = findInactiveTaskPartError(
+        taskForm,
+        knowledgeContext
+      );
+      if (validationError) {
+        setTaskModalError(validationError);
+        onNotify(validationError, true);
+        return;
+      }
+    }
+
     const nextTasks = [...draft.tasks];
     if (editingTaskIdx === null) {
       nextTasks.push({
@@ -195,6 +514,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       updatedAt: new Date().toISOString(),
     };
     setSaving(true);
+    setTaskModalError(null);
     try {
       await api.saveClassTaskConfig(effectiveClassId, nextConfig);
       setDraft(nextConfig);
@@ -208,7 +528,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           : 'Đã cập nhật nhiệm vụ và lưu cấu hình lớp.'
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Lỗi lưu nhiệm vụ.', true);
+      const msg = err instanceof Error ? err.message : 'Lỗi lưu nhiệm vụ.';
+      setTaskModalError(msg);
+      onNotify(msg, true);
     } finally {
       setSaving(false);
     }
@@ -633,309 +955,496 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       )}
 
       {/* Modal 2: Thêm / Sửa Nhiệm vụ */}
-      {showTaskModal && taskForm && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="task-item-modal-title"
-          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
-          onClick={() => {
-            if (!saving) {
-              setShowTaskModal(false);
-              setTaskForm(null);
-            }
-          }}
-        >
+      {showTaskModal && taskForm && (() => {
+        const selectedActiveModule = activeModules.find(
+          (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
+        );
+        const modalCategories = selectedActiveModule
+          ? getActiveCategoriesForModuleInTasks(
+              selectedActiveModule.code,
+              activeParts,
+              db.knowledgeCategories
+            )
+          : [];
+        const modalParts = selectedActiveModule
+          ? activeParts.filter(
+              (p) =>
+                p.module === selectedActiveModule.code &&
+                p.category === taskForm.category.trim().toUpperCase()
+            )
+          : [];
+        const aggregateCategoryQuestions = selectedActiveModule
+          ? getCategoryAggregateQuestionsSorted({
+              module: selectedActiveModule.code,
+              category: taskForm.category,
+              activeParts,
+              questions: db.questions,
+            })
+          : [];
+
+        const isEditing = editingTaskIdx !== null;
+        const hasZeroActiveParts = activeParts.length === 0;
+        const currentTaskError = findInactiveTaskPartError(
+          taskForm,
+          knowledgeContext
+        );
+        const existingTaskSamePart =
+          isEditing &&
+          draft.tasks[editingTaskIdx] &&
+          draft.tasks[editingTaskIdx].level === taskForm.level &&
+          draft.tasks[editingTaskIdx].category === taskForm.category &&
+          draft.tasks[editingTaskIdx].contentCode === taskForm.contentCode;
+        const isEditingLegacyInactive = Boolean(
+          existingTaskSamePart && currentTaskError
+        );
+        const isSelectedCompositeSet = Boolean(
+          selectedSetId &&
+            activeQuestionSets.some((qs) => qs.id === selectedSetId) &&
+            (taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP' ||
+              taskForm.contentCode.trim().toUpperCase().endsWith('-NGẪU NHIÊN'))
+        );
+        const hasCategoryAggregateOption =
+          modalParts.length > 0 && !isSelectedCompositeSet;
+        const isCategoryAggregateSelected =
+          hasCategoryAggregateOption &&
+          taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP';
+        const submitDisabled =
+          saving || (!isEditing && (hasZeroActiveParts || Boolean(currentTaskError)));
+
+        return (
           <div
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="task-item-modal-title"
+            className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+            onClick={() => {
+              if (!saving) {
+                setShowTaskModal(false);
+                setTaskForm(null);
+                setTaskModalError(null);
+              }
+            }}
           >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-              <h3
-                id="task-item-modal-title"
-                className="font-display text-base font-semibold text-slate-900 dark:text-white"
-              >
-                {editingTaskIdx === null
-                  ? 'Thêm Nhiệm vụ mới cho lớp'
-                  : `Chỉnh sửa Nhiệm vụ #${editingTaskIdx + 1}`}
-              </h3>
-              <button
-                type="button"
-                aria-label="Đóng hộp thoại nhiệm vụ"
-                disabled={saving}
-                onClick={() => {
-                  setShowTaskModal(false);
-                  setTaskForm(null);
-                }}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveTaskModal} className="overflow-y-auto p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="task-modal-title-input" className="block text-xs font-medium mb-1">
-                    Tên nhiệm vụ
-                  </label>
-                  <input
-                    id="task-modal-title-input"
-                    type="text"
-                    required
-                    value={taskForm.title}
-                    onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="task-modal-set-select" className="block text-xs font-medium mb-1">
-                    Áp nhanh từ Bộ đề
-                  </label>
-                  <select
-                    id="task-modal-set-select"
-                    value=""
-                    onChange={(e) => {
-                      const set = db.questionSets.find((qs) => qs.id === e.target.value);
-                      if (set) {
-                        setTaskForm({
-                          ...taskForm,
-                          title: set.title,
-                          level: set.level ?? taskForm.level,
-                          category: set.category ?? taskForm.category,
-                          contentCode: set.contentCode ?? taskForm.contentCode,
-                          questionIds: set.questionIds,
-                        });
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    <option value="">-- Chọn bộ đề mẫu --</option>
-                    {db.questionSets.map((qs) => (
-                      <option key={qs.id} value={qs.id}>
-                        {qs.title} ({qs.questionIds.length} câu)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label htmlFor="task-modal-mode" className="block text-xs font-medium mb-1">
-                    Chế độ làm bài
-                  </label>
-                  <select
-                    id="task-modal-mode"
-                    value={taskForm.quizMode}
-                    onChange={(e) =>
-                      setTaskForm({ ...taskForm, quizMode: e.target.value as QuizMode })
-                    }
-                    className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    <option value="practice">Luyện tập</option>
-                    <option value="exam">Thi thử</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="task-modal-level" className="block text-xs font-medium mb-1">
-                    Cấp độ
-                  </label>
-                  <select
-                    id="task-modal-level"
-                    value={taskForm.level}
-                    onChange={(e) =>
-                      setTaskForm({ ...taskForm, level: e.target.value as IC3Level })
-                    }
-                    className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    {Array.from(
-                      new Set([...availableModules.map((m) => m.level), taskForm.level])
-                    ).map((lv) => (
-                      <option key={lv} value={lv}>
-                        {lv}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="task-modal-cat" className="block text-xs font-medium mb-1">
-                    Nhóm
-                  </label>
-                  <select
-                    id="task-modal-cat"
-                    value={taskForm.category}
-                    onChange={(e) =>
-                      setTaskForm({
-                        ...taskForm,
-                        category: e.target.value as KnowledgeCategory,
-                      })
-                    }
-                    className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    {Array.from(
-                      new Set([
-                        'GM',
-                        'OT',
-                        ...(db.knowledgeCategories ?? []).map((c) => c.code),
-                        taskForm.category,
-                      ])
-                    ).map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="task-modal-code" className="block text-xs font-medium mb-1">
-                    Mã nội dung
-                  </label>
-                  <input
-                    id="task-modal-code"
-                    type="text"
-                    value={taskForm.contentCode}
-                    onChange={(e) =>
-                      setTaskForm({ ...taskForm, contentCode: e.target.value })
-                    }
-                    className="w-full px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="task-modal-attempts" className="block text-xs font-medium mb-1">
-                    Số lượt yêu cầu
-                  </label>
-                  <input
-                    id="task-modal-attempts"
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={taskForm.requiredAttempts}
-                    onChange={(e) =>
-                      setTaskForm({
-                        ...taskForm,
-                        requiredAttempts: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="task-modal-score" className="block text-xs font-medium mb-1">
-                    Điểm sàn (0–1000)
-                  </label>
-                  <input
-                    id="task-modal-score"
-                    type="number"
-                    min={0}
-                    max={1000}
-                    step={50}
-                    value={taskForm.minScore}
-                    onChange={(e) =>
-                      setTaskForm({ ...taskForm, minScore: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="task-modal-minutes" className="block text-xs font-medium mb-1">
-                    Dự kiến (phút)
-                  </label>
-                  <input
-                    id="task-modal-minutes"
-                    type="number"
-                    min={1}
-                    max={120}
-                    value={taskForm.estimatedMinutes}
-                    onChange={(e) =>
-                      setTaskForm({
-                        ...taskForm,
-                        estimatedMinutes: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="task-modal-desc" className="block text-xs font-medium mb-1">
-                    Mô tả hướng dẫn
-                  </label>
-                  <input
-                    id="task-modal-desc"
-                    type="text"
-                    value={taskForm.description}
-                    onChange={(e) =>
-                      setTaskForm({ ...taskForm, description: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="task-modal-module" className="block text-xs font-medium mb-1">
-                    Bộ lọc Mô-đun
-                  </label>
-                  <select
-                    id="task-modal-module"
-                    value={taskForm.moduleFilter}
-                    onChange={(e) =>
-                      setTaskForm({
-                        ...taskForm,
-                        moduleFilter: e.target.value as 'all' | IC3Module,
-                      })
-                    }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    <option value="all">Tất cả mô-đun</option>
-                    {availableModules.map((m) => (
-                      <option key={m.code} value={m.code}>
-                        {m.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Số câu hỏi đang gắn với nhiệm vụ:{' '}
-                <strong className="font-mono text-slate-800 dark:text-slate-200">
-                  {taskForm.questionIds.length} câu
-                </strong>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                <h3
+                  id="task-item-modal-title"
+                  className="font-display text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  {editingTaskIdx === null
+                    ? 'Thêm Nhiệm vụ mới cho lớp'
+                    : `Chỉnh sửa Nhiệm vụ #${editingTaskIdx + 1}`}
+                </h3>
                 <button
                   type="button"
+                  aria-label="Đóng hộp thoại nhiệm vụ"
                   disabled={saving}
                   onClick={() => {
                     setShowTaskModal(false);
                     setTaskForm(null);
+                    setTaskModalError(null);
                   }}
-                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {saving
-                    ? 'Đang lưu...'
-                    : editingTaskIdx === null
-                      ? 'Thêm & Lưu Nhiệm vụ'
-                      : 'Lưu thay đổi'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              <form onSubmit={handleSaveTaskModal} className="overflow-y-auto p-6 space-y-4">
+                {!isEditing && hasZeroActiveParts && (
+                  <div
+                    data-testid="task-no-active-parts-warning"
+                    role="alert"
+                    className="flex items-start gap-2.5 p-3.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      <p className="font-semibold">
+                        Hiện chưa có phần kiến thức nào đang bật (active)
+                      </p>
+                      <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                        Vui lòng vào Ngân hàng Câu hỏi để bật ít nhất một Mô-đun, Nhóm kiến thức và Phần kiến thức trước khi thêm nhiệm vụ cho học sinh.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {isEditingLegacyInactive && (
+                  <div
+                    data-testid="task-legacy-inactive-notice"
+                    className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      Phần kiến thức của nhiệm vụ cũ này hiện đang tạm tắt trong Ngân hàng Câu hỏi. Bạn vẫn có thể cập nhật điểm sàn/số lượt hoặc chọn lại một phần kiến thức đang active bên dưới.
+                    </div>
+                  </div>
+                )}
+
+                {taskModalError && (
+                  <div
+                    data-testid="task-modal-error"
+                    role="alert"
+                    className="p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {taskModalError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="task-modal-title-input" className="block text-xs font-medium mb-1">
+                      Tên nhiệm vụ
+                    </label>
+                    <input
+                      id="task-modal-title-input"
+                      type="text"
+                      required
+                      disabled={!isEditing && hasZeroActiveParts}
+                      value={taskForm.title}
+                      onChange={(e) => {
+                        setTitleTouched(true);
+                        setTaskForm({ ...taskForm, title: e.target.value });
+                      }}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="task-modal-set-select" className="block text-xs font-medium mb-1">
+                      Áp nhanh từ Bộ đề (đang active)
+                    </label>
+                    <select
+                      id="task-modal-set-select"
+                      disabled={activeQuestionSets.length === 0}
+                      value={selectedSetId}
+                      onChange={(e) => handleSelectQuestionSetInModal(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    >
+                      <option value="">
+                        {activeQuestionSets.length === 0
+                          ? '-- Chưa có bộ đề active --'
+                          : '-- Tự chọn theo Phần kiến thức --'}
+                      </option>
+                      {activeQuestionSets.map((qs) => (
+                        <option key={qs.id} value={qs.id}>
+                          {qs.title} ({qs.questionIds.length} câu)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label htmlFor="task-modal-mode" className="block text-xs font-medium mb-1">
+                        Chế độ làm bài
+                      </label>
+                      <select
+                        id="task-modal-mode"
+                        value={taskForm.quizMode}
+                        onChange={(e) =>
+                          setTaskForm({ ...taskForm, quizMode: e.target.value as QuizMode })
+                        }
+                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="practice">Luyện tập</option>
+                        <option value="exam">Thi thử</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="task-modal-level" className="block text-xs font-medium mb-1">
+                        Cấp độ
+                      </label>
+                      <select
+                        id="task-modal-level"
+                        disabled={!isEditing && hasZeroActiveParts}
+                        value={taskForm.level}
+                        onChange={(e) =>
+                          handleChangeLevelInModal(e.target.value as IC3Level)
+                        }
+                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                      >
+                        {activeModules.length === 0 && !isEditingLegacyInactive && (
+                          <option value="">-- Không có --</option>
+                        )}
+                        {activeModules.map((m) => (
+                          <option key={m.code} value={m.level}>
+                            {m.level} — {m.title}
+                          </option>
+                        ))}
+                        {isEditingLegacyInactive &&
+                          taskForm.level &&
+                          !activeModules.some(
+                            (m) =>
+                              m.level.toUpperCase() === taskForm.level.toUpperCase()
+                          ) && (
+                            <option value={taskForm.level}>
+                              {taskForm.level} (Đang tạm tắt)
+                            </option>
+                          )}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="task-modal-cat" className="block text-xs font-medium mb-1">
+                        Nhóm kiến thức
+                      </label>
+                      <select
+                        id="task-modal-cat"
+                        disabled={!isEditing && hasZeroActiveParts}
+                        value={taskForm.category}
+                        onChange={(e) =>
+                          handleChangeCategoryInModal(
+                            e.target.value as KnowledgeCategory
+                          )
+                        }
+                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                      >
+                        {modalCategories.length === 0 && !isEditingLegacyInactive && (
+                          <option value="">-- Không có --</option>
+                        )}
+                        {modalCategories.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.code} — {c.title}
+                          </option>
+                        ))}
+                        {(isEditingLegacyInactive || isSelectedCompositeSet) &&
+                          taskForm.category &&
+                          !modalCategories.some(
+                            (c) =>
+                              c.code.toUpperCase() ===
+                              taskForm.category.toUpperCase()
+                          ) && (
+                            <option value={taskForm.category}>
+                              {taskForm.category}{' '}
+                              {isSelectedCompositeSet ? '(Theo bộ đề)' : '(Đang tạm tắt)'}
+                            </option>
+                          )}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="task-modal-code" className="block text-xs font-medium mb-1">
+                      Phần kiến thức (đang active)
+                    </label>
+                    <select
+                      id="task-modal-code"
+                      data-testid="task-modal-part-select"
+                      disabled={!isEditing && hasZeroActiveParts}
+                      value={taskForm.contentCode}
+                      onChange={(e) => handleChangePartInModal(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    >
+                      {modalParts.length === 0 &&
+                        !isEditingLegacyInactive &&
+                        !isSelectedCompositeSet && (
+                          <option value="">-- Không có phần active --</option>
+                        )}
+                      {modalParts.map((p) => {
+                        const qCount =
+                          partQuestionCounts.get(
+                            `${p.module}::${p.category}::${p.code}`
+                          ) ?? 0;
+                        return (
+                          <option key={p.id} value={p.code}>
+                            {p.code} — {p.title} ({qCount} câu)
+                          </option>
+                        );
+                      })}
+                      {hasCategoryAggregateOption && (
+                        <option value="Tổng hợp">
+                          Tổng hợp — Toàn bộ phần đang active (
+                          {modalParts.map((p) => p.code).join(', ')} ·{' '}
+                          {aggregateCategoryQuestions.length} câu)
+                        </option>
+                      )}
+                      {isSelectedCompositeSet &&
+                        taskForm.contentCode &&
+                        !modalParts.some(
+                          (p) =>
+                            p.code.toUpperCase() ===
+                            taskForm.contentCode.toUpperCase()
+                        ) &&
+                        !(
+                          hasCategoryAggregateOption &&
+                          taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
+                        ) && (
+                          <option value={taskForm.contentCode}>
+                            {taskForm.contentCode} (Theo bộ đề đang chọn)
+                          </option>
+                        )}
+                      {isEditingLegacyInactive &&
+                        taskForm.contentCode &&
+                        !modalParts.some(
+                          (p) =>
+                            p.code.toUpperCase() ===
+                            taskForm.contentCode.toUpperCase()
+                        ) &&
+                        !(
+                          hasCategoryAggregateOption &&
+                          taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
+                        ) && (
+                          <option value={taskForm.contentCode}>
+                            {taskForm.contentCode} (Đang tạm tắt)
+                          </option>
+                        )}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Chỉ hiển thị các Mô-đun, Nhóm và Phần kiến thức đang ở trạng thái bật (active) trong Ngân hàng Câu hỏi. Chọn <strong>Tổng hợp</strong> để gộp toàn bộ câu hỏi của các phần đang active trong nhóm.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="task-modal-attempts" className="block text-xs font-medium mb-1">
+                      Số lượt yêu cầu
+                    </label>
+                    <input
+                      id="task-modal-attempts"
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={taskForm.requiredAttempts}
+                      onChange={(e) =>
+                        setTaskForm({
+                          ...taskForm,
+                          requiredAttempts: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="task-modal-score" className="block text-xs font-medium mb-1">
+                      Điểm sàn (0–1000)
+                    </label>
+                    <input
+                      id="task-modal-score"
+                      type="number"
+                      min={0}
+                      max={1000}
+                      step={50}
+                      value={taskForm.minScore}
+                      onChange={(e) =>
+                        setTaskForm({ ...taskForm, minScore: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="task-modal-minutes" className="block text-xs font-medium mb-1">
+                      Dự kiến (phút)
+                    </label>
+                    <input
+                      id="task-modal-minutes"
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={taskForm.estimatedMinutes}
+                      onChange={(e) =>
+                        setTaskForm({
+                          ...taskForm,
+                          estimatedMinutes: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="task-modal-desc" className="block text-xs font-medium mb-1">
+                      Mô tả hướng dẫn
+                    </label>
+                    <input
+                      id="task-modal-desc"
+                      type="text"
+                      value={taskForm.description}
+                      onChange={(e) =>
+                        setTaskForm({ ...taskForm, description: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="task-modal-module" className="block text-xs font-medium mb-1">
+                      Bộ lọc Mô-đun
+                    </label>
+                    <select
+                      id="task-modal-module"
+                      value={taskForm.moduleFilter}
+                      onChange={(e) =>
+                        setTaskForm({
+                          ...taskForm,
+                          moduleFilter: e.target.value as 'all' | IC3Module,
+                        })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="all">Tất cả mô-đun đang active</option>
+                      {activeModules.map((m) => (
+                        <option key={m.code} value={m.code}>
+                          {m.title}
+                        </option>
+                      ))}
+                      {isEditingLegacyInactive &&
+                        taskForm.moduleFilter !== 'all' &&
+                        !activeModules.some((m) => m.code === taskForm.moduleFilter) && (
+                          <option value={taskForm.moduleFilter}>
+                            {taskForm.moduleFilter} (Đang tạm tắt)
+                          </option>
+                        )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Số câu hỏi đang gắn với nhiệm vụ:{' '}
+                  <strong className="font-mono text-slate-800 dark:text-slate-200">
+                    {taskForm.questionIds.length} câu
+                  </strong>
+                  {isCategoryAggregateSelected && (
+                    <span className="ml-1.5 text-blue-600 dark:text-blue-400">
+                      (Tổng hợp từ các phần active: {modalParts.map((p) => p.code).join(', ')})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setShowTaskModal(false);
+                      setTaskForm(null);
+                      setTaskModalError(null);
+                    }}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitDisabled}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving
+                      ? 'Đang lưu...'
+                      : editingTaskIdx === null
+                        ? 'Thêm & Lưu Nhiệm vụ'
+                        : 'Lưu thay đổi'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

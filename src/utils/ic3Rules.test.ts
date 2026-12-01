@@ -22,6 +22,7 @@ import {
   filterSchools,
   filterStudentsByStatusAndQuery,
   filterTeachers,
+  findInactiveTaskPartError,
   formatClassesToCsv,
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
@@ -29,7 +30,12 @@ import {
   formatSubmissionsToCsv,
   formatSupabaseLoadingStatus,
   generateNextStudentCode,
+  getActiveCategoriesForModuleInTasks,
+  getActiveKnowledgePartsForTasks,
+  getActiveModulesForTasks,
+  getActiveQuestionSetsForTasks,
   getCategoriesForModuleWithVirtuals,
+  getCategoryAggregateQuestionsSorted,
   getDefaultInstructionForQuestionType,
   getEligibleQuestionsForRandomSet,
   getHotspotTargetCenter,
@@ -2510,5 +2516,492 @@ test('multi-region hotspot supports normalization, grading, import validation, a
   assert.equal(importRes.errors.length, 0);
   assert.equal(importRes.bundle.questions.length, 1);
 });
+
+test('class task active-only helpers enforce 3-tier enabled checks across modules, categories, parts, and question sets', () => {
+  const modules = [
+    {
+      id: 'mod_lv1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản (LV1)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'mod_lv2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'Ứng dụng chủ chốt (LV2)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false, // Module disabled -> children must be inactive
+    },
+  ];
+
+  const categories = [
+    {
+      id: 'cat_lv1_gm',
+      module: 'computing_fundamentals',
+      code: 'GM',
+      title: 'Chuẩn GMetrix',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'cat_lv1_ot',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Ôn tập',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false, // Category disabled -> children must be inactive
+    },
+    {
+      id: 'cat_lv2_gm',
+      module: 'key_applications',
+      code: 'GM',
+      title: 'Chuẩn GMetrix LV2',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const parts = [
+    {
+      id: 'part_gm1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM1',
+      title: 'Phần cứng cơ bản',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'part_gm2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM2',
+      title: 'Hệ điều hành',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false, // Part directly disabled
+    },
+    {
+      id: 'part_ot1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT1',
+      title: 'Ôn tập mạng',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true, // Enabled part inside disabled category -> inactive
+    },
+    {
+      id: 'part_ka1',
+      module: 'key_applications',
+      level: 'LV2',
+      category: 'GM',
+      code: 'GM2',
+      title: 'Word Ribbon',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true, // Enabled part inside disabled module -> inactive
+    },
+  ];
+
+  const makeQ = (
+    id: string,
+    module: string,
+    level: string,
+    category: string,
+    contentCode: string
+  ): Question => ({
+    id,
+    module,
+    level,
+    category,
+    contentCode,
+    topicOrder: 1,
+    topic: `Topic ${contentCode}`,
+    type: 'single',
+    prompt: `Prompt ${id}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  });
+
+  const questions: Question[] = [
+    makeQ('q_gm1_1', 'computing_fundamentals', 'LV1', 'GM', 'GM1'),
+    makeQ('q_gm2_1', 'computing_fundamentals', 'LV1', 'GM', 'GM2'),
+    makeQ('q_ot1_1', 'computing_fundamentals', 'LV1', 'OT', 'OT1'),
+    makeQ('q_ka1_1', 'key_applications', 'LV2', 'GM', 'GM2'),
+  ];
+
+  const questionSets = [
+    {
+      id: 'set_active_gm1',
+      title: 'Bộ đề GM1 đang mở',
+      description: '',
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      questionIds: ['q_gm1_1'],
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'set_mixed_inactive',
+      title: 'Bộ đề chứa câu phần GM2 đã tắt',
+      description: '',
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM-Ngẫu nhiên',
+      questionIds: ['q_gm1_1', 'q_gm2_1'],
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'set_disabled_mod',
+      title: 'Bộ đề LV2 đã tắt',
+      description: '',
+      level: 'LV2',
+      category: 'GM',
+      contentCode: 'GM2',
+      questionIds: ['q_ka1_1'],
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  const ctx = {
+    modules,
+    knowledgeCategories: categories,
+    knowledgeParts: parts,
+    questions,
+  };
+
+  const activeParts = getActiveKnowledgePartsForTasks(ctx);
+  assert.deepEqual(
+    activeParts.map((p) => p.code),
+    ['GM1']
+  );
+
+  const activeMods = getActiveModulesForTasks(activeParts, modules);
+  assert.deepEqual(
+    activeMods.map((m) => m.level),
+    ['LV1']
+  );
+
+  const activeCatsLv1 = getActiveCategoriesForModuleInTasks(
+    'computing_fundamentals',
+    activeParts,
+    categories
+  );
+  assert.deepEqual(
+    activeCatsLv1.map((c) => c.code),
+    ['GM']
+  );
+
+  const activeSets = getActiveQuestionSetsForTasks({
+    ...ctx,
+    questionSets,
+  });
+  assert.deepEqual(
+    activeSets.map((s) => s.id),
+    ['set_active_gm1']
+  );
+
+  // Validation: active part succeeds, inactive part / category / module / mixed questionIds fail
+  assert.equal(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_gm1_1'],
+      },
+      ctx
+    ),
+    null
+  );
+
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM2',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_gm2_1'],
+      },
+      ctx
+    ) ?? '',
+    /GM2.*tạm tắt/i
+  );
+
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'OT',
+        contentCode: 'OT1',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_ot1_1'],
+      },
+      ctx
+    ) ?? '',
+    /Ôn tập|OT.*tạm tắt/i
+  );
+
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV2',
+        category: 'GM',
+        contentCode: 'GM2',
+        moduleFilter: 'key_applications',
+        questionIds: ['q_ka1_1'],
+      },
+      ctx
+    ) ?? '',
+    /LV2|Ứng dụng chủ chốt.*tạm tắt/i
+  );
+
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM-Ngẫu nhiên',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_gm1_1', 'q_gm2_1'],
+      },
+      ctx
+    ) ?? '',
+    /tạm tắt/i
+  );
+
+  // Zero active parts across entire bank returns clear error
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_gm1_1'],
+      },
+      {
+        ...ctx,
+        modules: modules.map((m) => ({ ...m, isEnabled: false })),
+      }
+    ) ?? '',
+    /chưa có phần kiến thức nào đang bật/i
+  );
+});
+
+test('getCategoryAggregateQuestionsSorted and findInactiveTaskPartError support category-scoped Tổng hợp across active parts only', () => {
+  const modules = [
+    {
+      id: 'mod_lv1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản (LV1)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const categories = [
+    {
+      id: 'cat_lv1_ot',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Chuyên đề Ôn tập',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'cat_lv1_th',
+      module: 'computing_fundamentals',
+      code: 'TH',
+      title: 'Thực hành',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+  ];
+
+  const parts = [
+    {
+      id: 'part_ot1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT1',
+      title: 'Ôn tập 1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'part_ot2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT2',
+      title: 'Ôn tập 2',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+    {
+      id: 'part_ot3',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT3',
+      title: 'Ôn tập 3 (đang tắt)',
+      description: '',
+      orderIndex: 3,
+      isEnabled: false,
+    },
+    {
+      id: 'part_th1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'TH',
+      code: 'TH1',
+      title: 'Thực hành 1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: false,
+    },
+  ];
+
+  const makeQ = (
+    id: string,
+    category: string,
+    contentCode: string,
+    topicOrder: number
+  ): Question => ({
+    id,
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category,
+    contentCode,
+    topicOrder,
+    topic: `Topic ${contentCode}`,
+    type: 'single',
+    prompt: `Prompt ${id}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  });
+
+  const questions: Question[] = [
+    makeQ('q_ot1_2', 'OT', 'OT1', 2),
+    makeQ('q_ot1_1', 'OT', 'OT1', 1),
+    makeQ('q_ot2_1', 'OT', 'OT2', 1),
+    makeQ('q_ot3_1', 'OT', 'OT3', 1), // disabled part -> must be excluded
+    makeQ('q_ot3_2', 'OT', 'OT3', 2),
+    makeQ('q_th1_1', 'TH', 'TH1', 1),
+  ];
+
+  const ctx = {
+    modules,
+    knowledgeCategories: categories,
+    knowledgeParts: parts,
+    questions,
+  };
+  const activeParts = getActiveKnowledgePartsForTasks(ctx);
+  assert.deepEqual(
+    activeParts.map((p) => p.code),
+    ['OT1', 'OT2']
+  );
+
+  // Aggregates OT1 + OT2 in part order -> topicOrder order, excluding disabled OT3
+  const aggOT = getCategoryAggregateQuestionsSorted({
+    module: 'computing_fundamentals',
+    category: 'OT',
+    activeParts,
+    questions,
+  });
+  assert.deepEqual(
+    aggOT.map((q) => q.id),
+    ['q_ot1_1', 'q_ot1_2', 'q_ot2_1']
+  );
+
+  // Valid category-scoped Tổng hợp task using all active OT questions
+  assert.equal(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'OT',
+        contentCode: 'Tổng hợp',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: aggOT.map((q) => q.id),
+      },
+      ctx
+    ),
+    null
+  );
+
+  // Rejects if category-scoped Tổng hợp includes any question from disabled OT3
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'OT',
+        contentCode: 'Tổng hợp',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: ['q_ot1_1', 'q_ot3_1'],
+      },
+      ctx
+    ) ?? '',
+    /tạm tắt/i
+  );
+
+  // Rejects if the targeted category TH has no active parts at all
+  assert.match(
+    findInactiveTaskPartError(
+      {
+        level: 'LV1',
+        category: 'TH',
+        contentCode: 'Tổng hợp',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: [],
+      },
+      ctx
+    ) ?? '',
+    /không còn phần kiến thức nào đang bật/i
+  );
+});
+
+
 
 
