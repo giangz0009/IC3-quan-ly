@@ -110,7 +110,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Cơ chế Giải lao & Thi đấu
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Thiết lập điểm sàn 0–1000, số lượt đạt chuẩn và điều phối thẻ kỹ năng phòng thi đấu.
+                Thiết lập điểm sàn (10đ/câu đúng), số lượt đạt chuẩn và điều phối thẻ kỹ năng phòng thi đấu.
               </p>
             </div>
           </div>
@@ -267,7 +267,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       <footer className="shrink-0 max-w-6xl w-full mx-auto text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between px-6 py-4 border-t border-slate-200 dark:border-slate-800">
         <span>IC3 Master Admin Console</span>
-        <span>Chuẩn chấm điểm IC3 1000 điểm · Hỗ trợ Supabase PostgreSQL</span>
+        <span>Cơ chế tính điểm 10đ/câu đúng · Hỗ trợ Supabase PostgreSQL</span>
       </footer>
     </div>
   );

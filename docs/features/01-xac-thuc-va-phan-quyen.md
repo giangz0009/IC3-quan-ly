@@ -1,7 +1,7 @@
 # Tính năng 01: Xác thực & Phân quyền Giáo viên (3 cấp liên trường)
 
-**Trạng thái:** Đã hoàn thành (đọc/ghi trực tiếp Supabase `public.admin_teachers` / Supabase Auth + Bearer Token HMAC-SHA256 stateless & `scrypt`)  
-**Cập nhật lần cuối:** 2026-11-24
+**Trạng thái:** Đã hoàn thành (đọc/ghi trực tiếp Supabase `public.admin_teachers` / Supabase Auth + **Cookie `HttpOnly` HMAC-SHA256 giữ phiên khi F5** & Bearer Token `scrypt`)  
+**Cập nhật lần cuối:** 2026-12-02
 
 ---
 
@@ -11,12 +11,12 @@
 |---|---|---|
 | Kiểu dữ liệu | `src/types/ic3.ts` | `AdminRole = 'teacher_lv1' | 'teacher_lv2' | 'master'`, `TeacherAccountStatus = 'active' | 'locked'`, `AdminTeacher`, `SafeTeacher` |
 | Logic thuần | `src/utils/ic3Rules.ts` | `ADMIN_ROLE_PERMISSIONS`, `ADMIN_ROLE_LIST`, `normalizeAdminRole()`, `normalizeTeacherStatus()`, `getTeacherPermissions()`, `getTeacherPermissionDetails()`, `canDeleteOrDemoteMaster()`, `filterTeachers()`, `summarizeTeachersByRole()`, `summarizeTeacherStatuses()`, `buildAdminTeachersSupabasePayload()`, `mapSupabaseRowToAdminTeacher()`, `mergeRemoteTeachersWithLocal()`, `isSafeRemoteSupabaseUrl()` |
-| Kiểm thử | `src/utils/ic3Rules.test.ts` & `server/app.test.ts` | Unit test ma trận quyền 3 cấp, bảng chi tiết 7 quyền, trạng thái tài khoản, lọc/đếm giáo viên, chặn xóa/hạ quyền/khóa Master cuối cùng, đăng nhập/403/401 & fallback schema |
+| Kiểm thử | `src/utils/ic3Rules.test.ts` & `server/app.test.ts` | Unit test ma trận quyền 3 cấp, bảng chi tiết 7 quyền, trạng thái tài khoản, lọc/đếm giáo viên, chặn xóa/hạ quyền/khóa Master cuối cùng, đăng nhập/403/401, **duy trì phiên cookie `HttpOnly` qua F5**, CSRF & fallback schema |
 | Frontend | `src/components/AuthScreen.tsx` | Form đăng nhập (truyền cấu hình Supabase tùy chọn hoặc dùng biến môi trường server), 3 nút truy cập nhanh theo từng cấp quyền, nút đổi giao diện Sáng/Tối |
-| Frontend | `src/App.tsx` | Giữ phiên trong bộ nhớ JS (`memoryAuthToken`), ẩn tab theo quyền (`teachers`, `battle`, `supabase`), hỗ trợ `?autostart=1` |
+| Frontend | `src/App.tsx` | Tự động khôi phục phiên đăng nhập khi tải lại trang (F5) qua `api.restoreSession()` và giữ tab đang mở (`ic3_admin_active_tab`), ẩn tab theo quyền (`teachers`, `battle`, `supabase`), hỗ trợ `?autostart=1` |
 | Frontend | `src/components/TeacherManagementView.tsx` | Tab *"Quản lý Giáo viên"* dành riêng cho `master`: nút **Cấp tài khoản**, **Đẩy lên Supabase**, **Kéo từ Supabase**, tự động ghi trực tiếp Supabase khi thêm/sửa/khóa/xóa, cột trạng thái icon, nút icon **Chi tiết quyền (`Eye`)**, Modal **Sửa** và Confirm Modal **Xóa** |
-| API Client | `src/utils/api.ts` | `setAuthToken()`, gắn header `Authorization: Bearer <token>` & `X-Supabase-*`, `login()`, `logout()`, `createTeacher()`, `updateTeacher()`, `deleteTeacher()`, `syncTeachersToSupabase()`, `pullTeachersFromSupabase()` |
-| Backend & Serverless | `server/app.ts`, `server/supabaseStore.ts`, `server/security.ts`, `api/index.ts` | `hashTeacherPassword()`, `verifyTeacherPassword()`, `signSessionToken()` (kèm `userId` & `email`), `verifySessionPayload()`, `findAdminTeacherInSupabaseByEmail()`, `getTeacherFromSupabaseById()`, `requireAuth`, `requireRoles()`, `POST /api/auth/login`, `/api/teachers*` |
+| API Client | `src/utils/api.ts` | `setAuthToken()`, gửi `credentials: 'same-origin'` & header `X-Requested-With`, gắn `Authorization: Bearer <token>` (khi có) & `X-Supabase-*`, `restoreSession()`, `login()`, `logout()`, `createTeacher()`, `updateTeacher()`, `deleteTeacher()`, `syncTeachersToSupabase()`, `pullTeachersFromSupabase()` |
+| Backend & Serverless | `server/app.ts`, `server/supabaseStore.ts`, `server/security.ts`, `api/index.ts` | `hashTeacherPassword()`, `verifyTeacherPassword()`, `signSessionToken()` (24 giờ, kèm `userId` & `email`), `verifySessionPayload()`, `buildSessionCookieHeader()`, `buildClearSessionCookieHeader()`, `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`, `requireAuth` (chấp nhận cả `HttpOnly` cookie lẫn Bearer token + kiểm tra CSRF cho mutation cookie), `requireRoles()` |
 | Dữ liệu | `src/data/seedData.ts` | 3 tài khoản giáo viên mẫu (`status: 'active'`, không gắn `schoolId`) + bảng `public.admin_teachers` (`user_id text primary key`, `password_hash`, RLS) trong SQL DDL |
 
 ---
@@ -27,15 +27,15 @@
 - Khi có cấu hình Supabase (ưu tiên biến môi trường `SUPABASE_URL` / `SUPABASE_ANON_KEY` trên Vercel/server hoặc cấu hình `X-Supabase-*` từ trình duyệt), `POST /api/auth/login` kiểm tra URL hợp lệ rồi truy vấn `public.admin_teachers` thông qua `findAdminTeacherInSupabaseByEmail()` (có cơ chế fallback sang `select('*')` nếu bảng Supabase cũ chưa bổ sung đủ cột như `password_hash` hay `status`):
   1. Đối chiếu mật khẩu qua `password_hash` (`scrypt` hoặc so khớp giá trị plaintext khi giáo viên tạo trực tiếp dòng mẫu trong Supabase Table Editor rồi tự băm nâng cấp), hoặc fallback `supabase.auth.signInWithPassword({ email, password })` (hỗ trợ trường hợp tài khoản tạo qua Supabase Auth).
   2. Kiểm tra trạng thái `status === 'locked'` (trả `403`).
-  3. Cấp Bearer Token **HMAC-SHA256 stateless** (gắn cả `userId` và `email` trong payload để `requireAuth` tra cứu lại chính xác trên mọi Serverless instance qua `getTeacherFromSupabaseById()` / `findAdminTeacherInSupabaseByEmail()`).
+  3. Cấp **Cookie phiên `HttpOnly` (`ic3_admin_session`, hạn 24 giờ)** ký **HMAC-SHA256 stateless** (gắn `Secure; SameSite=None; Partitioned` trên HTTPS/iframe hoặc `SameSite=Lax` trên HTTP localhost) đồng thời trả về Bearer Token cho API client (gắn cả `userId` và `email` trong payload để `requireAuth` tra cứu lại chính xác trên mọi Serverless instance qua `getTeacherFromSupabaseById()` / `findAdminTeacherInSupabaseByEmail()`).
   4. Khi chưa cấu hình Supabase hoặc bảng `admin_teachers` đang trống, tự động fallback xác thực qua `server/localStore.ts`.
-- Phiên đăng nhập giữ an toàn bằng **Bearer Token ký HMAC-SHA256** trong bộ nhớ JS (`memoryAuthToken` tại `src/utils/api.ts`) — không lưu thông tin tài khoản vào `sessionStorage` hay `localStorage`, và không bao giờ trả `password_hash` về trình duyệt.
+- **Duy trì đăng nhập khi nhấn F5 / tải lại trang:** Phiên đăng nhập được lưu an toàn trong **Cookie `HttpOnly` ký HMAC-SHA256** (trình duyệt tự động giữ qua F5, JavaScript không đọc được token, tuyệt đối không lưu mật khẩu hay token vào `localStorage`/`sessionStorage`, và không bao giờ trả `password_hash` về trình duyệt). Khi tải lại trang (`App.tsx`), ứng dụng gọi `GET /api/auth/session` (`api.restoreSession()`) để xác thực lại tài khoản giáo viên từ server, giữ nguyên tab đang làm việc (`ic3_admin_active_tab` trong `sessionStorage`) mà không phải đăng nhập lại.
 - Hỗ trợ **3 nút Truy cập nhanh tài khoản mẫu** đại diện cho 3 cấp quyền liên trường:
   - **Giáo viên Master:** `admin@ic3master.edu.vn` / `admin123` (`role: 'master'`).
   - **GV Chuyên môn (LV2):** `chuyenmon.lv2@ic3master.edu.vn` / `teacher123` (`role: 'teacher_lv2'`).
   - **GV Giảng dạy (LV1):** `giangday.lv1@ic3master.edu.vn` / `teacher123` (`role: 'teacher_lv1'`).
 - Hỗ trợ tham số URL `?autostart=1` (`App.tsx`) để tự động đăng nhập tài khoản Master khi kiểm thử tự động.
-- Khi bấm **Đăng xuất**, gọi `POST /api/auth/logout` để thu hồi token trên server và xóa token khỏi bộ nhớ trình duyệt.
+- Khi bấm **Đăng xuất**, gọi `POST /api/auth/logout` để thu hồi token trên server, xóa cookie phiên `ic3_admin_session` (`Max-Age=0`), xóa token khỏi bộ nhớ trình duyệt và đưa `activeTab` về mặc định.
 
 ### 2.2. Mô hình 3 Nhóm Quyền Liên trường (Quản lý tất cả các trường trong hệ thống)
 
@@ -54,8 +54,9 @@ Mọi tài khoản giáo viên đều **không bị khóa vào một trường c
 1. **Xác thực & Bảo mật Mật khẩu:**
    - Mật khẩu giáo viên lưu trong `data/ic3_admin_db.json` được băm bằng `crypto.scryptSync` ngẫu nhiên 16-byte salt (`scrypt$<salt>$<hash>`) và đối chiếu qua `crypto.timingSafeEqual`.
    - Khi khởi động (`ensureDb()`), `server.ts` tự động migrate dữ liệu cũ (`super_admin` → `master`, `teacher` → `teacher_lv1`), loại bỏ `schoolId`, băm toàn bộ mật khẩu plaintext còn sót, và bổ sung tài khoản mẫu LV2 nếu DB cũ chưa có.
-2. **Kiểm tra quyền trên Backend (`requireAuth` + `requireRoles`):**
-   - Tất cả endpoint `/api/*` (trừ `/api/health` và `/api/auth/login`) bắt buộc phải có `Authorization: Bearer <token>` hợp lệ (nếu sai/hết hạn/thu hồi trả `401`).
+2. **Kiểm tra quyền & Chống CSRF trên Backend (`requireAuth` + `requireRoles`):**
+   - Tất cả endpoint `/api/*` (trừ `/api/health`, `/api/auth/login` và `/api/auth/session`) bắt buộc phải có **Cookie `ic3_admin_session` (`HttpOnly`)** hoặc header `Authorization: Bearer <token>` hợp lệ (nếu sai/hết hạn/thu hồi trả `401` và xóa cookie).
+   - Với các request ghi (`POST`/`PUT`/`PATCH`/`DELETE`) xác thực bằng Cookie, server kiểm tra thêm header `X-Requested-With` hoặc đối khớp `Origin` với `X-Forwarded-Host`/`Host` để chống CSRF.
    - `GET /api/bootstrap`: chỉ trả danh sách `teachers` (đã lược bỏ `password`) cho `master`; trả `teachers: []` với LV1/LV2.
    - Nhóm `/api/modules*`, `/api/knowledge-categories*`, `/api/knowledge-parts*`, `/api/questions*`, `/api/question-sets*`, `/api/question-bank/import-remote`, `/api/battle-configs/*`, `/api/battle-rooms*`: chỉ cho phép `teacher_lv2` và `master` (`403 Forbidden` nếu là `teacher_lv1`).
    - Nhóm `/api/schools*` và `/api/teachers*`: chỉ cho phép `master` (`403 Forbidden` nếu là `teacher_lv1` hoặc `teacher_lv2`).
@@ -74,6 +75,7 @@ Mọi tài khoản giáo viên đều **không bị khóa vào một trường c
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-02 (Giữ phiên đăng nhập khi F5 / tải lại trang):** Bổ sung cookie phiên `HttpOnly` ký HMAC-SHA256 (`ic3_admin_session`, hạn 24 giờ, hỗ trợ `Secure; SameSite=None; Partitioned` cho HTTPS/iframe và `SameSite=Lax` cho HTTP localhost) khi đăng nhập; thêm endpoint `GET /api/auth/session` và `api.restoreSession()` để khôi phục phiên giáo viên tự động khi tải lại trang trong `App.tsx` (kèm giữ tab đang mở trong `sessionStorage`), kiểm tra nguồn gốc CSRF (`X-Requested-With` / `Origin`) cho mọi mutation xác thực bằng cookie và thu hồi/xóa sạch cookie khi bấm Đăng xuất.
 - **2026-11-24 / 2026-11-23 (Vercel Serverless Auth & Sửa lỗi 500/404 đăng nhập):** Chuyển xử lý sang `server/app.ts` + `server/supabaseStore.ts` + `api/index.ts`; sửa lỗi `404` trên Vercel nhờ `normalizeApiUrl()` và `vercel.json`; sửa lỗi `500` khi đăng nhập tài khoản tạo trực tiếp trên Supabase bằng fallback `select('*')` khi thiếu cột (`42703`/`PGRST204`), xử lý trường hợp chưa băm mật khẩu hoặc xác thực qua Supabase Auth, và gắn thêm `email` vào payload token HMAC-SHA256 stateless.
 - **2026-11-23 (Đồng bộ Supabase `admin_teachers` & Tích hợp Đăng nhập):** Mở rộng `public.admin_teachers` với `user_id text primary key`, cột `password_hash`, bỏ `school_id` và bật RLS; tích hợp xác thực đăng nhập (`POST /api/auth/login`) qua `public.admin_teachers` và `supabase.auth.signInWithPassword`; thêm đồng bộ live CRUD + API đẩy/kéo danh sách giáo viên (`/api/teachers/sync-supabase`, `/api/teachers/pull-supabase`) trong `TeacherManagementView` và `SupabaseView`.
 - **2026-11-21 (cập nhật Modal & Icon trạng thái):** Nâng cấp `TeacherManagementView.tsx`: hiển thị cột *Trạng thái tài khoản* dạng icon gọn, bỏ cột văn bản *Quyền thao tác* thay bằng nút **Chi tiết quyền** mở Modal Box mô tả đầy đủ 7 quyền cụ thể của từng giáo viên, mở Modal Box riêng khi bấm **Sửa** và mở Confirm Modal Box xác nhận khi bấm **Xóa**.

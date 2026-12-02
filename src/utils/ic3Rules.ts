@@ -143,19 +143,28 @@ export function validateStudentPassword(
 }
 
 /**
- * Quy tắc chấm điểm chuẩn IC3 thang 0 - 1000.
+ * Quy tắc chấm điểm mới: mỗi câu làm đúng được 10 điểm (số câu đúng x 10).
  */
 export function calculateIC3Score(correctCount: number, totalCount: number): number {
   if (totalCount <= 0 || correctCount <= 0) return 0;
   const clamped = Math.min(correctCount, totalCount);
-  return Math.round((clamped / totalCount) * 1000);
+  return Math.round(clamped * 10);
 }
 
 /**
- * Ngưỡng đạt chuẩn thi thử IC3: score >= 700.
+ * Gợi ý điểm sàn mặc định (~70% tổng điểm tối đa, làm tròn theo bội số 10).
  */
-export function isPassingIC3Score(score: number): boolean {
-  return score >= 700;
+export function suggestDefaultMinScore(questionCount: number): number {
+  if (questionCount <= 0) return 0;
+  return Math.ceil(questionCount * 0.7) * 10;
+}
+
+/**
+ * Ngưỡng đạt chuẩn mặc định theo tổng số câu (70% số câu đúng x 10).
+ */
+export function isPassingIC3Score(score: number, totalCount = 10): boolean {
+  if (totalCount <= 0) return false;
+  return score >= suggestDefaultMinScore(totalCount);
 }
 
 /**
@@ -878,7 +887,7 @@ export function formatSubmissionsToCsv(
     'Lớp',
     'Nhiệm vụ',
     'Lần làm',
-    'Điểm (1000)',
+    'Điểm',
     'Số câu đúng',
     'Tổng số câu',
     'Điểm sàn',
@@ -1687,7 +1696,7 @@ export function getTeacherPermissionDetails(
       key: 'class_tasks',
       label: 'Giao Bài tập Lớp & Mở khóa Giải lao',
       description:
-        'Giao nhiệm vụ theo lớp, thiết lập số lượt tối thiểu, điểm sàn (0–1000) và phút giải lao thưởng.',
+        'Giao nhiệm vụ theo lớp, thiết lập số lượt tối thiểu, điểm sàn (10đ/câu đúng) và phút giải lao thưởng.',
       allowed: perms.canAssignClassTasks,
     },
     {
@@ -4542,9 +4551,24 @@ export function findInactiveTaskPartError(
   return null;
 }
 
+export type SubmissionStatusFilter = 'all' | 'pass' | 'fail';
 
-
-
-
-
-
+/**
+ * Lọc danh sách lịch sử nộp bài theo lớp đang chọn và trạng thái đạt điểm sàn,
+ * sắp xếp theo thời điểm nộp mới nhất lên đầu.
+ */
+export function filterClassTaskSubmissions(
+  submissions: AdminTaskStatRecord[],
+  classId: string,
+  statusFilter: SubmissionStatusFilter = 'all'
+): AdminTaskStatRecord[] {
+  if (!classId) return [];
+  return submissions
+    .filter((s) => {
+      if (s.classId !== classId) return false;
+      if (statusFilter === 'pass' && !s.metMinScore) return false;
+      if (statusFilter === 'fail' && s.metMinScore) return false;
+      return true;
+    })
+    .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+}

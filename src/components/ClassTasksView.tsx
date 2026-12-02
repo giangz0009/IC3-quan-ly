@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Pencil,
   Plus,
   Save,
@@ -21,6 +23,7 @@ import type {
 import { api, type SafeTeacher } from '../utils/api';
 import {
   evaluateTaskCompletion,
+  filterClassTaskSubmissions,
   findInactiveTaskPartError,
   formatDuration,
   getActiveCategoriesForModuleInTasks,
@@ -30,6 +33,8 @@ import {
   getCategoryAggregateQuestionsSorted,
   getPartQuestionsSorted,
   isStudentBreakUnlocked,
+  suggestDefaultMinScore,
+  type SubmissionStatusFilter,
 } from '../utils/ic3Rules';
 import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
 
@@ -95,6 +100,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [taskForm, setTaskForm] = useState<ClassTaskItem | null>(null);
   const [selectedSetId, setSelectedSetId] = useState<string>('');
   const [titleTouched, setTitleTouched] = useState<boolean>(false);
+  const [minScoreTouched, setMinScoreTouched] = useState<boolean>(false);
   const [taskModalError, setTaskModalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -102,9 +108,34 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveClassId, db.classTaskConfigs]);
 
+  const [submissionStatusFilter, setSubmissionStatusFilter] =
+    useState<SubmissionStatusFilter>('all');
+  const [completionExpanded, setCompletionExpanded] = useState(true);
+  const [submissionsExpanded, setSubmissionsExpanded] = useState(true);
+
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === effectiveClassId),
     [db.students, effectiveClassId]
+  );
+
+  const unlockedStudentCount = useMemo(
+    () =>
+      classStudents.filter(
+        (st) =>
+          st.alwaysBreakReady ||
+          isStudentBreakUnlocked(draft.tasks, db.submissions, st.id)
+      ).length,
+    [classStudents, draft.tasks, db.submissions]
+  );
+
+  const classSubmissions = useMemo(
+    () =>
+      filterClassTaskSubmissions(
+        db.submissions,
+        effectiveClassId,
+        submissionStatusFilter
+      ),
+    [db.submissions, effectiveClassId, submissionStatusFilter]
   );
 
   const knowledgeContext = useMemo(
@@ -233,11 +264,12 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       questionIds: initialQuestionIds,
       estimatedMinutes: 10,
       requiredAttempts: 1,
-      minScore: 700,
+      minScore: suggestDefaultMinScore(initialQuestionIds.length),
     };
     setEditingTaskIdx(null);
     setSelectedSetId(defaultSet?.id ?? '');
     setTitleTouched(false);
+    setMinScoreTouched(false);
     setTaskModalError(null);
     setTaskForm(nextTask);
     setShowTaskModal(true);
@@ -255,6 +287,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     );
     setSelectedSetId(matchingSet?.id ?? '');
     setTitleTouched(true);
+    setMinScoreTouched(true);
     setTaskModalError(null);
     setTaskForm({ ...target, questionIds: [...target.questionIds] });
     setShowTaskModal(true);
@@ -300,6 +333,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               contentCode: nextPart.code,
               moduleFilter: nextPart.module,
               questionIds: qIds,
+              minScore: minScoreTouched
+                ? taskForm.minScore
+                : suggestDefaultMinScore(qIds.length),
               title: titleTouched
                 ? taskForm.title
                 : `${nextPart.level} — ${nextPart.title} (${nextPart.code})`,
@@ -328,6 +364,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           ? 'all'
           : matchedMod?.code ?? taskForm.moduleFilter,
       questionIds: [...set.questionIds],
+      minScore: minScoreTouched
+        ? taskForm.minScore
+        : suggestDefaultMinScore(set.questionIds.length),
     });
   }
 
@@ -367,6 +406,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       contentCode: nextPart?.code ?? '',
       moduleFilter: nextMod.code,
       questionIds: nextQuestionIds,
+      minScore: minScoreTouched
+        ? taskForm.minScore
+        : suggestDefaultMinScore(nextQuestionIds.length),
       title:
         !titleTouched && nextPart
           ? `${nextMod.level} — ${nextPart.title} (${nextPart.code})`
@@ -405,6 +447,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       contentCode: nextPart?.code ?? '',
       moduleFilter: currentMod.code,
       questionIds: nextQuestionIds,
+      minScore: minScoreTouched
+        ? taskForm.minScore
+        : suggestDefaultMinScore(nextQuestionIds.length),
       title:
         !titleTouched && nextPart
           ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
@@ -437,6 +482,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         contentCode: 'Tổng hợp',
         moduleFilter: currentMod.code,
         questionIds: aggQuestions.map((q) => q.id),
+        minScore: minScoreTouched
+          ? taskForm.minScore
+          : suggestDefaultMinScore(aggQuestions.length),
         title: !titleTouched
           ? `${currentMod.level} — Tổng hợp ${catRec?.title || cleanCat} (${aggQuestions.length} câu)`
           : taskForm.title,
@@ -466,6 +514,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       contentCode: nextPart.code,
       moduleFilter: currentMod.code,
       questionIds: nextQuestionIds,
+      minScore: minScoreTouched
+        ? taskForm.minScore
+        : suggestDefaultMinScore(nextQuestionIds.length),
       title: !titleTouched
         ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
         : taskForm.title,
@@ -701,7 +752,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     <div className="text-xs text-slate-500 dark:text-slate-400 pt-1 tabular-nums">
                       Điểm sàn:{' '}
                       <strong className="text-slate-700 dark:text-slate-200 font-mono">
-                        {task.minScore}/1000
+                        {task.questionIds.length > 0
+                          ? `${task.minScore}/${task.questionIds.length * 10}`
+                          : `${task.minScore} điểm`}
                       </strong>{' '}
                       · Số lượt yêu cầu:{' '}
                       <strong className="text-slate-700 dark:text-slate-200 font-mono">
@@ -765,89 +818,292 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       </section>
 
       {/* Class Student Completion & Break Monitor */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-        <div>
-          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-            Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Chỉ tính các lượt nộp bài có điểm ≥ điểm sàn ({draft.tasks.length} nhiệm vụ).
-          </p>
+      <section
+        data-testid="class-tasks-completion-section"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 ${
+          completionExpanded ? 'space-y-4' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh ({classStudents.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Chỉ tính các lượt nộp bài có điểm ≥ điểm sàn ({draft.tasks.length} nhiệm vụ ·{' '}
+              <span className="font-mono tabular-nums">
+                {unlockedStudentCount}/{classStudents.length}
+              </span>{' '}
+              HS mở giải lao).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="toggle-completion-section-btn"
+            aria-expanded={completionExpanded}
+            aria-controls="class-tasks-completion-panel"
+            onClick={() => setCompletionExpanded((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {completionExpanded ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Thu gọn</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Mở rộng</span>
+              </>
+            )}
+          </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <th className="py-2 pr-4 font-medium">Mã HS</th>
-                <th className="py-2 pr-4 font-medium">Họ và tên</th>
-                <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
-                <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
-                <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
-              </tr>
-            </thead>
-            {loading ? (
-              <TableSkeletonRows
-                rows={6}
-                ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
-                columns={[
-                  { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                  { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
-                  { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
-                  { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                  { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
-                ]}
-              />
-            ) : (
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {classStudents.map((st) => {
-                  const completedTasks = draft.tasks.filter(
-                    (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
-                  ).length;
-                  const unlocked =
-                    st.alwaysBreakReady ||
-                    isStudentBreakUnlocked(draft.tasks, db.submissions, st.id);
-                  const breakState = db.breakStates.find(
-                    (b) => b.studentId === st.id
-                  );
-                  const bestScore = db.submissions
-                    .filter((s) => s.studentId === st.id)
-                    .reduce((max, s) => Math.max(max, s.score), 0);
+        {completionExpanded && (
+          <div
+            id="class-tasks-completion-panel"
+            className="overflow-x-auto overflow-y-auto max-h-[440px]"
+          >
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                  <th className="py-2 pr-4 font-medium">Mã HS</th>
+                  <th className="py-2 pr-4 font-medium">Họ và tên</th>
+                  <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
+                  <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
+                  <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
+                </tr>
+              </thead>
+              {loading ? (
+                <TableSkeletonRows
+                  rows={6}
+                  ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
+                  columns={[
+                    { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
+                  ]}
+                />
+              ) : (
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {classStudents.map((st) => {
+                    const completedTasks = draft.tasks.filter(
+                      (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
+                    ).length;
+                    const unlocked =
+                      st.alwaysBreakReady ||
+                      isStudentBreakUnlocked(draft.tasks, db.submissions, st.id);
+                    const breakState = db.breakStates.find(
+                      (b) => b.studentId === st.id
+                    );
+                    const bestScore = db.submissions
+                      .filter((s) => s.studentId === st.id)
+                      .reduce((max, s) => Math.max(max, s.score), 0);
 
-                  return (
-                    <tr key={st.id} className="h-11">
-                      <td className="py-2 pr-4 font-mono text-xs text-slate-500">
-                        {st.studentCode}
+                    return (
+                      <tr key={st.id} className="h-11">
+                        <td className="py-2 pr-4 font-mono text-xs text-slate-500">
+                          {st.studentCode}
+                        </td>
+                        <td className="py-2 pr-4 font-medium">{st.fullName}</td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                          {completedTasks}/{draft.tasks.length} nhiệm vụ
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                          {bestScore > 0 ? `${bestScore} điểm` : '—'}
+                        </td>
+                        <td className="py-2 text-right text-xs">
+                          {st.alwaysBreakReady ? (
+                            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                              Luôn mở (Demo)
+                            </span>
+                          ) : unlocked ? (
+                            <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                              Đang mở ({formatDuration(breakState?.remainingSeconds ?? draft.breakRewardMinutes * 60)})
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Đang khóa
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {classStudents.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="py-8 text-center text-sm text-slate-500"
+                      >
+                        Lớp này chưa có học sinh nào.
                       </td>
-                      <td className="py-2 pr-4 font-medium">{st.fullName}</td>
-                      <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                        {completedTasks}/{draft.tasks.length} nhiệm vụ
+                    </tr>
+                  )}
+                </tbody>
+              )}
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Class Submission Details (moved from ReportsView) */}
+      <section
+        data-testid="class-tasks-submissions-section"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 ${
+          submissionsExpanded ? 'space-y-4' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Chi tiết Lịch sử Nộp bài ({classSubmissions.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Hiển thị toàn bộ các lượt làm bài đã nộp của học sinh thuộc lớp đang chọn.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {submissionsExpanded && (
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+                {[
+                  { id: 'all', label: 'Tất cả lượt' },
+                  { id: 'pass', label: 'Đạt điểm sàn' },
+                  { id: 'fail', label: 'Chưa đạt' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() =>
+                      setSubmissionStatusFilter(tab.id as SubmissionStatusFilter)
+                    }
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      submissionStatusFilter === tab.id
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="toggle-submissions-section-btn"
+              aria-expanded={submissionsExpanded}
+              aria-controls="class-tasks-submissions-panel"
+              onClick={() => setSubmissionsExpanded((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {submissionsExpanded ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>Thu gọn</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  <span>Mở rộng</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {submissionsExpanded && (
+          <div
+            id="class-tasks-submissions-panel"
+            className="overflow-x-auto overflow-y-auto max-h-[440px]"
+          >
+            <table className="w-full text-left text-sm whitespace-nowrap">
+              <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                  <th className="py-2 pr-4 font-medium">Học sinh</th>
+                  <th className="py-2 pr-4 font-medium">Nhiệm vụ</th>
+                  <th className="py-2 pr-4 font-medium text-right">Lần</th>
+                  <th className="py-2 pr-4 font-medium text-right">Đúng/Tổng</th>
+                  <th className="py-2 pr-4 font-medium text-right">Điểm</th>
+                  <th className="py-2 pr-4 font-medium text-right">Thời gian</th>
+                  <th className="py-2 font-medium text-right">Kết quả</th>
+                </tr>
+              </thead>
+              {loading ? (
+                <TableSkeletonRows
+                  rows={6}
+                  rowHeightClass="h-10"
+                  testId="class-tasks-submissions-skeleton"
+                  ariaLabel="Đang tải chi tiết lịch sử nộp bài của lớp..."
+                  columns={[
+                    { variant: 'text', widths: ['w-40', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'text', widths: ['w-32', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', align: 'right', widths: ['w-12', 'w-14'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'mono', align: 'right', widths: ['w-14', 'w-16'], cellClassName: 'py-2 pr-4' },
+                    { variant: 'text', align: 'right', widths: ['w-20', 'w-24'], cellClassName: 'py-2' },
+                  ]}
+                />
+              ) : (
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {classSubmissions.map((s) => (
+                    <tr key={s.id} className="h-10">
+                      <td className="py-2 pr-4">
+                        <span className="font-medium">{s.studentName}</span>
+                        <span className="text-xs text-slate-400 ml-1.5 font-mono">
+                          {s.studentCode}
+                        </span>
                       </td>
-                      <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                        {bestScore > 0 ? `${bestScore}/1000` : '—'}
+                      <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
+                        {s.taskTitle}
                       </td>
-                      <td className="py-2 text-right text-xs">
-                        {st.alwaysBreakReady ? (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                            Luôn mở (Demo)
-                          </span>
-                        ) : unlocked ? (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
-                            Đang mở ({formatDuration(breakState?.remainingSeconds ?? draft.breakRewardMinutes * 60)})
+                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                        {s.attemptNumber}/{s.requiredAttempts}
+                      </td>
+                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                        {s.correctCount}/{s.totalCount}
+                      </td>
+                      <td className="py-2 pr-4 font-mono font-semibold tabular-nums text-right">
+                        {s.score}
+                      </td>
+                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-500">
+                        {formatDuration(s.durationSeconds)}
+                      </td>
+                      <td className="py-2 text-right text-xs font-medium">
+                        {s.metMinScore ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            Đạt (≥{s.minScore})
                           </span>
                         ) : (
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Đang khóa
+                          <span className="text-red-600 dark:text-red-400">
+                            Chưa đạt ({s.minScore})
                           </span>
                         )}
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            )}
-          </table>
-        </div>
+                  ))}
+                  {classSubmissions.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={7}
+                        className="py-8 text-center text-sm text-slate-500"
+                      >
+                        {submissionStatusFilter === 'all'
+                          ? 'Lớp này chưa có lượt nộp bài nào.'
+                          : 'Chưa có lượt nộp bài nào khớp bộ lọc.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              )}
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Modal 1: Chỉnh sửa Thông tin chung đợt bài tập */}
@@ -1320,18 +1576,18 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </div>
                   <div>
                     <label htmlFor="task-modal-score" className="block text-xs font-medium mb-1">
-                      Điểm sàn (0–1000)
+                      Điểm sàn (10đ/câu đúng)
                     </label>
                     <input
                       id="task-modal-score"
                       type="number"
                       min={0}
-                      max={1000}
-                      step={50}
+                      step={10}
                       value={taskForm.minScore}
-                      onChange={(e) =>
-                        setTaskForm({ ...taskForm, minScore: Number(e.target.value) })
-                      }
+                      onChange={(e) => {
+                        setMinScoreTouched(true);
+                        setTaskForm({ ...taskForm, minScore: Number(e.target.value) });
+                      }}
                       className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
@@ -1407,6 +1663,10 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   Số câu hỏi đang gắn với nhiệm vụ:{' '}
                   <strong className="font-mono text-slate-800 dark:text-slate-200">
                     {taskForm.questionIds.length} câu
+                  </strong>
+                  {' '}· Điểm tối đa:{' '}
+                  <strong className="font-mono text-slate-800 dark:text-slate-200">
+                    {taskForm.questionIds.length * 10} điểm
                   </strong>
                   {isCategoryAggregateSelected && (
                     <span className="ml-1.5 text-blue-600 dark:text-blue-400">

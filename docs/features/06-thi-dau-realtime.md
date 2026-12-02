@@ -1,7 +1,7 @@
 # Tính năng 06: Điều phối Thi đấu Realtime (Battle Arena)
 
 **Trạng thái:** Đã hoàn thành (lưu trực tiếp Supabase `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`)  
-**Cập nhật lần cuối:** 2026-11-24
+**Cập nhật lần cuối:** 2026-12-02
 
 ---
 
@@ -34,7 +34,7 @@ Tab **Thi đấu Realtime** là phòng điều khiển cho phép giáo viên thu
 1. **Tạo phòng (`POST /api/battle-rooms`):** Tạo phòng mới ở trạng thái `lobby` kèm `configSnapshot` tại thời điểm mở phòng. Nếu đang có phòng `lobby` hoặc `playing`, nút thao tác điều khiển phòng đó sẽ hiển thị ưu tiên.
 2. **Phòng chờ (`lobby`):** Giáo viên có thể thêm học sinh của lớp vào phòng (`joinBattleRoom`), sau đó bấm **"Bắt đầu Trận đấu"** (`startBattleRoom`, thiết lập `startedAt` và `endsAt`).
 3. **Đang thi đấu (`playing`):**
-   - Hiển thị bảng xếp hạng trực tiếp theo thời gian thực: Hạng, Học sinh, Tiến độ (`answeredCount/total`, số câu đúng), Điểm (thang 1000), Thời gian, Số Khiên (`shieldCharges`) và Debuff đang dính.
+   - Hiển thị bảng xếp hạng trực tiếp theo thời gian thực: Hạng, Học sinh, Tiến độ (`answeredCount/total`, số câu đúng), Điểm (`số câu đúng × 10`), Thời gian, Số Khiên (`shieldCharges`) và Debuff đang dính.
    - Cột phải hiển thị **Nhật ký Sự kiện Realtime** (`activeRoom.events`, tối đa 40 sự kiện gần nhất).
    - Nút **"Mô phỏng lượt trả lời"** (`simulateBattleStep`) để giáo viên chạy thử kịch bản thi đấu ngay trên dashboard (mỗi bước cho học sinh trả lời tối đa 2 câu, tính combo nhanh, kích hoạt khiên hoặc tung thẻ tấn công, tự động kết thúc trận khi 100% học sinh làm xong).
    - Nút **"Kết thúc & Trao giải"** (`finishBattleRoom`) để chốt kết quả ngay lập tức.
@@ -67,6 +67,7 @@ Tab **Thi đấu Realtime** là phòng điều khiển cho phép giáo viên thu
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-02:** Cập nhật cách tính điểm trong phòng thi đấu (`calculateIC3Score`) sang `số câu đúng × 10` (mỗi câu đúng 10 điểm).
 - **2026-11-24 / 2026-11-23:** Chuyển toàn bộ cấu hình giải đấu và điều phối phòng đấu sang lưu trực tiếp trên 4 bảng Supabase qua `server/app.ts` + `server/supabaseStore.ts`.
 - **2026-11-21 (Modal Box Cấu hình Thi đấu):** Chuyển form *Cấu hình Luật & Bộ đề Thi đấu* sang Modal Box qua nút **Chỉnh sửa Cấu hình**, hiển thị thẻ tóm tắt thông số trận đấu trên giao diện chính.
 - **2026-11-21:** Mở phạm vi tổ chức Thi đấu cho mọi lớp trên tất cả các trường; giới hạn quyền tổ chức cho **GV Chuyên môn (LV2)** và **Giáo viên Master** (chặn LV1 cả UI lẫn API).

@@ -44,7 +44,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         )
       : 0;
 
-  const passCount = visibleSubmissions.filter((s) => s.score >= 700).length;
+  const passCount = visibleSubmissions.filter((s) => s.metMinScore).length;
   const passRate =
     visibleSubmissions.length > 0
       ? Math.round((passCount / visibleSubmissions.length) * 100)
@@ -116,10 +116,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <>
               <p className="mt-2 font-display text-3xl font-bold text-slate-900 dark:text-white tabular-nums">
                 {avgScore}
-                <span className="text-base font-normal text-slate-400">/1000</span>
+                <span className="text-base font-normal text-slate-400"> điểm</span>
               </p>
               <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400 tabular-nums">
-                Tỷ lệ đạt ≥700: {passRate}% ({passCount}/{visibleSubmissions.length} lượt)
+                Tỷ lệ đạt điểm sàn: {passRate}% ({passCount}/{visibleSubmissions.length} lượt)
               </p>
             </>
           )}
@@ -249,7 +249,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 Lượt nộp bài gần nhất
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Cập nhật điểm thang 1000 và trạng thái đạt điểm sàn
+                Cập nhật điểm (10đ/câu đúng) và trạng thái đạt điểm sàn
               </p>
             </div>
             <button

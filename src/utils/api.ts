@@ -61,6 +61,15 @@ export function getAuthToken(): string | null {
   return memoryAuthToken;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const authHeaders: Record<string, string> = memoryAuthToken
     ? { Authorization: `Bearer ${memoryAuthToken}` }
@@ -74,9 +83,11 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
         }
       : {};
   const res = await fetch(url, {
+    credentials: 'same-origin',
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
       ...authHeaders,
       ...sbHeaders,
       ...(options?.headers ?? {}),
@@ -87,7 +98,10 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     if (res.status === 401) {
       memoryAuthToken = null;
     }
-    throw new Error(data.error || `Lỗi máy chủ (${res.status})`);
+    throw new ApiError(
+      data.error || `Lỗi máy chủ (${res.status})`,
+      res.status
+    );
   }
   return data as T;
 }
@@ -189,6 +203,14 @@ export const api = {
     );
   },
 
+  restoreSession() {
+    return request<{
+      authenticated: boolean;
+      teacher: SafeTeacher | null;
+      authSource?: 'supabase' | 'local';
+    }>('/api/auth/session');
+  },
+
   async login(
     email: string,
     password: string,
@@ -212,9 +234,9 @@ export const api = {
 
   async logout() {
     try {
-      if (memoryAuthToken) {
-        await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
-      }
+      await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Vẫn xóa trạng thái cục bộ ngay cả khi phiên trên máy chủ đã hết hạn
     } finally {
       setAuthToken(null);
     }

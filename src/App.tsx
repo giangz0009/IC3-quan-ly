@@ -32,7 +32,7 @@ import {
 import { TeacherManagementView } from './components/TeacherManagementView';
 import { ToastContainer, type ToastItem } from './components/ToastContainer';
 import type { AdminDatabase } from './types/ic3';
-import { api, setAuthToken, type SafeTeacher } from './utils/api';
+import { ApiError, api, setAuthToken, type SafeTeacher } from './utils/api';
 import {
   formatSupabaseLoadingStatus,
   getTeacherPermissions,
@@ -74,6 +74,11 @@ const NAV_ITEMS: Array<{
 ];
 
 const THEME_KEY = 'ic3_admin_theme';
+const ACTIVE_TAB_KEY = 'ic3_admin_active_tab';
+
+function isNavTab(value: string | null): value is NavTab {
+  return Boolean(value && NAV_ITEMS.some((item) => item.id === value));
+}
 
 export default function App() {
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -82,8 +87,17 @@ export default function App() {
   });
 
   const [teacher, setTeacher] = useState<SafeTeacher | null>(null);
+  const [restoringSession, setRestoringSession] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    if (typeof window === 'undefined') return 'overview';
+    try {
+      const saved = window.sessionStorage.getItem(ACTIVE_TAB_KEY);
+      return isNavTab(saved) ? saved : 'overview';
+    } catch {
+      return 'overview';
+    }
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [db, setDb] = useState<
@@ -96,6 +110,14 @@ export default function App() {
   >(() => getActiveSupabaseTasks());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ACTIVE_TAB_KEY, activeTab);
+    } catch {
+      // Bỏ qua nếu sessionStorage bị hạn chế
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     return subscribeSupabaseActivity(setActiveSupabaseTasks);
@@ -137,6 +159,12 @@ export default function App() {
       const data = await api.bootstrap();
       setDb(data);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthToken(null);
+        setTeacher(null);
+        setDb(null);
+        return;
+      }
       setLoadError(
         err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ.'
       );
@@ -145,58 +173,86 @@ export default function App() {
     }
   }, []);
 
-  // Support ?autostart=1 for immediate inspection & optional fallback pull when server uses local store
+  // Restore HttpOnly cookie session on F5/reload, or ?autostart=1 for automated inspection
   useEffect(() => {
-    if (teacher) {
-      let cancelled = false;
-      (async () => {
-        const health = await api.health().catch(() => null);
-        if (!cancelled && !health?.supabaseConfigured && getQuestionBankSupabaseEnabled()) {
-          setSyncingStartupSupabase(true);
-          try {
-            const pulled = await fetchQuestionBankFromSupabase();
-            if (
-              !cancelled &&
-              pulled.ok &&
-              (pulled.modules.length > 0 ||
-                pulled.knowledgeCategories.length > 0 ||
-                pulled.knowledgeParts.length > 0 ||
-                pulled.questions.length > 0 ||
-                pulled.questionSets.length > 0)
-            ) {
-              await api.importQuestionBankFromRemote({
-                modules: pulled.modules,
-                knowledgeCategories: pulled.knowledgeCategories,
-                knowledgeParts: pulled.knowledgeParts,
-                questions: pulled.questions,
-                questionSets: pulled.questionSets,
-              });
-            }
-          } catch {
-            // Giữ dữ liệu cục bộ nếu Supabase tạm thời không khả dụng
-          } finally {
-            if (!cancelled) {
-              setSyncingStartupSupabase(false);
-            }
+    let cancelled = false;
+    (async () => {
+      try {
+        const session = await api.restoreSession();
+        if (!cancelled && session.authenticated && session.teacher) {
+          setTeacher(session.teacher);
+          return;
+        }
+      } catch {
+        // Bỏ qua lỗi mạng khi kiểm tra phiên ban đầu
+      }
+      const params = new URLSearchParams(window.location.search);
+      if (!cancelled && params.get('autostart') === '1') {
+        try {
+          const { teacher: autoTeacher } = await api.login(
+            'admin@ic3master.edu.vn',
+            'admin123',
+            getSavedSupabaseSettings()
+          );
+          if (!cancelled) {
+            setTeacher(autoTeacher);
+          }
+        } catch {
+          // Bỏ qua nếu autostart không thành công
+        }
+      }
+    })().finally(() => {
+      if (!cancelled) {
+        setRestoringSession(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load initial data whenever teacher session becomes active
+  useEffect(() => {
+    if (!teacher) return;
+    let cancelled = false;
+    (async () => {
+      const health = await api.health().catch(() => null);
+      if (!cancelled && !health?.supabaseConfigured && getQuestionBankSupabaseEnabled()) {
+        setSyncingStartupSupabase(true);
+        try {
+          const pulled = await fetchQuestionBankFromSupabase();
+          if (
+            !cancelled &&
+            pulled.ok &&
+            (pulled.modules.length > 0 ||
+              pulled.knowledgeCategories.length > 0 ||
+              pulled.knowledgeParts.length > 0 ||
+              pulled.questions.length > 0 ||
+              pulled.questionSets.length > 0)
+          ) {
+            await api.importQuestionBankFromRemote({
+              modules: pulled.modules,
+              knowledgeCategories: pulled.knowledgeCategories,
+              knowledgeParts: pulled.knowledgeParts,
+              questions: pulled.questions,
+              questionSets: pulled.questionSets,
+            });
+          }
+        } catch {
+          // Giữ dữ liệu cục bộ nếu Supabase tạm thời không khả dụng
+        } finally {
+          if (!cancelled) {
+            setSyncingStartupSupabase(false);
           }
         }
-        if (!cancelled) {
-          await refreshData();
-        }
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      api
-        .login('admin@ic3master.edu.vn', 'admin123', getSavedSupabaseSettings())
-        .then(({ teacher: t }) => {
-          setTeacher(t);
-        })
-        .catch(() => {});
-    }
+      }
+      if (!cancelled) {
+        await refreshData();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [teacher, refreshData]);
 
   function handleAuthenticated(
@@ -205,6 +261,7 @@ export default function App() {
   ) {
     setActiveTab('overview');
     setTeacher(loggedTeacher);
+    setRestoringSession(false);
     if (authSource === 'supabase') {
       notify('Đã đăng nhập và đồng bộ thông tin tài khoản từ Supabase.');
     }
@@ -216,6 +273,32 @@ export default function App() {
     setTeacher(null);
     setDb(null);
     setActiveTab('overview');
+    try {
+      window.sessionStorage.removeItem(ACTIVE_TAB_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!teacher && restoringSession) {
+    return (
+      <div
+        data-testid="session-restoring-screen"
+        className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6"
+      >
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg p-6 text-center space-y-3">
+          <div className="w-11 h-11 mx-auto rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-100 dark:border-blue-900 flex items-center justify-center">
+            <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
+          </div>
+          <div className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            IC3 Master Admin
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Đang khôi phục phiên đăng nhập...
+          </p>
+        </div>
+      </div>
+    );
   }
 
   if (!teacher) {

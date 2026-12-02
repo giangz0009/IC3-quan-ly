@@ -563,7 +563,7 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
             questionIds: beforeBoot.data.questions.slice(0, 2).map((q) => q.id),
             estimatedMinutes: 5,
             requiredAttempts: 1,
-            minScore: 600,
+            minScore: 20,
           },
         ],
       },
@@ -586,6 +586,7 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     },
   });
   assert.equal(submitRes.status, 201);
+  assert.equal(submitRes.data.score, 20);
   assert.equal(submitRes.data.metMinScore, true);
 
   const afterSubBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
@@ -1328,7 +1329,7 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
   assert.equal(addNewDisabledRes.status, 400);
   assert.match(addNewDisabledRes.data.error, /GM99|tạm tắt/i);
 
-  // Updating settings of the already-existing GM99 task (same part) still succeeds
+  // Updating settings of the already-existing GM99 task (same part, including minScore > 1000) still succeeds
   const updateExistingRes = await apiFetch<ClassTaskConfig>(
     `/api/class-tasks/${firstClass.id}`,
     {
@@ -1339,12 +1340,17 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
         teacherName: addWhileEnabledRes.data.teacherName,
         breakRewardMinutes: addWhileEnabledRes.data.breakRewardMinutes,
         tasks: addWhileEnabledRes.data.tasks.map((t) =>
-          t.id === 'task_gm99_existing' ? { ...t, minScore: 800 } : t
+          t.id === 'task_gm99_existing' ? { ...t, minScore: 1200 } : t
         ),
       },
     }
   );
   assert.equal(updateExistingRes.status, 200);
+  assert.equal(
+    updateExistingRes.data.tasks.find((t) => t.id === 'task_gm99_existing')
+      ?.minScore,
+    1200
+  );
 
   // Cleanup: restore baseTasks & delete test part
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
@@ -1566,6 +1572,143 @@ test('PUT /api/class-tasks/:classId supports category-scoped Tổng hợp across
     token: masterToken,
   });
 });
+
+test('HttpOnly session cookie persists auth across reloads, enforces HTTPS iframe attributes & CSRF guard, and clears cleanly on logout', async () => {
+  const {
+    SESSION_COOKIE_NAME,
+    buildClearSessionCookieHeader,
+    buildSessionCookieHeader,
+    isSameOriginHeaderMatch,
+    parseCookies,
+  } = await import('./security.js');
+
+  // Unit checks for cookie formatting and origin matching
+  const httpCookie = buildSessionCookieHeader('tok.abc', { secure: false });
+  assert.match(httpCookie, /ic3_admin_session=tok\.abc/);
+  assert.match(httpCookie, /HttpOnly/);
+  assert.match(httpCookie, /SameSite=Lax/);
+  assert.doesNotMatch(httpCookie, /Secure;/);
+
+  const httpsCookie = buildSessionCookieHeader('tok.abc', { secure: true });
+  assert.match(httpsCookie, /HttpOnly; Secure; SameSite=None; Partitioned/);
+
+  const clearedHttps = buildClearSessionCookieHeader({ secure: true });
+  assert.match(clearedHttps, /Max-Age=0/);
+  assert.match(clearedHttps, /Secure; SameSite=None; Partitioned/);
+
+  assert.equal(
+    isSameOriginHeaderMatch('https://app.example.com', 'app.example.com'),
+    true
+  );
+  assert.equal(
+    isSameOriginHeaderMatch('https://evil.example.com', 'app.example.com'),
+    false
+  );
+  assert.deepEqual(parseCookies('foo=bar; ic3_admin_session=tok%2E123'), {
+    foo: 'bar',
+    ic3_admin_session: 'tok.123',
+  });
+
+  // Unauthenticated session check returns 200 { authenticated: false, teacher: null }
+  const anonSessionRes = await fetch(`${baseUrl}/api/auth/session`);
+  assert.equal(anonSessionRes.status, 200);
+  const anonData = (await anonSessionRes.json()) as {
+    authenticated: boolean;
+    teacher: SafeTeacher | null;
+  };
+  assert.equal(anonData.authenticated, false);
+  assert.equal(anonData.teacher, null);
+
+  // Login over simulated HTTPS proxy sets Secure; SameSite=None; Partitioned HttpOnly cookie
+  const httpsLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-Proto': 'https',
+    },
+    body: JSON.stringify({
+      email: 'giangday.lv1@ic3master.edu.vn',
+      password: 'teacher123',
+    }),
+  });
+  assert.equal(httpsLoginRes.status, 200);
+  const setCookieHeader = httpsLoginRes.headers.get('set-cookie') || '';
+  assert.match(setCookieHeader, new RegExp(`^${SESSION_COOKIE_NAME}=`));
+  assert.match(setCookieHeader, /HttpOnly/);
+  assert.match(setCookieHeader, /Secure; SameSite=None; Partitioned/);
+
+  const cookiePair = setCookieHeader.split(';')[0];
+  assert(cookiePair);
+
+  // Reload simulation: GET /api/auth/session with Cookie (no Bearer header) restores teacher
+  const restoreRes = await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(restoreRes.status, 200);
+  const restored = (await restoreRes.json()) as {
+    authenticated: boolean;
+    teacher: SafeTeacher | null;
+  };
+  assert.equal(restored.authenticated, true);
+  assert.equal(restored.teacher?.email, 'giangday.lv1@ic3master.edu.vn');
+  assert.equal(restored.teacher?.role, 'teacher_lv1');
+  assert.equal('password' in (restored.teacher ?? {}), false);
+
+  // Cookie-authenticated GET /api/bootstrap succeeds without Bearer header
+  const bootWithCookie = await fetch(`${baseUrl}/api/bootstrap`, {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(bootWithCookie.status, 200);
+
+  // Cookie-authenticated POST without X-Requested-With or matching Origin is blocked with 403
+  const csrfBlockedRes = await fetch(`${baseUrl}/api/schools`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: cookiePair,
+    },
+    body: JSON.stringify({ name: 'Should fail CSRF', district: 'Q1' }),
+  });
+  assert.equal(csrfBlockedRes.status, 403);
+
+  // Cookie-authenticated logout requires X-Requested-With or same-origin Origin, revokes token & clears cookie
+  const logoutBlocked = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(logoutBlocked.status, 403);
+
+  const logoutOk = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: {
+      Cookie: cookiePair,
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-Forwarded-Proto': 'https',
+    },
+  });
+  assert.equal(logoutOk.status, 200);
+  const clearHeader = logoutOk.headers.get('set-cookie') || '';
+  assert.match(clearHeader, /Max-Age=0/);
+  assert.match(clearHeader, /Secure; SameSite=None; Partitioned/);
+
+  // Reusing the revoked cookie fails both /api/auth/session and /api/bootstrap
+  const afterLogoutSession = await fetch(`${baseUrl}/api/auth/session`, {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(afterLogoutSession.status, 200);
+  const afterLogoutData = (await afterLogoutSession.json()) as {
+    authenticated: boolean;
+    teacher: SafeTeacher | null;
+  };
+  assert.equal(afterLogoutData.authenticated, false);
+  assert.equal(afterLogoutData.teacher, null);
+
+  const afterLogoutBoot = await fetch(`${baseUrl}/api/bootstrap`, {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(afterLogoutBoot.status, 401);
+});
+
 
 
 

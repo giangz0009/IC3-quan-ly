@@ -14,8 +14,66 @@ const SESSION_SECRET =
         .update(FALLBACK_KEY)
         .digest('hex')
     : crypto.randomBytes(32).toString('hex'));
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
+export const SESSION_COOKIE_NAME = 'ic3_admin_session';
 export const revokedTokens = new Set<string>();
+
+export function parseCookies(cookieHeader?: string): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawValue = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawValue);
+    } catch {
+      cookies[key] = rawValue;
+    }
+  }
+  return cookies;
+}
+
+export function buildSessionCookieHeader(
+  token: string,
+  options: { secure: boolean; maxAgeSeconds?: number }
+): string {
+  const maxAge =
+    typeof options.maxAgeSeconds === 'number' && options.maxAgeSeconds >= 0
+      ? Math.floor(options.maxAgeSeconds)
+      : SESSION_TTL_SECONDS;
+  const securityAttrs = options.secure
+    ? 'Secure; SameSite=None; Partitioned'
+    : 'SameSite=Lax';
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly; ${securityAttrs}`;
+}
+
+export function buildClearSessionCookieHeader(options: {
+  secure: boolean;
+}): string {
+  const securityAttrs = options.secure
+    ? 'Secure; SameSite=None; Partitioned'
+    : 'SameSite=Lax';
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; ${securityAttrs}`;
+}
+
+export function isSameOriginHeaderMatch(
+  originHeader: string,
+  hostHeader: string
+): boolean {
+  const cleanOrigin = originHeader.trim();
+  const cleanHost = hostHeader.split(',')[0]?.trim().toLowerCase() || '';
+  if (!cleanOrigin || !cleanHost) return false;
+  try {
+    const parsed = new URL(cleanOrigin);
+    return parsed.host.toLowerCase() === cleanHost;
+  } catch {
+    return false;
+  }
+}
 
 export function hashTeacherPassword(password: string): string {
   if (password.startsWith(HASH_PREFIX)) return password;

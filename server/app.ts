@@ -44,8 +44,13 @@ import {
   saveLocalDb,
 } from './localStore.js';
 import {
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
   hashTeacherPassword,
+  isSameOriginHeaderMatch,
   makeId,
+  parseCookies,
   revokedTokens,
   signSessionToken,
   verifySessionPayload,
@@ -297,18 +302,97 @@ async function resolveAuthenticatedTeacher(
   return findLocal();
 }
 
+function isHttpsRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const xfProto = readHeaderValue(req, 'x-forwarded-proto').toLowerCase();
+  if (xfProto.split(',')[0]?.trim() === 'https') return true;
+  const origin = readHeaderValue(req, 'origin').toLowerCase();
+  if (origin.startsWith('https://')) return true;
+  const referer = readHeaderValue(req, 'referer').toLowerCase();
+  if (referer.startsWith('https://')) return true;
+  return false;
+}
+
+function extractRequestAuth(req: express.Request): {
+  token: string;
+  source: 'bearer' | 'cookie';
+} | null {
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+  if (bearerToken) {
+    return { token: bearerToken, source: 'bearer' };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim() || '';
+  if (cookieToken) {
+    return { token: cookieToken, source: 'cookie' };
+  }
+  return null;
+}
+
+function isCookieMutationAllowed(req: express.Request): boolean {
+  if (readHeaderValue(req, 'x-requested-with')) return true;
+  const origin = readHeaderValue(req, 'origin');
+  const xfHost = readHeaderValue(req, 'x-forwarded-host');
+  const host = xfHost || readHeaderValue(req, 'host');
+  return isSameOriginHeaderMatch(origin, host);
+}
+
+function setAuthSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  token: string
+): void {
+  res.setHeader(
+    'Set-Cookie',
+    buildSessionCookieHeader(token, { secure: isHttpsRequest(req) })
+  );
+  res.setHeader('Cache-Control', 'no-store');
+}
+
+function clearAuthSessionCookie(
+  req: express.Request,
+  res: express.Response
+): void {
+  res.setHeader(
+    'Set-Cookie',
+    buildClearSessionCookieHeader({ secure: isHttpsRequest(req) })
+  );
+  res.setHeader('Cache-Control', 'no-store');
+}
+
 function requireAuth(
   req: AuthedRequest,
   res: express.Response,
   next: express.NextFunction
 ) {
-  const authHeader = req.headers.authorization;
-  const token =
-    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-  const session = verifySessionPayload(token);
+  const extracted = extractRequestAuth(req);
+  if (!extracted) {
+    return res.status(401).json({
+      error:
+        'Phiên đăng nhập hết hạn hoặc chưa xác thực. Vui lòng đăng nhập lại.',
+    });
+  }
+
+  const method = req.method.toUpperCase();
+  if (
+    extracted.source === 'cookie' &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
+    !isCookieMutationAllowed(req)
+  ) {
+    return res.status(403).json({
+      error: 'Yêu cầu không hợp lệ (thiếu xác thực nguồn gốc phiên).',
+    });
+  }
+
+  const session = verifySessionPayload(extracted.token);
   if (!session) {
+    if (extracted.source === 'cookie') {
+      clearAuthSessionCookie(req, res);
+    }
     return res.status(401).json({
       error:
         'Phiên đăng nhập hết hạn hoặc chưa xác thực. Vui lòng đăng nhập lại.',
@@ -318,11 +402,17 @@ function requireAuth(
   void resolveAuthenticatedTeacher(req, session.userId, session.email)
     .then((found) => {
       if (!found) {
+        if (extracted.source === 'cookie') {
+          clearAuthSessionCookie(req, res);
+        }
         return res.status(401).json({
           error: 'Tài khoản giáo viên không còn tồn tại trong hệ thống.',
         });
       }
       if (normalizeTeacherStatus(found.status) === 'locked') {
+        if (extracted.source === 'cookie') {
+          clearAuthSessionCookie(req, res);
+        }
         return res.status(401).json({
           error: 'Tài khoản giáo viên đã bị tạm khóa.',
         });
@@ -333,7 +423,7 @@ function requireAuth(
         role: normalizeAdminRole(safeTeacher.role),
         status: normalizeTeacherStatus(safeTeacher.status),
       };
-      req.authToken = token;
+      req.authToken = extracted.token;
       return next();
     })
     .catch((err) => next(err));
@@ -359,6 +449,7 @@ function requireRoles(...allowedRoles: AdminRole[]) {
 
 export function createApp(): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
 
   // Support rewritten serverless paths (?__path=...) and stripped /api prefixes
@@ -494,6 +585,7 @@ export function createApp(): express.Express {
             }
 
             const token = signSessionToken(synced.userId, synced.email);
+            setAuthSessionCookie(req, res, token);
             const { password: _pw, ...safeTeacher } = synced;
             return res.json({
               teacher: {
@@ -565,6 +657,7 @@ export function createApp(): express.Express {
                 });
               }
               const token = signSessionToken(synced.userId, synced.email);
+              setAuthSessionCookie(req, res, token);
               const { password: _pw, ...safeTeacher } = synced;
               return res.json({
                 teacher: {
@@ -606,6 +699,7 @@ export function createApp(): express.Express {
         });
       }
       const token = signSessionToken(found.userId, found.email);
+      setAuthSessionCookie(req, res, token);
       const { password: _pw, ...safeTeacher } = found;
       return res.json({
         teacher: {
@@ -619,13 +713,57 @@ export function createApp(): express.Express {
     })
   );
 
+  app.get(
+    '/api/auth/session',
+    asyncHandler(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const extracted = extractRequestAuth(req);
+      if (!extracted) {
+        return res.json({ authenticated: false, teacher: null });
+      }
+      const session = verifySessionPayload(extracted.token);
+      if (!session) {
+        if (extracted.source === 'cookie') {
+          clearAuthSessionCookie(req, res);
+        }
+        return res.json({ authenticated: false, teacher: null });
+      }
+      const found = await resolveAuthenticatedTeacher(
+        req,
+        session.userId,
+        session.email
+      );
+      if (!found || normalizeTeacherStatus(found.status) === 'locked') {
+        if (extracted.source === 'cookie') {
+          clearAuthSessionCookie(req, res);
+        }
+        return res.json({ authenticated: false, teacher: null });
+      }
+      const { password: _pw, ...safeTeacher } = found;
+      const { client: sbClient } = resolveSupabaseFromRequest(req);
+      return res.json({
+        authenticated: true,
+        teacher: {
+          ...safeTeacher,
+          role: normalizeAdminRole(safeTeacher.role),
+          status: normalizeTeacherStatus(safeTeacher.status),
+        },
+        authSource: sbClient ? ('supabase' as const) : ('local' as const),
+      });
+    })
+  );
+
   app.post('/api/auth/logout', (req: AuthedRequest, res) => {
-    const authHeader = req.headers.authorization;
-    const token =
-      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : '';
-    if (token) revokedTokens.add(token);
+    const extracted = extractRequestAuth(req);
+    if (extracted?.source === 'cookie' && !isCookieMutationAllowed(req)) {
+      return res.status(403).json({
+        error: 'Yêu cầu không hợp lệ (thiếu xác thực nguồn gốc phiên).',
+      });
+    }
+    if (extracted?.token) {
+      revokedTokens.add(extracted.token);
+    }
+    clearAuthSessionCookie(req, res);
     return res.json({ ok: true });
   });
 
@@ -2670,7 +2808,7 @@ export function createApp(): express.Express {
         classId,
         orderIndex: index + 1,
         requiredAttempts: Math.max(1, Number(t.requiredAttempts ?? 1)),
-        minScore: Math.min(1000, Math.max(0, Number(t.minScore ?? 0))),
+        minScore: Math.max(0, Math.round(Number(t.minScore ?? 0))),
         estimatedMinutes: Math.max(1, Number(t.estimatedMinutes ?? 10)),
         questionIds: Array.isArray(t.questionIds) ? t.questionIds : [],
       }));

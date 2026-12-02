@@ -3,13 +3,13 @@
 > **Tài liệu sống (Living Documentation):** Thư mục `/docs/` là nguồn sự thật chuẩn hóa theo từng tính năng và kiến trúc của dự án **IC3 Master Admin**.  
 > **Quy ước bắt buộc:** **Luôn cập nhật lại toàn bộ tài liệu liên quan trong `/docs/` ngay sau mỗi yêu cầu (prompt) thay đổi tính năng, giao diện, cấu trúc hoặc cấu hình của người dùng**, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-01
+**Cập nhật lần cuối:** 2026-12-02
 
 ---
 
 ## 1. Tổng quan Dự án
 
-**IC3 Master Admin** là cổng quản trị học vụ dành cho giáo viên tin học và quản trị viên trường học trong hệ sinh thái luyện thi tin học chuẩn quốc tế **IC3** (chấm điểm thang **0 – 1000**, ngưỡng đạt chuẩn thi thử **≥ 700**).
+**IC3 Master Admin** là cổng quản trị học vụ dành cho giáo viên tin học và quản trị viên trường học trong hệ sinh thái luyện thi tin học chuẩn quốc tế **IC3** (chấm điểm theo cơ chế **số câu làm đúng × 10 điểm**).
 
 Hệ thống đảm nhiệm:
 - **Triển khai chuẩn Vercel Serverless + Local Node.js:** Dùng chung Express app (`server/app.ts`) cho cả Vercel Serverless Function (`api/index.ts` + `vercel.json`) và dev server cục bộ (`server.ts`).
@@ -55,7 +55,7 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (68 test cases)
+# Chạy toàn bộ 4 bộ kiểm thử tự động (70 test cases)
 npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
@@ -109,9 +109,9 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 │       ├── RandomQuestionSetModal.tsx # Modal tạo Bộ đề ngẫu nhiên từ Mô-đun, Nhóm và câu hỏi đang ở trạng thái bật (enable)
 │       ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, ảnh minh họa tùy chọn & ảnh Hotspot
 │       ├── HotspotCanvas.tsx          # Hiển thị ảnh theo đúng tỷ lệ & nhấp/kéo chọn 1 hoặc nhiều vùng đáp án đúng Hotspot
-│       ├── ClassTasksView.tsx         # Tab Giao Bài tập Lớp & theo dõi mở khóa Giải lao
+│       ├── ClassTasksView.tsx         # Tab Giao Bài tập Lớp, theo dõi mở khóa Giải lao & Chi tiết Lịch sử Nộp bài theo lớp
 │       ├── BattleControlView.tsx      # Tab Điều phối Thi đấu Realtime theo lớp
-│       ├── ReportsView.tsx            # Tab Thống kê, lịch sử nộp/thi đấu & xuất CSV Excel
+│       ├── ReportsView.tsx            # Tab Thống kê tổng hợp thành tích, lịch sử thi đấu & xuất CSV Excel
 │       └── SupabaseView.tsx           # Tab Kết nối Supabase (chỉ Master): cấu hình, kiểm tra 15/17 bảng, SQL DDL & nạp dữ liệu
 ```
 
@@ -123,7 +123,7 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 |---|---|---|---|---|
 | **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-11-30) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, `hotspot-images` & Checklist đồng bộ App Làm bài Học sinh |
 | **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-11-30 | Lưu trữ code cốt lõi, route, middleware & union/interface để tra cứu kiến trúc nhanh |
-| **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (`scrypt` + HMAC stateless + fallback schema `admin_teachers`) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth` |
+| **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (**giữ phiên `HttpOnly` cookie qua F5** + `scrypt` + HMAC stateless) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth` |
 | **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành | Đọc live toàn hệ thống từ 17 bảng Supabase qua `GET /api/bootstrap` |
 | **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều HS & Reset MK + Nhập/Xuất Excel & CSV) | Đọc/ghi trực tiếp `schools`, `classes`, `students` (kèm `last_name`, `first_name`), `admin_teachers` qua server |
 | **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (bật/tắt Mô-đun, Nhóm & Phần; tạo bộ đề ngẫu nhiên; tìm từ khóa; **Hotspot nhiều vùng**; tạm ẩn UI Nhập/Xuất) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts` (kèm `is_enabled`), `questions`, `question_sets` + `hotspot-images` |
@@ -136,6 +136,10 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-02 (Đổi cơ chế tính điểm sang Số câu đúng × 10):** Cập nhật `calculateIC3Score()` (`ic3Rules.ts`) thành `correctCount * 10` (10 điểm cho mỗi câu làm đúng), thêm hàm gợi ý điểm sàn `suggestDefaultMinScore()`, bỏ giới hạn trần `1000` ở cả UI (`ClassTasksView.tsx`), API (`server/app.ts`, `server/supabaseStore.ts`) và SQL schema (`min_score >= 0`, `score >= 0` trong `seedData.ts`), cập nhật `OverviewView.tsx` tính tỷ lệ đạt theo `metMinScore`, cập nhật tiêu đề cột CSV thành `Điểm` và đồng bộ dữ liệu mẫu.
+- **2026-12-02 (Thu gọn / Mở rộng hai bảng trong Giao Bài tập Lớp):** Thêm nút **Thu gọn / Mở rộng** kèm tóm tắt số lượng và khung cuộn giới hạn chiều cao (`max-h-[440px]` với tiêu đề cột cố định) cho cả hai bảng **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh** và **Chi tiết Lịch sử Nộp bài** trong `ClassTasksView.tsx`.
+- **2026-12-02 (Đưa bảng Chi tiết Lịch sử Nộp bài sang Giao Bài tập Lớp):** Chuyển section *Chi tiết Lịch sử Nộp bài* từ `ReportsView.tsx` sang `ClassTasksView.tsx` (lọc theo lớp đang chọn thông qua `filterClassTaskSubmissions()` trong `ic3Rules.ts`, sắp xếp mới nhất lên đầu, kèm bộ lọc `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`), đồng thời giữ nguyên *Tổng hợp Thành tích Học sinh*, *Lịch sử Các trận Thi đấu đã Kết thúc* và nút *Xuất CSV (Excel)* trong `ReportsView.tsx`.
+- **2026-12-02 (Giữ phiên đăng nhập khi nhấn F5 / tải lại trang):** Cấp Cookie phiên `HttpOnly` (`ic3_admin_session`, hạn 24 giờ, `Secure; SameSite=None; Partitioned` trên HTTPS/iframe và `SameSite=Lax` trên HTTP localhost) trong `server/app.ts` & `server/security.ts`; bổ sung `GET /api/auth/session` và `api.restoreSession()` (`src/utils/api.ts`) để `src/App.tsx` tự động khôi phục phiên giáo viên và giữ nguyên tab đang mở khi tải lại trang (F5), kèm bảo vệ CSRF (`X-Requested-With` / `Origin`) cho mọi mutation dùng cookie và xóa sạch cookie/thu hồi token khi Đăng xuất.
 - **2026-12-01 (Giao Bài tập Lớp — thêm option `Tổng hợp` theo Nhóm kiến thức):** Bổ sung lựa chọn **`Tổng hợp`** trong ô chọn Phần kiến thức (`#task-modal-code` ở `ClassTasksView.tsx`) cùng hàm thuần `getCategoryAggregateQuestionsSorted()` (`ic3Rules.ts`) để khi chọn `Tổng hợp`, nhiệm vụ tự động gom toàn bộ câu hỏi từ các Phần kiến thức đang ở trạng thái active của Nhóm kiến thức tương ứng (ví dụ chọn `Tổng hợp` trong nhóm `OT` sẽ lấy toàn bộ câu hỏi của `OT1`, `OT2` đang active và bỏ qua phần tạm tắt), đồng thời cập nhật kiểm tra hợp lệ ở `findInactiveTaskPartError()` và `PUT /api/class-tasks/:classId`.
 - **2026-12-01 (Giao Bài tập Lớp — chỉ thêm phần kiến thức đang active):** Cập nhật chức năng Thêm Nhiệm vụ trong `ClassTasksView.tsx`, `ic3Rules.ts` (`getActiveKnowledgePartsForTasks`, `getActiveModulesForTasks`, `getActiveCategoriesForModuleInTasks`, `getActiveQuestionSetsForTasks`, `findInactiveTaskPartError`) và endpoint `PUT /api/class-tasks/:classId` (`server/app.ts`, `server/supabaseStore.ts`) để chỉ cho phép chọn và lưu nhiệm vụ mới từ các Mô-đun, Nhóm kiến thức, Phần kiến thức và Bộ đề đang ở trạng thái bật (`isEnabled !== false`), kèm tự động nạp câu hỏi của phần đã chọn, cảnh báo khi chưa có phần nào active và giữ tương thích ngược khi chỉnh sửa nhiệm vụ cũ.
 - **2026-11-30 (Hotspot hỗ trợ 1 hoặc nhiều vùng đáp án đúng):** Bổ sung `hotspotTargets?: HotspotTarget[]` vào `QuestionPayload` (`payload` JSONB, giữ `hotspotTarget` cho vùng đầu để tương thích ngược không cần sửa DDL Supabase), nâng cấp `HotspotCanvas.tsx`, `QuestionEditorModal.tsx`, `QuestionBankView.tsx`, `QuestionSearchResults.tsx` và `ic3Rules.ts` (`getHotspotTargets`, `normalizeHotspotTargets`, `gradeQuestion`, `isValidPayloadForType`, `extractQuestionSearchFields`) để giáo viên tạo, chỉnh sửa, đặt nhãn và xóa nhiều vùng đúng trên hình; học sinh nhấp trúng bất kỳ vùng nào đều được tính đúng.

@@ -201,10 +201,10 @@ create table if not exists public.class_tasks (
   question_ids text[] not null default '{}',
   estimated_minutes integer not null default 10,
   required_attempts integer not null default 1 check (required_attempts >= 1),
-  min_score integer not null default 0 check (min_score between 0 and 1000)
+  min_score integer not null default 0 check (min_score >= 0)
 );
 
--- Gỡ bỏ ràng buộc CHECK cứng nếu nâng cấp từ phiên bản cũ để hỗ trợ Module/Nhóm tự định nghĩa
+-- Gỡ bỏ ràng buộc CHECK cứng nếu nâng cấp từ phiên bản cũ để hỗ trợ Module/Nhóm tự định nghĩa và thang điểm 10đ/câu đúng
 alter table public.knowledge_parts drop constraint if exists knowledge_parts_module_check;
 alter table public.knowledge_parts drop constraint if exists knowledge_parts_level_check;
 alter table public.knowledge_parts drop constraint if exists knowledge_parts_category_check;
@@ -216,6 +216,8 @@ alter table public.question_sets drop constraint if exists question_sets_categor
 alter table public.class_tasks drop constraint if exists class_tasks_level_check;
 alter table public.class_tasks drop constraint if exists class_tasks_category_check;
 alter table public.class_tasks drop constraint if exists class_tasks_module_filter_check;
+alter table public.class_tasks drop constraint if exists class_tasks_min_score_check;
+alter table public.class_tasks add constraint class_tasks_min_score_check check (min_score >= 0);
 
 -- Đồng bộ dữ liệu cha còn thiếu (nếu nâng cấp DB cũ) và gắn Khóa ngoại 4 tầng để hiển thị liên kết trên Schema Visualizer
 insert into public.ic3_modules (id, code, level, title, description, order_index)
@@ -324,7 +326,7 @@ create table if not exists public.student_task_submissions (
   class_id text not null references public.classes(id) on delete cascade,
   student_id text not null references public.students(id) on delete cascade,
   task_id text not null references public.class_tasks(id) on delete cascade,
-  score integer not null check (score between 0 and 1000),
+  score integer not null check (score >= 0),
   correct_count integer not null check (correct_count >= 0),
   total_count integer not null check (total_count >= 0),
   duration_seconds integer not null check (duration_seconds >= 0),
@@ -335,6 +337,9 @@ create table if not exists public.student_task_submissions (
   answers_snapshot jsonb,
   completed_at timestamptz not null default now()
 );
+
+alter table public.student_task_submissions drop constraint if exists student_task_submissions_score_check;
+alter table public.student_task_submissions add constraint student_task_submissions_score_check check (score >= 0);
 
 create index if not exists idx_submissions_class_task
   on public.student_task_submissions (class_id, task_id, student_id, completed_at desc);
@@ -1361,7 +1366,7 @@ export function createSeedDatabase(): AdminDatabase {
             classId: 'class_nd_6a1',
             orderIndex: 1,
             title: 'Luyện tập Máy tính căn bản (GM1)',
-            description: 'Hoàn thành 2 lượt đạt từ 700 điểm trở lên để nắm chắc phần cứng.',
+            description: 'Hoàn thành 2 lượt đạt từ 40/50 điểm trở lên để nắm chắc phần cứng.',
             level: 'LV1',
             category: 'GM',
             contentCode: 'GM1',
@@ -1376,14 +1381,14 @@ export function createSeedDatabase(): AdminDatabase {
             ],
             estimatedMinutes: 10,
             requiredAttempts: 2,
-            minScore: 700,
+            minScore: 40,
           },
           {
             id: 'task_6a1_2',
             classId: 'class_nd_6a1',
             orderIndex: 2,
             title: 'Thi thử Ứng dụng chủ chốt (Word & Excel)',
-            description: 'Làm bài chế độ thi thử không gợi ý, đạt tối thiểu 750 điểm.',
+            description: 'Làm bài chế độ thi thử không gợi ý, đạt tối thiểu 30/40 điểm.',
             level: 'LV2',
             category: 'GM',
             contentCode: 'GM2',
@@ -1397,7 +1402,7 @@ export function createSeedDatabase(): AdminDatabase {
             ],
             estimatedMinutes: 12,
             requiredAttempts: 1,
-            minScore: 750,
+            minScore: 30,
           },
         ],
       },
@@ -1422,7 +1427,7 @@ export function createSeedDatabase(): AdminDatabase {
             questionIds: ['q_cf_single_01', 'q_cf_match_01', 'q_cf_hotspot_01'],
             estimatedMinutes: 8,
             requiredAttempts: 1,
-            minScore: 700,
+            minScore: 30,
           },
         ],
       },
@@ -1437,14 +1442,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_1',
         taskTitle: 'Luyện tập Máy tính căn bản (GM1)',
-        score: 600,
+        score: 30,
         correctCount: 3,
         totalCount: 5,
         durationSeconds: 184,
         completedAt: '2026-11-14T09:15:00.000Z',
         attemptNumber: 1,
         requiredAttempts: 2,
-        minScore: 700,
+        minScore: 40,
         metMinScore: false,
       },
       {
@@ -1456,14 +1461,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_1',
         taskTitle: 'Luyện tập Máy tính căn bản (GM1)',
-        score: 800,
+        score: 40,
         correctCount: 4,
         totalCount: 5,
         durationSeconds: 142,
         completedAt: '2026-11-14T09:24:00.000Z',
         attemptNumber: 2,
         requiredAttempts: 2,
-        minScore: 700,
+        minScore: 40,
         metMinScore: true,
       },
       {
@@ -1475,14 +1480,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_1',
         taskTitle: 'Luyện tập Máy tính căn bản (GM1)',
-        score: 1000,
+        score: 50,
         correctCount: 5,
         totalCount: 5,
         durationSeconds: 118,
         completedAt: '2026-11-14T09:31:00.000Z',
         attemptNumber: 3,
         requiredAttempts: 2,
-        minScore: 700,
+        minScore: 40,
         metMinScore: true,
       },
       {
@@ -1494,14 +1499,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_2',
         taskTitle: 'Thi thử Ứng dụng chủ chốt (Word & Excel)',
-        score: 750,
+        score: 30,
         correctCount: 3,
         totalCount: 4,
         durationSeconds: 215,
         completedAt: '2026-11-14T10:05:00.000Z',
         attemptNumber: 1,
         requiredAttempts: 1,
-        minScore: 750,
+        minScore: 30,
         metMinScore: true,
       },
       {
@@ -1513,14 +1518,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_1',
         taskTitle: 'Luyện tập Máy tính căn bản (GM1)',
-        score: 800,
+        score: 40,
         correctCount: 4,
         totalCount: 5,
         durationSeconds: 165,
         completedAt: '2026-11-14T14:10:00.000Z',
         attemptNumber: 1,
         requiredAttempts: 2,
-        minScore: 700,
+        minScore: 40,
         metMinScore: true,
       },
       {
@@ -1532,14 +1537,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a1',
         taskId: 'task_6a1_1',
         taskTitle: 'Luyện tập Máy tính căn bản (GM1)',
-        score: 1000,
+        score: 50,
         correctCount: 5,
         totalCount: 5,
         durationSeconds: 98,
         completedAt: '2026-11-14T15:02:00.000Z',
         attemptNumber: 1,
         requiredAttempts: 2,
-        minScore: 700,
+        minScore: 40,
         metMinScore: true,
       },
       {
@@ -1551,14 +1556,14 @@ export function createSeedDatabase(): AdminDatabase {
         classId: 'class_nd_6a2',
         taskId: 'task_6a2_1',
         taskTitle: 'Nhận diện cổng kết nối & Bộ nhớ',
-        score: 667,
+        score: 20,
         correctCount: 2,
         totalCount: 3,
         durationSeconds: 150,
         completedAt: '2026-11-14T16:20:00.000Z',
         attemptNumber: 1,
         requiredAttempts: 1,
-        minScore: 700,
+        minScore: 30,
         metMinScore: false,
       },
     ],
@@ -1845,7 +1850,7 @@ export function createSeedDatabase(): AdminDatabase {
             studentId: 'st_6a1_03',
             studentName: 'Trần Minh Thư',
             studentCode: '6A1-03',
-            score: 1000,
+            score: 50,
             correctCount: 5,
             totalQuestions: 5,
             durationSeconds: 78,
@@ -1856,7 +1861,7 @@ export function createSeedDatabase(): AdminDatabase {
             studentId: 'st_6a1_01',
             studentName: 'Đỗ Gia Huy',
             studentCode: '6A1-01',
-            score: 800,
+            score: 40,
             correctCount: 4,
             totalQuestions: 5,
             durationSeconds: 92,
@@ -1867,7 +1872,7 @@ export function createSeedDatabase(): AdminDatabase {
             studentId: 'st_6a1_02',
             studentName: 'Nguyễn Văn An',
             studentCode: '6A1-02',
-            score: 800,
+            score: 40,
             correctCount: 4,
             totalQuestions: 5,
             durationSeconds: 114,
@@ -1880,7 +1885,7 @@ export function createSeedDatabase(): AdminDatabase {
             id: 'ev_hist_1',
             roomId: 'room_6a1_history_01',
             type: 'finish',
-            message: 'Trận đấu kết thúc. Trần Minh Thư giành hạng 1 với 1000 điểm (78s).',
+            message: 'Trận đấu kết thúc. Trần Minh Thư giành hạng 1 với 50 điểm (78s).',
             createdAt: '2026-11-08T09:03:00.000Z',
           },
         ],

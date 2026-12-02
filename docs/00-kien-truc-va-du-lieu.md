@@ -90,13 +90,13 @@
 
 ## 4. Danh mục REST API (`server/app.ts` ↔ `api/index.ts` ↔ `src/utils/api.ts`)
 
-> Toàn bộ các route nghiệp vụ bên dưới yêu cầu header `Authorization: Bearer <token>` (trừ `GET /api/health` và `POST /api/auth/login`) và kiểm tra phân quyền trên server qua middleware `requireAuth` / `requireRoles`. Khi triển khai Vercel, `vercel.json` định tuyến mọi `/api/*` vào hàm Serverless `api/index.ts`.
+> Toàn bộ các route nghiệp vụ bên dưới yêu cầu **Cookie phiên `HttpOnly` (`ic3_admin_session`)** hoặc header `Authorization: Bearer <token>` (trừ `GET /api/health`, `POST /api/auth/login` và `GET /api/auth/session`) và kiểm tra phân quyền trên server qua middleware `requireAuth` / `requireRoles` (kèm xác thực `X-Requested-With` / `Origin` cho các mutation dùng cookie). Khi triển khai Vercel, `vercel.json` định tuyến mọi `/api/*` vào hàm Serverless `api/index.ts`.
 
 | Nhóm | Method & Route | Quyền tối thiểu | Chức năng |
 |---|---|---|---|
 | Hệ thống & Chẩn đoán | `GET /api/health`, `POST /api/supabase/test`, `POST /api/supabase/sample`, `POST /api/supabase/seed` | Công khai / `Master` | Kiểm tra biến môi trường (`envConfigured`, `persistence`), kiểm tra lược đồ 17 bảng, đọc thử 8 câu hỏi mẫu, và đồng bộ/nạp dữ liệu mẫu 17 bảng lên Supabase |
 | Hệ thống | `GET /api/bootstrap` | `LV1 / LV2 / Master` | Đọc `AdminDatabase` trực tiếp từ 17 bảng Supabase (hoặc fallback Local DB), lọc `teachers` chỉ trả cho `master` và ẩn `password` |
-| Xác thực | `POST /api/auth/login`, `POST /api/auth/logout` | Công khai / Đã đăng nhập | Đăng nhập qua `public.admin_teachers` / `auth.signInWithPassword` trên Supabase (fallback Local DB `scrypt`), chặn `locked` (`403`), cấp Bearer token HMAC-SHA256 |
+| Xác thực | `POST /api/auth/login`, `GET /api/auth/session`, `POST /api/auth/logout` | Công khai / Đã đăng nhập | Đăng nhập qua `public.admin_teachers` / `auth.signInWithPassword` trên Supabase (fallback Local DB `scrypt`), chặn `locked` (`403`), cấp Cookie `HttpOnly` + Bearer token HMAC-SHA256 (24h) giữ phiên khi F5 và khôi phục/xóa phiên an toàn |
 | Phân quyền GV | `POST /api/teachers`, `PUT /api/teachers/:userId`, `DELETE /api/teachers/:userId`, `POST /api/teachers/sync-supabase`, `POST /api/teachers/pull-supabase` | `Master` | CRUD trực tiếp trên `public.admin_teachers` + đồng bộ 2 chiều, chặn tự hạ quyền/tự khóa & bảo vệ Master hoạt động cuối cùng |
 | Trường học | `POST /api/schools`, `PUT /api/schools/:id`, `DELETE /api/schools/:id` | `Master` | CRUD trực tiếp trên `schools` (xóa kéo theo lớp, học sinh, bài tập, thi đấu qua FK cascade) |
 | Lớp học | `POST /api/classes`, `POST /api/classes/batch`, `PUT /api/classes/:id`, `DELETE /api/classes/:id` | `LV1 / LV2 / Master` | CRUD & nhập hàng loạt lớp học (Excel/CSV, chuẩn hóa khối & bỏ qua trùng tên) trực tiếp trên `classes` liên trường |
@@ -174,8 +174,8 @@ Cả 3 bảng phân cấp đều có cột `is_enabled boolean not null default 
      - **Chấm điểm (`gradeQuestion`):** Với dung sai `tolerance = 1.5` (`%`), học sinh được tính **Đúng** nếu điểm `{ x, y }` rơi vào **bất kỳ vùng nào** trong `targets`:
        `targets.some(t => x >= t.minX - 1.5 && x <= t.maxX + 1.5 && y >= t.minY - 1.5 && y <= t.maxY + 1.5)`.
 
-### 6.4. Thang điểm, Giao bài tập, Giải lao & Thi đấu Realtime
-- **Thang điểm IC3:** `Math.round((correctCount / totalCount) * 1000)` (`0 – 1000`), ngưỡng đạt chuẩn thi thử mặc định `>= 700`.
-- **Bài tập lớp & Giải lao:** Đọc từ `class_task_configs` và `class_tasks` (sắp theo `order_index`). Khi học sinh nộp bài ghi vào `student_task_submissions` (`attempt_number`, `met_min_score = score >= min_score`); khi hoàn thành 100% nhiệm vụ (mỗi task có số lượt `score >= min_score` đạt `required_attempts`), cập nhật `student_break_states` (`status = 'active'`, cộng/cấp `break_reward_minutes * 60` giây). Tài khoản có `students.always_break_ready = true` luôn được vào khu giải lao.
-- **Thi đấu Realtime:** Kiểm tra `class_battle_configs.is_enabled` của lớp; đồng bộ phòng đấu qua `battle_rooms` (`lobby` → `playing` → `finished`), `battle_participants` (kèm `shield_charges`, `active_debuffs`) và `battle_events` (`blur`, `frost`, `reverse`, `shake` hiệu lực 6 giây).
+### 6.4. Cơ chế tính điểm, Giao bài tập, Giải lao & Thi đấu Realtime
+- **Cơ chế tính điểm (`calculateIC3Score`):** `Math.min(correctCount, totalCount) * 10` (**10 điểm cho mỗi câu trả lời đúng**; tối đa = `totalCount * 10`, không giới hạn trần `1000`). Hàm gợi ý điểm sàn mặc định: `suggestDefaultMinScore(questionCount) = Math.ceil(questionCount * 0.7) * 10` (~70% số câu đúng × 10); kiểm tra đạt chuẩn theo từng nhiệm vụ dựa vào `score >= task.min_score` (`met_min_score`).
+- **Bài tập lớp & Giải lao:** Đọc từ `class_task_configs` và `class_tasks` (sắp theo `order_index`, `min_score >= 0`). Khi học sinh nộp bài ghi vào `student_task_submissions` (`score = correct_count * 10`, `attempt_number`, `met_min_score = score >= min_score`); khi hoàn thành 100% nhiệm vụ (mỗi task có số lượt `score >= min_score` đạt `required_attempts`), cập nhật `student_break_states` (`status = 'active'`, cộng/cấp `break_reward_minutes * 60` giây). Tài khoản có `students.always_break_ready = true` luôn được vào khu giải lao.
+- **Thi đấu Realtime:** Kiểm tra `class_battle_configs.is_enabled` của lớp; đồng bộ phòng đấu qua `battle_rooms` (`lobby` → `playing` → `finished`), `battle_participants` (`score = correct_count * 10`, kèm `shield_charges`, `active_debuffs`) và `battle_events` (`blur`, `frost`, `reverse`, `shake` hiệu lực 6 giây).
 

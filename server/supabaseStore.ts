@@ -2626,7 +2626,7 @@ export async function saveClassTaskConfigOnSupabase(
     classId,
     orderIndex: index + 1,
     requiredAttempts: Math.max(1, Number(t.requiredAttempts ?? 1)),
-    minScore: Math.min(1000, Math.max(0, Number(t.minScore ?? 0))),
+    minScore: Math.max(0, Math.round(Number(t.minScore ?? 0))),
     estimatedMinutes: Math.max(1, Number(t.estimatedMinutes ?? 10)),
     questionIds: Array.isArray(t.questionIds) ? t.questionIds : [],
   }));

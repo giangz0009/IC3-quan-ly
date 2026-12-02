@@ -1,7 +1,7 @@
 # Tính năng 02: Tổng quan Dashboard
 
 **Trạng thái:** Đã hoàn thành  
-**Cập nhật lần cuối:** 2026-11-24
+**Cập nhật lần cuối:** 2026-12-02
 
 ---
 
@@ -22,7 +22,7 @@ Tab **Tổng quan** là màn hình mặc định ngay sau khi đăng nhập, cun
 ### 2.1. Dải 4 Thẻ Chỉ số (KPI Strip)
 1. **Học sinh đang quản lý:** Tổng số học sinh thuộc các lớp trong hệ thống (`visibleStudents.length`), kèm tổng số lớp và tổng số trường.
 2. **Ngân hàng câu hỏi IC3:** Tổng số câu hỏi (`db.questions.length`) và số bộ đề (`db.questionSets.length`).
-3. **Điểm trung bình lượt nộp:** Trung bình cộng điểm thang 1000 của tất cả lượt nộp trong phạm vi (`visibleSubmissions`), kèm tỷ lệ đạt chuẩn `score >= 700` (số lượt đạt / tổng số lượt).
+3. **Điểm trung bình lượt nộp:** Trung bình cộng điểm (`10đ/câu đúng`) của tất cả lượt nộp trong phạm vi (`visibleSubmissions`), kèm tỷ lệ đạt điểm sàn (`metMinScore === true`, số lượt đạt / tổng số lượt).
 4. **Phòng Thi đấu Realtime:** Số lớp trong hệ thống đang bật nút Thi đấu (`battleConfigs` có `isEnabled === true`).
 
 ### 2.2. Khu vực Theo dõi Chi tiết (Split 7/5)
@@ -39,7 +39,7 @@ Tab **Tổng quan** là màn hình mặc định ngay sau khi đăng nhập, cun
 ## 3. Quy tắc & Ràng buộc Xử lý
 
 - Cả 3 cấp giáo viên (LV1, LV2, Master) đều theo dõi được dữ liệu toàn hệ thống trên tất cả các trường (`scopedSchoolId = null`).
-- Thẻ KPI *Điểm trung bình* lấy mốc `>= 700` để tính tỷ lệ đạt chuẩn IC3 chung; trong khi danh sách *Lượt nộp bài gần nhất* dùng `sub.metMinScore` (so với `minScore` cấu hình riêng của từng nhiệm vụ).
+- Thẻ KPI *Điểm trung bình* và danh sách *Lượt nộp bài gần nhất* đều dùng `sub.metMinScore` (so với `minScore` cấu hình riêng của từng nhiệm vụ) để tính tỷ lệ đạt điểm sàn.
 
 ---
 
@@ -51,6 +51,7 @@ Tab **Tổng quan** là màn hình mặc định ngay sau khi đăng nhập, cun
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-02:** Cập nhật thẻ KPI *Điểm trung bình lượt nộp* theo cơ chế tính điểm `số câu đúng × 10` (`điểm` thay cho `/1000`) và tính tỷ lệ đạt điểm sàn theo `sub.metMinScore`.
 - **2026-11-24:** Cập nhật tài liệu phản ánh dữ liệu Tổng quan được đọc trực tiếp từ 17 bảng Supabase qua `server/supabaseStore.ts` (`GET /api/bootstrap`).
 - **2026-11-21:** Cập nhật mô hình tổng quan liên trường thống nhất cho cả 3 cấp giáo viên (LV1, LV2, Master).
 - **2026-11-20:** Rà soát và tách tài liệu mô tả riêng cho tab Tổng quan Dashboard.

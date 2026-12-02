@@ -15,6 +15,7 @@ import {
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
   extractQuestionSearchFields,
+  filterClassTaskSubmissions,
   filterClassesByGradeAndQuery,
   filterIC3ModulesByReadiness,
   filterKnowledgeCategoriesByReadiness,
@@ -79,6 +80,7 @@ import {
   shouldUploadQuestionImageOnSave,
   sliceQuestionsByOrderRange,
   splitVietnameseFullName,
+  suggestDefaultMinScore,
   summarizeClassStudentStats,
   summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
@@ -112,13 +114,26 @@ test('validateStudentPassword enforces length, no whitespace, and non-duplicate'
   assert.equal(validateStudentPassword('huy2026', 'dogiahuy').valid, true);
 });
 
-test('calculateIC3Score and passing threshold follow 1000-point IC3 standard', () => {
-  assert.equal(calculateIC3Score(7, 10), 700);
-  assert.equal(calculateIC3Score(10, 10), 1000);
+test('calculateIC3Score, suggestDefaultMinScore, and passing threshold compute 10 points per correct answer', () => {
+  assert.equal(calculateIC3Score(7, 10), 70);
+  assert.equal(calculateIC3Score(10, 10), 100);
+  assert.equal(calculateIC3Score(3, 5), 30);
+  assert.equal(calculateIC3Score(120, 120), 1200);
+  assert.equal(calculateIC3Score(9, 5), 50); // clamped to totalCount
   assert.equal(calculateIC3Score(0, 10), 0);
   assert.equal(calculateIC3Score(5, 0), 0);
-  assert.equal(isPassingIC3Score(700), true);
-  assert.equal(isPassingIC3Score(699), false);
+
+  assert.equal(suggestDefaultMinScore(0), 0);
+  assert.equal(suggestDefaultMinScore(3), 30);
+  assert.equal(suggestDefaultMinScore(4), 30);
+  assert.equal(suggestDefaultMinScore(5), 40);
+  assert.equal(suggestDefaultMinScore(10), 70);
+  assert.equal(suggestDefaultMinScore(120), 840);
+
+  assert.equal(isPassingIC3Score(70), true);
+  assert.equal(isPassingIC3Score(60), false);
+  assert.equal(isPassingIC3Score(40, 5), true);
+  assert.equal(isPassingIC3Score(30, 5), false);
 });
 
 test('gradeQuestion correctly evaluates all 5 IC3 question types', () => {
@@ -241,7 +256,7 @@ test('evaluateTaskCompletion and isStudentBreakUnlocked enforce requiredAttempts
       questionIds: ['q1'],
       estimatedMinutes: 10,
       requiredAttempts: 2,
-      minScore: 700,
+      minScore: 70,
     },
   ];
 
@@ -255,14 +270,14 @@ test('evaluateTaskCompletion and isStudentBreakUnlocked enforce requiredAttempts
       classId: 'c1',
       taskId: 't1',
       taskTitle: 'Task 1',
-      score: 650,
+      score: 60,
       correctCount: 6,
       totalCount: 10,
       durationSeconds: 120,
       completedAt: '2026-11-10T10:00:00Z',
       attemptNumber: 1,
       requiredAttempts: 2,
-      minScore: 700,
+      minScore: 70,
       metMinScore: false,
     },
     {
@@ -274,14 +289,14 @@ test('evaluateTaskCompletion and isStudentBreakUnlocked enforce requiredAttempts
       classId: 'c1',
       taskId: 't1',
       taskTitle: 'Task 1',
-      score: 800,
+      score: 80,
       correctCount: 8,
       totalCount: 10,
       durationSeconds: 110,
       completedAt: '2026-11-10T10:05:00Z',
       attemptNumber: 2,
       requiredAttempts: 2,
-      minScore: 700,
+      minScore: 70,
       metMinScore: true,
     },
   ];
@@ -294,13 +309,14 @@ test('evaluateTaskCompletion and isStudentBreakUnlocked enforce requiredAttempts
   subs.push({
     ...subs[1],
     id: 's3',
-    score: 900,
+    score: 90,
+    correctCount: 9,
     attemptNumber: 3,
   });
 
   const eval2 = evaluateTaskCompletion(subs, 'st1', tasks[0]);
   assert.equal(eval2.qualifyingAttempts, 2);
-  assert.equal(eval2.bestScore, 900);
+  assert.equal(eval2.bestScore, 90);
   assert.equal(eval2.completed, true);
   assert.equal(isStudentBreakUnlocked(tasks, subs, 'st1'), true);
 });
@@ -389,6 +405,7 @@ test('parseStudentsCsv and formatSubmissionsToCsv handle Vietnamese data and aut
 
   const out = formatSubmissionsToCsv([], [], []);
   assert.equal(out.startsWith('\uFEFF'), true);
+  assert.equal(out.includes('Điểm,Số câu đúng'), true);
 });
 
 test('part question ordering, range slicing, and reordering work accurately', () => {
@@ -3002,6 +3019,78 @@ test('getCategoryAggregateQuestionsSorted and findInactiveTaskPartError support 
   );
 });
 
+test('filterClassTaskSubmissions filters by classId, statusFilter, and sorts newest first', () => {
+  const subs: AdminTaskStatRecord[] = [
+    {
+      id: 'sub_old',
+      studentId: 'st1',
+      studentName: 'Nguyễn An',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'Nhiệm vụ 1',
+      score: 60,
+      correctCount: 6,
+      totalCount: 10,
+      durationSeconds: 90,
+      completedAt: '2026-12-01T08:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: false,
+    },
+    {
+      id: 'sub_other_class',
+      studentId: 'st2',
+      studentName: 'Trần Bình',
+      studentCode: '6A2-01',
+      schoolId: 'sch1',
+      classId: 'c2',
+      taskId: 't2',
+      taskTitle: 'Nhiệm vụ 2',
+      score: 90,
+      correctCount: 9,
+      totalCount: 10,
+      durationSeconds: 60,
+      completedAt: '2026-12-02T09:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+    {
+      id: 'sub_new_pass',
+      studentId: 'st1',
+      studentName: 'Nguyễn An',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'Nhiệm vụ 1',
+      score: 80,
+      correctCount: 8,
+      totalCount: 10,
+      durationSeconds: 75,
+      completedAt: '2026-12-02T08:30:00.000Z',
+      attemptNumber: 2,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+  ];
 
-
-
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all').map((s) => s.id),
+    ['sub_new_pass', 'sub_old']
+  );
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'pass').map((s) => s.id),
+    ['sub_new_pass']
+  );
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'fail').map((s) => s.id),
+    ['sub_old']
+  );
+  assert.deepEqual(filterClassTaskSubmissions(subs, '', 'all'), []);
+});
