@@ -1709,6 +1709,487 @@ test('HttpOnly session cookie persists auth across reloads, enforces HTTPS ifram
   assert.equal(afterLogoutBoot.status, 401);
 });
 
+test('Deleting a class task via PUT /api/class-tasks/:classId persists across bootstrap and cascades linked submissions cleanly', async () => {
+  const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const firstClass = beforeBoot.data.classes[0];
+  const firstStudent = beforeBoot.data.students.find(
+    (s) => s.classId === firstClass.id
+  );
+  assert(firstClass && firstStudent);
+
+  const prevConfig = beforeBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  const sampleQIds = beforeBoot.data.questions.slice(0, 2).map((q) => q.id);
+  const activePart = beforeBoot.data.knowledgeParts.find((p) => p.isEnabled !== false);
+  assert(activePart && sampleQIds.length >= 1);
+
+  // Seed 2 tasks on firstClass
+  const seedTasks = [
+    {
+      id: 'task_del_keep',
+      classId: firstClass.id,
+      orderIndex: 1,
+      title: 'Nhiệm vụ giữ lại',
+      description: '',
+      level: activePart.level,
+      category: activePart.category,
+      contentCode: activePart.code,
+      moduleFilter: activePart.module,
+      quizMode: 'practice',
+      questionIds: sampleQIds,
+      estimatedMinutes: 5,
+      requiredAttempts: 1,
+      minScore: 10,
+    },
+    {
+      id: 'task_del_remove',
+      classId: firstClass.id,
+      orderIndex: 2,
+      title: 'Nhiệm vụ sẽ bị xóa',
+      description: '',
+      level: activePart.level,
+      category: activePart.category,
+      contentCode: activePart.code,
+      moduleFilter: activePart.module,
+      quizMode: 'practice',
+      questionIds: sampleQIds,
+      estimatedMinutes: 5,
+      requiredAttempts: 1,
+      minScore: 10,
+    },
+  ];
+
+  const putSeedRes = await apiFetch<ClassTaskConfig>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: 'Kiểm thử xóa nhiệm vụ',
+        teacherName: 'GV Test',
+        breakRewardMinutes: 10,
+        tasks: seedTasks,
+      },
+    }
+  );
+  assert.equal(putSeedRes.status, 200);
+  assert.equal(putSeedRes.data.tasks.length, 2);
+
+  // Submit attempts on both tasks
+  const subKeepRes = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: firstStudent.id,
+      taskId: 'task_del_keep',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 20,
+    },
+  });
+  assert.equal(subKeepRes.status, 201);
+
+  const subRemoveRes = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: firstStudent.id,
+      taskId: 'task_del_remove',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 25,
+    },
+  });
+  assert.equal(subRemoveRes.status, 201);
+
+  // Delete task_del_remove via PUT /api/class-tasks/:classId
+  const deletePutRes = await apiFetch<ClassTaskConfig>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: {
+        assignmentTitle: 'Kiểm thử xóa nhiệm vụ',
+        teacherName: 'GV Test',
+        breakRewardMinutes: 10,
+        tasks: [seedTasks[0]],
+      },
+    }
+  );
+  assert.equal(deletePutRes.status, 200);
+  assert.deepEqual(
+    deletePutRes.data.tasks.map((t) => ({ id: t.id, orderIndex: t.orderIndex })),
+    [{ id: 'task_del_keep', orderIndex: 1 }]
+  );
+
+  // Verify persistence across GET /api/bootstrap & submission cascade cleanup
+  const afterDeleteBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const reloadedCfg = afterDeleteBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  assert(reloadedCfg);
+  assert.deepEqual(
+    reloadedCfg.tasks.map((t) => t.id),
+    ['task_del_keep']
+  );
+  assert.equal(
+    afterDeleteBoot.data.submissions.some((s) => s.taskId === 'task_del_remove'),
+    false
+  );
+  assert.equal(
+    afterDeleteBoot.data.submissions.some((s) => s.id === subKeepRes.data.id),
+    true
+  );
+
+  // Restore previous class task config
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
+      teacherName: prevConfig?.teacherName || 'GV Test',
+      breakRewardMinutes: prevConfig?.breakRewardMinutes ?? 10,
+      tasks: prevConfig?.tasks ?? [],
+    },
+  });
+});
+
+test('Break state writes wall-clock expiredAt, avoids resetting expiredAt on duplicate submissions, and resolves serverNow dynamically on bootstrap', async () => {
+  const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert(beforeBoot.data.serverNow);
+  assert(!Number.isNaN(Date.parse(beforeBoot.data.serverNow)));
+
+  const firstClass = beforeBoot.data.classes[0];
+  const student = beforeBoot.data.students.find(
+    (s) => s.classId === firstClass.id && !s.alwaysBreakReady
+  );
+  assert(firstClass && student);
+
+  const prevConfig = beforeBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  const sampleQIds = beforeBoot.data.questions.slice(0, 2).map((q) => q.id);
+  const activePart = beforeBoot.data.knowledgeParts.find((p) => p.isEnabled !== false);
+  assert(activePart && sampleQIds.length >= 1);
+
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: 'Kiểm thử wall-clock break',
+      teacherName: 'GV Test',
+      breakRewardMinutes: 12,
+      tasks: [
+        {
+          id: 'task_wallclock_break',
+          classId: firstClass.id,
+          orderIndex: 1,
+          title: 'Nhiệm vụ wall-clock',
+          description: '',
+          level: activePart.level,
+          category: activePart.category,
+          contentCode: activePart.code,
+          moduleFilter: activePart.module,
+          quizMode: 'practice',
+          questionIds: sampleQIds,
+          estimatedMinutes: 5,
+          requiredAttempts: 1,
+          minScore: 10,
+        },
+      ],
+    },
+  });
+
+  // First qualifying submission unlocks break with expiredAt = unlockedAt + 720s
+  const sub1 = await apiFetch('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: student.id,
+      taskId: 'task_wallclock_break',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 15,
+    },
+  });
+  assert.equal(sub1.status, 201);
+
+  const bootAfterUnlock = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const br1 = bootAfterUnlock.data.breakStates.find(
+    (b) => b.studentId === student.id
+  );
+  assert(br1 && br1.unlockedAt && br1.expiredAt);
+  assert.equal(br1.status, 'active');
+  assert.equal(br1.totalGrantedSeconds, 720);
+  const diffSec = Math.round(
+    (Date.parse(br1.expiredAt) - Date.parse(br1.unlockedAt)) / 1000
+  );
+  assert.equal(diffSec, 720);
+  assert.ok(br1.remainingSeconds > 700 && br1.remainingSeconds <= 720);
+
+  // Re-submitting the same already-completed task must NOT extend or reset expiredAt
+  await new Promise((r) => setTimeout(r, 25));
+  const sub2 = await apiFetch('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: student.id,
+      taskId: 'task_wallclock_break',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 12,
+    },
+  });
+  assert.equal(sub2.status, 201);
+
+  const bootAfterRepeat = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const br2 = bootAfterRepeat.data.breakStates.find(
+    (b) => b.studentId === student.id
+  );
+  assert(br2);
+  assert.equal(br2.expiredAt, br1.expiredAt);
+
+  // Simulate an expired breakState in localStore and verify GET /api/bootstrap resolves it dynamically as expired
+  const { getLocalDb } = await import('./localStore.js');
+  const localBr = getLocalDb().breakStates.find((b) => b.studentId === student.id);
+  assert(localBr);
+  localBr.expiredAt = new Date(Date.now() - 5000).toISOString();
+
+  const bootAfterExpire = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const brExpired = bootAfterExpire.data.breakStates.find(
+    (b) => b.studentId === student.id
+  );
+  assert(brExpired);
+  assert.equal(brExpired.status, 'expired');
+  assert.equal(brExpired.remainingSeconds, 0);
+
+  // Restore previous class task config
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
+      teacherName: prevConfig?.teacherName || 'GV Test',
+      breakRewardMinutes: prevConfig?.breakRewardMinutes ?? 10,
+      tasks: prevConfig?.tasks ?? [],
+    },
+  });
+});
+
+test('POST /api/classes/:id/reset-break-times enforces auth/validation and resets selected or full-class break times to 0', async () => {
+  const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const firstClass = beforeBoot.data.classes[0];
+  const studentsInClass = beforeBoot.data.students.filter(
+    (s) => s.classId === firstClass.id && !s.alwaysBreakReady
+  );
+  assert.ok(studentsInClass.length >= 2);
+  const st1 = studentsInClass[0];
+  const st2 = studentsInClass[1];
+  const prevConfig = beforeBoot.data.classTaskConfigs.find(
+    (c) => c.classId === firstClass.id
+  );
+  const sampleQIds = beforeBoot.data.questions.slice(0, 1).map((q) => q.id);
+  const activePart = beforeBoot.data.knowledgeParts.find(
+    (p) => p.isEnabled !== false
+  );
+  assert(activePart && sampleQIds.length >= 1);
+
+  // Set up 1 task and unlock break for st1 & st2
+  const putRes = await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: 'Kiểm thử Reset Giải lao',
+      teacherName: 'GV Test',
+      breakRewardMinutes: 10,
+      tasks: [
+        {
+          id: 'task_reset_break_test',
+          classId: firstClass.id,
+          orderIndex: 1,
+          title: 'Task Reset Break',
+          description: '',
+          level: activePart.level,
+          category: activePart.category,
+          contentCode: activePart.code,
+          moduleFilter: activePart.module,
+          quizMode: 'practice',
+          questionIds: sampleQIds,
+          estimatedMinutes: 5,
+          requiredAttempts: 1,
+          minScore: 10,
+        },
+      ],
+    },
+  });
+  assert.equal(putRes.status, 200);
+
+  const sub1Res = await apiFetch('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: st1.id,
+      taskId: 'task_reset_break_test',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 15,
+    },
+  });
+  assert.equal(sub1Res.status, 201);
+  const sub2Res = await apiFetch('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: st2.id,
+      taskId: 'task_reset_break_test',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 20,
+    },
+  });
+  assert.equal(sub2Res.status, 201);
+
+  // Unauthenticated request rejected
+  const unauthRes = await apiFetch(
+    `/api/classes/${firstClass.id}/reset-break-times`,
+    { method: 'POST', body: {} }
+  );
+  assert.equal(unauthRes.status, 401);
+
+  // Invalid empty studentIds array rejected
+  const badRes = await apiFetch(
+    `/api/classes/${firstClass.id}/reset-break-times`,
+    { method: 'POST', token: lv1Token, body: { studentIds: [] } }
+  );
+  assert.equal(badRes.status, 400);
+
+  // Cross-class student ID rejected
+  const otherClassStudent = beforeBoot.data.students.find(
+    (s) => s.classId !== firstClass.id
+  );
+  if (otherClassStudent) {
+    const crossRes = await apiFetch(
+      `/api/classes/${firstClass.id}/reset-break-times`,
+      {
+        method: 'POST',
+        token: lv1Token,
+        body: { studentIds: [otherClassStudent.id] },
+      }
+    );
+    assert.equal(crossRes.status, 404);
+  }
+
+  // Targeted reset for st1 only -> st1 becomes expired 0s, st2 stays active
+  const resetSt1 = await apiFetch<{
+    ok: boolean;
+    resetCount: number;
+    updatedCount: number;
+  }>(`/api/classes/${firstClass.id}/reset-break-times`, {
+    method: 'POST',
+    token: lv1Token,
+    body: { studentIds: [st1.id] },
+  });
+  assert.equal(resetSt1.status, 200);
+  assert.equal(resetSt1.data.ok, true);
+  assert.equal(resetSt1.data.resetCount, 1);
+
+  const bootAfterSt1 = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const br1 = bootAfterSt1.data.breakStates.find(
+    (b) => b.studentId === st1.id
+  );
+  const br2 = bootAfterSt1.data.breakStates.find(
+    (b) => b.studentId === st2.id
+  );
+  assert.equal(br1?.status, 'expired');
+  assert.equal(br1?.remainingSeconds, 0);
+  assert.equal(br1?.totalGrantedSeconds, 0);
+  assert.equal(br2?.status, 'active');
+  assert.ok((br2?.remainingSeconds ?? 0) > 500);
+
+  // Re-submitting the already completed task must NOT grant break time back to st1
+  await apiFetch('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: {
+      studentId: st1.id,
+      taskId: 'task_reset_break_test',
+      correctCount: 1,
+      totalCount: sampleQIds.length,
+      durationSeconds: 10,
+    },
+  });
+  const bootAfterResubmit = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const br1AfterResubmit = bootAfterResubmit.data.breakStates.find(
+    (b) => b.studentId === st1.id
+  );
+  assert.equal(br1AfterResubmit?.status, 'expired');
+  assert.equal(br1AfterResubmit?.remainingSeconds, 0);
+
+  // Full class reset resets st2 (and any other active students in class) to 0 as well
+  const resetClass = await apiFetch<{
+    ok: boolean;
+    resetCount: number;
+  }>(`/api/classes/${firstClass.id}/reset-break-times`, {
+    method: 'POST',
+    token: lv1Token,
+    body: {},
+  });
+  assert.equal(resetClass.status, 200);
+  assert.ok(resetClass.data.resetCount >= 1);
+
+  const bootAfterClass = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const br2AfterClass = bootAfterClass.data.breakStates.find(
+    (b) => b.studentId === st2.id
+  );
+  assert.equal(br2AfterClass?.status, 'expired');
+  assert.equal(br2AfterClass?.remainingSeconds, 0);
+  for (const st of studentsInClass) {
+    const br = bootAfterClass.data.breakStates.find(
+      (b) => b.studentId === st.id
+    );
+    if (br) {
+      assert.notEqual(br.status, 'active');
+      assert.equal(br.remainingSeconds, 0);
+    }
+  }
+
+  // Restore previous class task config
+  await apiFetch(`/api/class-tasks/${firstClass.id}`, {
+    method: 'PUT',
+    token: lv1Token,
+    body: {
+      assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
+      teacherName: prevConfig?.teacherName || 'GV Test',
+      breakRewardMinutes: prevConfig?.breakRewardMinutes ?? 10,
+      tasks: prevConfig?.tasks ?? [],
+    },
+  });
+});
+
+
+
+
 
 
 

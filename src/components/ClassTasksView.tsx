@@ -7,7 +7,9 @@ import {
   ChevronUp,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ import type {
 } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  computeAuthoritativeNowMs,
   evaluateTaskCompletion,
   filterClassTaskSubmissions,
   findInactiveTaskPartError,
@@ -32,8 +35,19 @@ import {
   getActiveQuestionSetsForTasks,
   getCategoryAggregateQuestionsSorted,
   getPartQuestionsSorted,
-  isStudentBreakUnlocked,
+  getStudentBreakDisplayInfo,
+  getSubmissionTaskFilterOptions,
+  getVisibleSelectionState,
+  moveClassTaskInList,
+  pruneSelectedStudentIds,
+  removeClassTaskAtIndex,
+  resolveSchoolAndClassSelection,
+  sortStudentsVietnameseAlpha,
   suggestDefaultMinScore,
+  summarizeClassTaskSubmissions,
+  toggleSelectAllVisibleStudents,
+  toggleStudentSelection,
+  type SubmissionSortBy,
   type SubmissionStatusFilter,
 } from '../utils/ic3Rules';
 import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
@@ -41,6 +55,7 @@ import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
 interface ClassTasksViewProps {
   db: Omit<AdminDatabase, 'teachers'>;
   currentTeacher: SafeTeacher;
+  serverSyncedPerfMs?: number;
   loading?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -49,21 +64,33 @@ interface ClassTasksViewProps {
 export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   db,
   currentTeacher,
+  serverSyncedPerfMs,
   loading = false,
   onRefresh,
   onNotify,
 }) => {
   const scopedClasses = db.classes;
 
+  const [selectedSchoolId, setSelectedSchoolId] = useState(
+    () =>
+      db.schools.find((s) => s.id === scopedClasses[0]?.schoolId)?.id ??
+      db.schools[0]?.id ??
+      ''
+  );
   const [selectedClassId, setSelectedClassId] = useState(
     scopedClasses[0]?.id ?? ''
   );
 
-  const effectiveClassId = scopedClasses.some((c) => c.id === selectedClassId)
-    ? selectedClassId
-    : scopedClasses[0]?.id ?? '';
-
-  const schoolMap = new Map(db.schools.map((s) => [s.id, s.name]));
+  const { effectiveSchoolId, schoolClasses, effectiveClassId } = useMemo(
+    () =>
+      resolveSchoolAndClassSelection(
+        db.schools,
+        scopedClasses,
+        selectedSchoolId,
+        selectedClassId
+      ),
+    [db.schools, scopedClasses, selectedSchoolId, selectedClassId]
+  );
 
   const buildDraft = (classId: string): ClassTaskConfig => {
     const existing = db.classTaskConfigs.find((c) => c.classId === classId);
@@ -103,6 +130,13 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [minScoreTouched, setMinScoreTouched] = useState<boolean>(false);
   const [taskModalError, setTaskModalError] = useState<string | null>(null);
 
+  // Modal 3: Confirm Delete Task Modal
+  const [taskPendingDelete, setTaskPendingDelete] = useState<{
+    index: number;
+    task: ClassTaskItem;
+  } | null>(null);
+  const [deleteTaskError, setDeleteTaskError] = useState<string | null>(null);
+
   useEffect(() => {
     setDraft(buildDraft(effectiveClassId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -110,22 +144,158 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
   const [submissionStatusFilter, setSubmissionStatusFilter] =
     useState<SubmissionStatusFilter>('all');
+  const [submissionStudentFilter, setSubmissionStudentFilter] =
+    useState<string>('all');
+  const [submissionTaskFilter, setSubmissionTaskFilter] =
+    useState<string>('all');
+  const [submissionSearchQuery, setSubmissionSearchQuery] =
+    useState<string>('');
+  const [submissionSortBy, setSubmissionSortBy] =
+    useState<SubmissionSortBy>('newest');
   const [completionExpanded, setCompletionExpanded] = useState(true);
   const [submissionsExpanded, setSubmissionsExpanded] = useState(true);
+
+  const [selectedBreakStudentIds, setSelectedBreakStudentIds] = useState<string[]>(
+    []
+  );
+  const [breakResetModal, setBreakResetModal] = useState<{
+    mode: 'class' | 'selected' | 'single';
+    studentIds?: string[];
+    studentName?: string;
+  } | null>(null);
+  const [breakResetBusy, setBreakResetBusy] = useState(false);
+  const [breakResetError, setBreakResetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSubmissionStudentFilter('all');
+    setSubmissionTaskFilter('all');
+    setSelectedBreakStudentIds([]);
+    setBreakResetModal(null);
+    setBreakResetError(null);
+  }, [effectiveClassId]);
+
+  const [nowTickPerfMs, setNowTickPerfMs] = useState<number>(() =>
+    typeof performance !== 'undefined' ? performance.now() : 0
+  );
+
+  useEffect(() => {
+    if (serverSyncedPerfMs !== undefined) {
+      setNowTickPerfMs(serverSyncedPerfMs);
+    }
+  }, [serverSyncedPerfMs]);
+
+  const syncedPerfBase = serverSyncedPerfMs ?? 0;
+  const authoritativeNowMs = computeAuthoritativeNowMs(
+    db.serverNow,
+    syncedPerfBase,
+    nowTickPerfMs
+  );
 
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === effectiveClassId),
     [db.students, effectiveClassId]
   );
 
+  const selectableBreakStudentIds = useMemo(
+    () => classStudents.filter((s) => !s.alwaysBreakReady).map((s) => s.id),
+    [classStudents]
+  );
+
+  useEffect(() => {
+    setSelectedBreakStudentIds((prev) =>
+      pruneSelectedStudentIds(prev, selectableBreakStudentIds)
+    );
+  }, [selectableBreakStudentIds]);
+
+  const breakSelectionState = useMemo(
+    () =>
+      getVisibleSelectionState(
+        selectedBreakStudentIds,
+        selectableBreakStudentIds
+      ),
+    [selectedBreakStudentIds, selectableBreakStudentIds]
+  );
+
+  const breakStateByStudent = useMemo(
+    () => new Map(db.breakStates.map((b) => [b.studentId, b])),
+    [db.breakStates]
+  );
+
+  const hasActiveTimedBreak = useMemo(
+    () =>
+      classStudents.some((st) => {
+        if (st.alwaysBreakReady) return false;
+        const info = getStudentBreakDisplayInfo({
+          student: st,
+          tasks: draft.tasks,
+          submissions: db.submissions,
+          breakState: breakStateByStudent.get(st.id),
+          breakRewardMinutes: draft.breakRewardMinutes,
+          nowMs: authoritativeNowMs,
+        });
+        return info.mode === 'active' && Boolean(info.expiredAt);
+      }),
+    [
+      classStudents,
+      draft.tasks,
+      draft.breakRewardMinutes,
+      db.submissions,
+      breakStateByStudent,
+      authoritativeNowMs,
+    ]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTimedBreak || typeof window === 'undefined') return;
+    const timer = window.setInterval(() => {
+      setNowTickPerfMs(
+        typeof performance !== 'undefined' ? performance.now() : 0
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveTimedBreak]);
+
   const unlockedStudentCount = useMemo(
     () =>
-      classStudents.filter(
-        (st) =>
-          st.alwaysBreakReady ||
-          isStudentBreakUnlocked(draft.tasks, db.submissions, st.id)
-      ).length,
-    [classStudents, draft.tasks, db.submissions]
+      classStudents.filter((st) => {
+        const info = getStudentBreakDisplayInfo({
+          student: st,
+          tasks: draft.tasks,
+          submissions: db.submissions,
+          breakState: breakStateByStudent.get(st.id),
+          breakRewardMinutes: draft.breakRewardMinutes,
+          nowMs: authoritativeNowMs,
+        });
+        return info.mode === 'demo' || info.mode === 'active';
+      }).length,
+    [
+      classStudents,
+      draft.tasks,
+      draft.breakRewardMinutes,
+      db.submissions,
+      breakStateByStudent,
+      authoritativeNowMs,
+    ]
+  );
+
+  const allClassSubmissionsCount = useMemo(
+    () => db.submissions.filter((s) => s.classId === effectiveClassId).length,
+    [db.submissions, effectiveClassId]
+  );
+
+  const sortedClassStudentsForFilter = useMemo(
+    () => sortStudentsVietnameseAlpha(classStudents),
+    [classStudents]
+  );
+
+  const submissionTaskOptions = useMemo(
+    () =>
+      getSubmissionTaskFilterOptions(
+        draft.tasks,
+        db.submissions,
+        effectiveClassId
+      ),
+    [draft.tasks, db.submissions, effectiveClassId]
   );
 
   const classSubmissions = useMemo(
@@ -133,10 +303,44 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       filterClassTaskSubmissions(
         db.submissions,
         effectiveClassId,
-        submissionStatusFilter
+        submissionStatusFilter,
+        {
+          studentId: submissionStudentFilter,
+          taskId: submissionTaskFilter,
+          searchQuery: submissionSearchQuery,
+          sortBy: submissionSortBy,
+        }
       ),
-    [db.submissions, effectiveClassId, submissionStatusFilter]
+    [
+      db.submissions,
+      effectiveClassId,
+      submissionStatusFilter,
+      submissionStudentFilter,
+      submissionTaskFilter,
+      submissionSearchQuery,
+      submissionSortBy,
+    ]
   );
+
+  const submissionSummary = useMemo(
+    () => summarizeClassTaskSubmissions(classSubmissions),
+    [classSubmissions]
+  );
+
+  const hasActiveSubmissionFilters =
+    submissionStatusFilter !== 'all' ||
+    submissionStudentFilter !== 'all' ||
+    submissionTaskFilter !== 'all' ||
+    submissionSearchQuery.trim() !== '' ||
+    submissionSortBy !== 'newest';
+
+  function resetSubmissionFilters() {
+    setSubmissionStatusFilter('all');
+    setSubmissionStudentFilter('all');
+    setSubmissionTaskFilter('all');
+    setSubmissionSearchQuery('');
+    setSubmissionSortBy('newest');
+  }
 
   const knowledgeContext = useMemo(
     () => ({
@@ -587,31 +791,69 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     }
   }
 
-  function moveTask(idx: number, dir: -1 | 1) {
+  async function moveTask(idx: number, dir: -1 | 1) {
+    if (!effectiveClassId || saving) return;
     const targetIdx = idx + dir;
     if (targetIdx < 0 || targetIdx >= draft.tasks.length) return;
-    const next = [...draft.tasks];
-    [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
-    setDraft((prev) => ({
-      ...prev,
-      tasks: next.map((t, i) => ({ ...t, orderIndex: i + 1 })),
-    }));
+    const nextConfig: ClassTaskConfig = {
+      ...draft,
+      tasks: moveClassTaskInList(draft.tasks, idx, dir),
+      updatedAt: new Date().toISOString(),
+    };
+    setSaving(true);
+    try {
+      const saved = await api.saveClassTaskConfig(effectiveClassId, nextConfig);
+      setDraft(saved);
+      await onRefresh();
+      onNotify('Đã cập nhật thứ tự nhiệm vụ và lưu cấu hình lớp.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Lỗi cập nhật thứ tự nhiệm vụ.',
+        true
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function removeTask(idx: number) {
-    setDraft((prev) => ({
-      ...prev,
-      tasks: prev.tasks
-        .filter((_, i) => i !== idx)
-        .map((t, i) => ({ ...t, orderIndex: i + 1 })),
-    }));
+  function requestRemoveTask(idx: number) {
+    const target = draft.tasks[idx];
+    if (!target || saving) return;
+    setDeleteTaskError(null);
+    setTaskPendingDelete({ index: idx, task: target });
+  }
+
+  async function confirmRemoveTask() {
+    if (!effectiveClassId || !taskPendingDelete || saving) return;
+    const { index, task } = taskPendingDelete;
+    const nextConfig: ClassTaskConfig = {
+      ...draft,
+      tasks: removeClassTaskAtIndex(draft.tasks, index),
+      updatedAt: new Date().toISOString(),
+    };
+    setSaving(true);
+    setDeleteTaskError(null);
+    try {
+      const saved = await api.saveClassTaskConfig(effectiveClassId, nextConfig);
+      setDraft(saved);
+      await onRefresh();
+      setTaskPendingDelete(null);
+      onNotify(`Đã xóa nhiệm vụ "${task.title}" và lưu cấu hình lớp.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi xóa nhiệm vụ.';
+      setDeleteTaskError(msg);
+      onNotify(msg, true);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleSaveAll() {
     if (!effectiveClassId) return;
     setSaving(true);
     try {
-      await api.saveClassTaskConfig(effectiveClassId, draft);
+      const saved = await api.saveClassTaskConfig(effectiveClassId, draft);
+      setDraft(saved);
       await onRefresh();
       onNotify('Đã lưu cấu hình Bài tập và Phần thưởng Giải lao cho lớp.');
     } catch (err) {
@@ -621,26 +863,133 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     }
   }
 
+  function openBreakResetModal(target: {
+    mode: 'class' | 'selected' | 'single';
+    studentIds?: string[];
+    studentName?: string;
+  }) {
+    if (!effectiveClassId || breakResetBusy) return;
+    setBreakResetError(null);
+    setBreakResetModal(target);
+  }
+
+  async function confirmResetBreakTimes() {
+    if (!effectiveClassId || !breakResetModal || breakResetBusy) return;
+    setBreakResetBusy(true);
+    setBreakResetError(null);
+    try {
+      const targetIds =
+        breakResetModal.mode === 'class'
+          ? undefined
+          : breakResetModal.studentIds;
+      const res = await api.resetClassBreakTimes(effectiveClassId, targetIds);
+      await onRefresh();
+      if (breakResetModal.mode === 'selected') {
+        setSelectedBreakStudentIds([]);
+      } else if (breakResetModal.mode === 'single' && targetIds?.[0]) {
+        setSelectedBreakStudentIds((prev) =>
+          prev.filter((id) => id !== targetIds[0])
+        );
+      } else {
+        setSelectedBreakStudentIds([]);
+      }
+      setBreakResetModal(null);
+
+      if (res.resetCount > 0) {
+        const demoNote =
+          res.skippedDemoCount > 0
+            ? ` (giữ nguyên ${res.skippedDemoCount} tài khoản Demo)`
+            : '';
+        onNotify(
+          `Đã reset thời gian giải lao của ${res.resetCount} học sinh về 0 giây${demoNote}.`
+        );
+      } else {
+        onNotify(
+          'Đã đặt lại trạng thái về 0 giây (không có học sinh thường nào đang còn giờ giải lao hoạt động).'
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Lỗi reset thời gian giải lao học sinh.';
+      setBreakResetError(msg);
+      onNotify(msg, true);
+    } finally {
+      setBreakResetBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
-      {/* Class Selector + Action Buttons */}
+      {/* Class Selector (School -> Class) + Action Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <label htmlFor="task-class-select" className="text-sm font-medium">
-            Chọn lớp giao bài:
-          </label>
-          <select
-            id="task-class-select"
-            value={effectiveClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
-            className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium"
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="task-school-select"
+              className="text-sm font-medium whitespace-nowrap"
+            >
+              Chọn trường:
+            </label>
+            <select
+              id="task-school-select"
+              data-testid="task-school-select"
+              value={effectiveSchoolId}
+              disabled={db.schools.length === 0}
+              onChange={(e) => {
+                const nextSchoolId = e.target.value;
+                setSelectedSchoolId(nextSchoolId);
+                const firstClassInSchool = scopedClasses.find(
+                  (c) => c.schoolId === nextSchoolId
+                );
+                setSelectedClassId(firstClassInSchool?.id ?? '');
+              }}
+              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium disabled:opacity-50"
+            >
+              {db.schools.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+              {db.schools.length === 0 && (
+                <option value="">Chưa có trường học</option>
+              )}
+            </select>
+          </div>
+
+          <span
+            aria-hidden="true"
+            className="text-slate-400 dark:text-slate-500 text-sm hidden sm:inline"
           >
-            {scopedClasses.map((c) => (
-              <option key={c.id} value={c.id}>
-                Lớp {c.name} — {schoolMap.get(c.schoolId)}
-              </option>
-            ))}
-          </select>
+            ›
+          </span>
+
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="task-class-select"
+              className="text-sm font-medium whitespace-nowrap"
+            >
+              Chọn lớp:
+            </label>
+            <select
+              id="task-class-select"
+              data-testid="task-class-select"
+              value={effectiveClassId}
+              disabled={schoolClasses.length === 0}
+              onChange={(e) => setSelectedClassId(e.target.value)}
+              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-medium disabled:opacity-50"
+            >
+              {schoolClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Lớp {c.name} ({c.grade})
+                </option>
+              ))}
+              {schoolClasses.length === 0 && (
+                <option value="">Trường chưa có lớp</option>
+              )}
+            </select>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -771,8 +1120,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     <button
                       type="button"
                       aria-label={`Di chuyển nhiệm vụ ${idx + 1} lên`}
-                      disabled={idx === 0}
-                      onClick={() => moveTask(idx, -1)}
+                      disabled={saving || idx === 0}
+                      onClick={() => void moveTask(idx, -1)}
                       className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <ArrowUp className="w-3.5 h-3.5" />
@@ -780,8 +1129,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     <button
                       type="button"
                       aria-label={`Di chuyển nhiệm vụ ${idx + 1} xuống`}
-                      disabled={idx === draft.tasks.length - 1}
-                      onClick={() => moveTask(idx, 1)}
+                      disabled={saving || idx === draft.tasks.length - 1}
+                      onClick={() => void moveTask(idx, 1)}
                       className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />
@@ -789,8 +1138,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     <button
                       type="button"
                       aria-label={`Sửa nhiệm vụ ${idx + 1}`}
+                      disabled={saving}
                       onClick={() => openEditTaskModal(idx)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Sửa</span>
@@ -798,8 +1148,10 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     <button
                       type="button"
                       aria-label={`Xóa nhiệm vụ ${idx + 1}`}
-                      onClick={() => removeTask(idx)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      data-testid={`delete-task-btn-${task.id}`}
+                      disabled={saving}
+                      onClick={() => requestRemoveTask(idx)}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 disabled:opacity-40 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -861,92 +1213,237 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         </div>
 
         {completionExpanded && (
-          <div
-            id="class-tasks-completion-panel"
-            className="overflow-x-auto overflow-y-auto max-h-[440px]"
-          >
-            <table className="w-full text-left text-sm">
-              <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
-                <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                  <th className="py-2 pr-4 font-medium">Mã HS</th>
-                  <th className="py-2 pr-4 font-medium">Họ và tên</th>
-                  <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
-                  <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
-                  <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
-                </tr>
-              </thead>
-              {loading ? (
-                <TableSkeletonRows
-                  rows={6}
-                  ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
-                  columns={[
-                    { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
-                  ]}
-                />
-              ) : (
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {classStudents.map((st) => {
-                    const completedTasks = draft.tasks.filter(
-                      (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
-                    ).length;
-                    const unlocked =
-                      st.alwaysBreakReady ||
-                      isStudentBreakUnlocked(draft.tasks, db.submissions, st.id);
-                    const breakState = db.breakStates.find(
-                      (b) => b.studentId === st.id
-                    );
-                    const bestScore = db.submissions
-                      .filter((s) => s.studentId === st.id)
-                      .reduce((max, s) => Math.max(max, s.score), 0);
+          <>
+            {!loading && classStudents.length > 0 && (
+              <div
+                data-testid="break-reset-toolbar"
+                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  {selectedBreakStudentIds.length > 0 ? (
+                    <>
+                      <span>
+                        Đã chọn{' '}
+                        <strong className="font-mono text-slate-900 dark:text-white">
+                          {selectedBreakStudentIds.length}
+                        </strong>{' '}
+                        học sinh
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="clear-break-selection-btn"
+                        onClick={() => setSelectedBreakStudentIds([])}
+                        className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                      >
+                        Bỏ chọn
+                      </button>
+                    </>
+                  ) : (
+                    <span>
+                      Tích chọn học sinh để reset riêng, hoặc reset cả lớp về 0 giây.
+                    </span>
+                  )}
+                </div>
 
-                    return (
-                      <tr key={st.id} className="h-11">
-                        <td className="py-2 pr-4 font-mono text-xs text-slate-500">
-                          {st.studentCode}
-                        </td>
-                        <td className="py-2 pr-4 font-medium">{st.fullName}</td>
-                        <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                          {completedTasks}/{draft.tasks.length} nhiệm vụ
-                        </td>
-                        <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                          {bestScore > 0 ? `${bestScore} điểm` : '—'}
-                        </td>
-                        <td className="py-2 text-right text-xs">
-                          {st.alwaysBreakReady ? (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                              Luôn mở (Demo)
-                            </span>
-                          ) : unlocked ? (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
-                              Đang mở ({formatDuration(breakState?.remainingSeconds ?? draft.breakRewardMinutes * 60)})
-                            </span>
-                          ) : (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              Đang khóa
-                            </span>
-                          )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedBreakStudentIds.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="reset-selected-break-btn"
+                      disabled={breakResetBusy}
+                      onClick={() =>
+                        openBreakResetModal({
+                          mode: 'selected',
+                          studentIds: selectedBreakStudentIds,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        Reset giải lao đã chọn ({selectedBreakStudentIds.length})
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="reset-class-break-btn"
+                    disabled={breakResetBusy || selectableBreakStudentIds.length === 0}
+                    onClick={() => openBreakResetModal({ mode: 'class' })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset giải lao cả lớp</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              id="class-tasks-completion-panel"
+              className="overflow-x-auto overflow-y-auto max-h-[440px]"
+            >
+              <table className="w-full text-left text-sm">
+                <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                  <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-2 pr-3 w-8 font-medium">
+                      <input
+                        type="checkbox"
+                        data-testid="select-all-break-students-checkbox"
+                        aria-label="Chọn tất cả học sinh để reset giờ giải lao"
+                        disabled={loading || selectableBreakStudentIds.length === 0}
+                        checked={breakSelectionState.allVisibleSelected}
+                        ref={(el) => {
+                          if (el) {
+                            el.indeterminate =
+                              breakSelectionState.someVisibleSelected;
+                          }
+                        }}
+                        onChange={() =>
+                          setSelectedBreakStudentIds((prev) =>
+                            toggleSelectAllVisibleStudents(
+                              prev,
+                              selectableBreakStudentIds
+                            )
+                          )
+                        }
+                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                      />
+                    </th>
+                    <th className="py-2 pr-4 font-medium">Mã HS</th>
+                    <th className="py-2 pr-4 font-medium">Họ và tên</th>
+                    <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
+                    <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
+                    <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
+                  </tr>
+                </thead>
+                {loading ? (
+                  <TableSkeletonRows
+                    rows={6}
+                    ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
+                    columns={[
+                      { variant: 'mono', widths: ['w-4'], cellClassName: 'py-2 pr-3' },
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
+                    ]}
+                  />
+                ) : (
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {classStudents.map((st) => {
+                      const completedTasks = draft.tasks.filter(
+                        (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
+                      ).length;
+                      const breakState = breakStateByStudent.get(st.id);
+                      const breakInfo = getStudentBreakDisplayInfo({
+                        student: st,
+                        tasks: draft.tasks,
+                        submissions: db.submissions,
+                        breakState,
+                        breakRewardMinutes: draft.breakRewardMinutes,
+                        nowMs: authoritativeNowMs,
+                      });
+                      const bestScore = db.submissions
+                        .filter((s) => s.studentId === st.id)
+                        .reduce((max, s) => Math.max(max, s.score), 0);
+                      const isDemo = Boolean(st.alwaysBreakReady);
+                      const isChecked =
+                        !isDemo && selectedBreakStudentIds.includes(st.id);
+
+                      return (
+                        <tr key={st.id} className="h-11">
+                          <td className="py-2 pr-3">
+                            <input
+                              type="checkbox"
+                              data-testid={`select-break-student-${st.id}`}
+                              aria-label={`Chọn học sinh ${st.fullName} để reset giờ giải lao`}
+                              disabled={isDemo || breakResetBusy}
+                              title={
+                                isDemo
+                                  ? 'Tài khoản Demo luôn mở giải lao'
+                                  : `Chọn ${st.fullName}`
+                              }
+                              checked={isChecked}
+                              onChange={() =>
+                                setSelectedBreakStudentIds((prev) =>
+                                  toggleStudentSelection(prev, st.id)
+                                )
+                              }
+                              className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                            />
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs text-slate-500">
+                            {st.studentCode}
+                          </td>
+                          <td className="py-2 pr-4 font-medium">{st.fullName}</td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                            {completedTasks}/{draft.tasks.length} nhiệm vụ
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                            {bestScore > 0 ? `${bestScore} điểm` : '—'}
+                          </td>
+                          <td
+                            className="py-2 text-right text-xs"
+                            data-testid={`student-break-status-${st.id}`}
+                          >
+                            {breakInfo.mode === 'demo' ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                Luôn mở (Demo)
+                              </span>
+                            ) : breakInfo.mode === 'active' ? (
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                                  Đang mở ({formatDuration(breakInfo.remainingSeconds)})
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid={`reset-student-break-btn-${st.id}`}
+                                  aria-label={`Reset giờ giải lao của ${st.fullName} về 0`}
+                                  disabled={breakResetBusy}
+                                  onClick={() =>
+                                    openBreakResetModal({
+                                      mode: 'single',
+                                      studentIds: [st.id],
+                                      studentName: st.fullName,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reset 0s</span>
+                                </button>
+                              </div>
+                            ) : breakInfo.mode === 'expired' ? (
+                              <span className="text-amber-700 dark:text-amber-400 font-medium">
+                                Đã hết giờ giải lao
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                Đang khóa
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {classStudents.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="py-8 text-center text-sm text-slate-500"
+                        >
+                          Lớp này chưa có học sinh nào.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {classStudents.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="py-8 text-center text-sm text-slate-500"
-                      >
-                        Lớp này chưa có học sinh nào.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              )}
-            </table>
-          </div>
+                    )}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          </>
         )}
       </section>
 
@@ -960,10 +1457,14 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Chi tiết Lịch sử Nộp bài ({classSubmissions.length})
+              Chi tiết Lịch sử Nộp bài (
+              {hasActiveSubmissionFilters
+                ? `${classSubmissions.length}/${allClassSubmissionsCount}`
+                : classSubmissions.length}
+              )
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Hiển thị toàn bộ các lượt làm bài đã nộp của học sinh thuộc lớp đang chọn.
+              Lọc theo học sinh, nhiệm vụ, trạng thái đạt điểm sàn và xem thống kê nhanh kết quả của lớp đang chọn.
             </p>
           </div>
 
@@ -978,6 +1479,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   <button
                     key={tab.id}
                     type="button"
+                    data-testid={`submissions-status-tab-${tab.id}`}
                     onClick={() =>
                       setSubmissionStatusFilter(tab.id as SubmissionStatusFilter)
                     }
@@ -1017,92 +1519,248 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         </div>
 
         {submissionsExpanded && (
-          <div
-            id="class-tasks-submissions-panel"
-            className="overflow-x-auto overflow-y-auto max-h-[440px]"
-          >
-            <table className="w-full text-left text-sm whitespace-nowrap">
-              <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
-                <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                  <th className="py-2 pr-4 font-medium">Học sinh</th>
-                  <th className="py-2 pr-4 font-medium">Nhiệm vụ</th>
-                  <th className="py-2 pr-4 font-medium text-right">Lần</th>
-                  <th className="py-2 pr-4 font-medium text-right">Đúng/Tổng</th>
-                  <th className="py-2 pr-4 font-medium text-right">Điểm</th>
-                  <th className="py-2 pr-4 font-medium text-right">Thời gian</th>
-                  <th className="py-2 font-medium text-right">Kết quả</th>
-                </tr>
-              </thead>
-              {loading ? (
-                <TableSkeletonRows
-                  rows={6}
-                  rowHeightClass="h-10"
-                  testId="class-tasks-submissions-skeleton"
-                  ariaLabel="Đang tải chi tiết lịch sử nộp bài của lớp..."
-                  columns={[
-                    { variant: 'text', widths: ['w-40', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'text', widths: ['w-32', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', align: 'right', widths: ['w-12', 'w-14'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'mono', align: 'right', widths: ['w-14', 'w-16'], cellClassName: 'py-2 pr-4' },
-                    { variant: 'text', align: 'right', widths: ['w-20', 'w-24'], cellClassName: 'py-2' },
-                  ]}
+          <>
+            {/* Multi-criteria Filter Toolbar */}
+            <div
+              data-testid="submissions-filter-bar"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
+            >
+              <div className="lg:col-span-4 relative">
+                <label htmlFor="submissions-search-input" className="sr-only">
+                  Tìm kiếm học sinh hoặc nhiệm vụ
+                </label>
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="submissions-search-input"
+                  data-testid="submissions-search-input"
+                  type="search"
+                  value={submissionSearchQuery}
+                  onChange={(e) => setSubmissionSearchQuery(e.target.value)}
+                  placeholder="Tìm tên, mã HS hoặc nhiệm vụ..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400"
                 />
-              ) : (
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {classSubmissions.map((s) => (
-                    <tr key={s.id} className="h-10">
-                      <td className="py-2 pr-4">
-                        <span className="font-medium">{s.studentName}</span>
-                        <span className="text-xs text-slate-400 ml-1.5 font-mono">
-                          {s.studentCode}
-                        </span>
-                      </td>
-                      <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
-                        {s.taskTitle}
-                      </td>
-                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
-                        {s.attemptNumber}/{s.requiredAttempts}
-                      </td>
-                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
-                        {s.correctCount}/{s.totalCount}
-                      </td>
-                      <td className="py-2 pr-4 font-mono font-semibold tabular-nums text-right">
-                        {s.score}
-                      </td>
-                      <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-500">
-                        {formatDuration(s.durationSeconds)}
-                      </td>
-                      <td className="py-2 text-right text-xs font-medium">
-                        {s.metMinScore ? (
-                          <span className="text-emerald-700 dark:text-emerald-400">
-                            Đạt (≥{s.minScore})
-                          </span>
-                        ) : (
-                          <span className="text-red-600 dark:text-red-400">
-                            Chưa đạt ({s.minScore})
-                          </span>
-                        )}
-                      </td>
-                    </tr>
+              </div>
+
+              <div className="lg:col-span-3">
+                <label htmlFor="submissions-student-filter" className="sr-only">
+                  Lọc theo học sinh
+                </label>
+                <select
+                  id="submissions-student-filter"
+                  data-testid="submissions-student-filter"
+                  value={submissionStudentFilter}
+                  onChange={(e) => setSubmissionStudentFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                >
+                  <option value="all">
+                    Tất cả học sinh ({sortedClassStudentsForFilter.length})
+                  </option>
+                  {sortedClassStudentsForFilter.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.studentCode} — {st.fullName}
+                    </option>
                   ))}
-                  {classSubmissions.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={7}
-                        className="py-8 text-center text-sm text-slate-500"
-                      >
-                        {submissionStatusFilter === 'all'
-                          ? 'Lớp này chưa có lượt nộp bài nào.'
-                          : 'Chưa có lượt nộp bài nào khớp bộ lọc.'}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              )}
-            </table>
-          </div>
+                </select>
+              </div>
+
+              <div className="lg:col-span-3">
+                <label htmlFor="submissions-task-filter" className="sr-only">
+                  Lọc theo nhiệm vụ
+                </label>
+                <select
+                  id="submissions-task-filter"
+                  data-testid="submissions-task-filter"
+                  value={submissionTaskFilter}
+                  onChange={(e) => setSubmissionTaskFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                >
+                  <option value="all">
+                    Tất cả nhiệm vụ ({submissionTaskOptions.length})
+                  </option>
+                  {submissionTaskOptions.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="lg:col-span-2 flex items-center gap-1.5">
+                <label htmlFor="submissions-sort-select" className="sr-only">
+                  Sắp xếp danh sách nộp bài
+                </label>
+                <select
+                  id="submissions-sort-select"
+                  data-testid="submissions-sort-select"
+                  value={submissionSortBy}
+                  onChange={(e) =>
+                    setSubmissionSortBy(e.target.value as SubmissionSortBy)
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                >
+                  <option value="newest">Mới nhất</option>
+                  <option value="name_asc">Tên A → Z</option>
+                  <option value="name_desc">Tên Z → A</option>
+                  <option value="score_desc">Điểm cao → thấp</option>
+                  <option value="score_asc">Điểm thấp → cao</option>
+                  <option value="duration_asc">Nhanh nhất</option>
+                </select>
+
+                {hasActiveSubmissionFilters && (
+                  <button
+                    type="button"
+                    data-testid="submissions-reset-filters-btn"
+                    title="Đặt lại bộ lọc"
+                    aria-label="Xóa bộ lọc lịch sử nộp bài"
+                    onClick={resetSubmissionFilters}
+                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filtered Result Statistics Strip */}
+            <div
+              data-testid="submissions-summary-strip"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+            >
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Lượt nộp phù hợp
+                </div>
+                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {submissionSummary.totalCount} lượt
+                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                    ({submissionSummary.uniqueStudentCount} HS)
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Tỷ lệ đạt điểm sàn
+                </div>
+                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {submissionSummary.passRate}%
+                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                    ({submissionSummary.passCount} đạt · {submissionSummary.failCount} chưa đạt)
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Điểm trung bình / Cao nhất
+                </div>
+                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {submissionSummary.avgScore} điểm
+                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                    (Cao nhất: {submissionSummary.maxScore})
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Thời gian làm trung bình
+                </div>
+                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {submissionSummary.totalCount > 0
+                    ? formatDuration(submissionSummary.avgDurationSeconds)
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div
+              id="class-tasks-submissions-panel"
+              className="overflow-x-auto overflow-y-auto max-h-[440px]"
+            >
+              <table className="w-full text-left text-sm whitespace-nowrap">
+                <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                  <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-2 pr-4 font-medium">Học sinh</th>
+                    <th className="py-2 pr-4 font-medium">Nhiệm vụ</th>
+                    <th className="py-2 pr-4 font-medium text-right">Lần</th>
+                    <th className="py-2 pr-4 font-medium text-right">Đúng/Tổng</th>
+                    <th className="py-2 pr-4 font-medium text-right">Điểm</th>
+                    <th className="py-2 pr-4 font-medium text-right">Thời gian</th>
+                    <th className="py-2 font-medium text-right">Kết quả</th>
+                  </tr>
+                </thead>
+                {loading ? (
+                  <TableSkeletonRows
+                    rows={6}
+                    rowHeightClass="h-10"
+                    testId="class-tasks-submissions-skeleton"
+                    ariaLabel="Đang tải chi tiết lịch sử nộp bài của lớp..."
+                    columns={[
+                      { variant: 'text', widths: ['w-40', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', widths: ['w-32', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', align: 'right', widths: ['w-12', 'w-14'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', align: 'right', widths: ['w-14', 'w-16'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', align: 'right', widths: ['w-20', 'w-24'], cellClassName: 'py-2' },
+                    ]}
+                  />
+                ) : (
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {classSubmissions.map((s) => (
+                      <tr key={s.id} className="h-10">
+                        <td className="py-2 pr-4">
+                          <span className="font-medium">{s.studentName}</span>
+                          <span className="text-xs text-slate-400 ml-1.5 font-mono">
+                            {s.studentCode}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
+                          {s.taskTitle}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                          {s.attemptNumber}/{s.requiredAttempts}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                          {s.correctCount}/{s.totalCount}
+                        </td>
+                        <td className="py-2 pr-4 font-mono font-semibold tabular-nums text-right">
+                          {s.score}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-500">
+                          {formatDuration(s.durationSeconds)}
+                        </td>
+                        <td className="py-2 text-right text-xs font-medium">
+                          {s.metMinScore ? (
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              Đạt (≥{s.minScore})
+                            </span>
+                          ) : (
+                            <span className="text-red-600 dark:text-red-400">
+                              Chưa đạt ({s.minScore})
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {classSubmissions.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          className="py-8 text-center text-sm text-slate-500"
+                        >
+                          {allClassSubmissionsCount === 0
+                            ? 'Lớp này chưa có lượt nộp bài nào.'
+                            : 'Chưa có lượt nộp bài nào khớp bộ lọc đang chọn.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          </>
         )}
       </section>
 
@@ -1701,6 +2359,254 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal 3: Xác nhận xóa nhiệm vụ */}
+      {taskPendingDelete && (() => {
+        const linkedSubmissionsCount = db.submissions.filter(
+          (s) => s.taskId === taskPendingDelete.task.id
+        ).length;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="task-delete-modal-title"
+            data-testid="delete-task-modal"
+            className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+            onClick={() => {
+              if (!saving) {
+                setTaskPendingDelete(null);
+                setDeleteTaskError(null);
+              }
+            }}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                <h3
+                  id="task-delete-modal-title"
+                  className="font-display text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  Xác nhận xóa nhiệm vụ
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Đóng hộp thoại xác nhận xóa"
+                  disabled={saving}
+                  onClick={() => {
+                    setTaskPendingDelete(null);
+                    setDeleteTaskError(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 text-sm">
+                <p className="text-slate-700 dark:text-slate-300">
+                  Bạn có chắc chắn muốn xóa{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    Nhiệm vụ #{taskPendingDelete.index + 1}: {taskPendingDelete.task.title}
+                  </strong>
+                  ?
+                </p>
+
+                {linkedSubmissionsCount > 0 && (
+                  <div className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      Nhiệm vụ này hiện có{' '}
+                      <strong className="font-mono">{linkedSubmissionsCount}</strong>{' '}
+                      lượt nộp bài của học sinh. Khi xóa nhiệm vụ, lịch sử nộp bài gắn với nhiệm vụ này cũng sẽ bị xóa.
+                    </div>
+                  </div>
+                )}
+
+                {deleteTaskError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {deleteTaskError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setTaskPendingDelete(null);
+                      setDeleteTaskError(null);
+                    }}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="confirm-delete-task-btn"
+                    disabled={saving}
+                    onClick={() => void confirmRemoveTask()}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving ? 'Đang xóa...' : 'Xóa nhiệm vụ'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {/* Modal 4: Xác nhận reset thời gian giải lao về 0 */}
+      {breakResetModal && (() => {
+        const targetIdSet =
+          breakResetModal.mode === 'class'
+            ? null
+            : new Set(breakResetModal.studentIds ?? []);
+        const targetStudents = classStudents.filter(
+          (st) => !st.alwaysBreakReady && (!targetIdSet || targetIdSet.has(st.id))
+        );
+        const activeTargetCount = targetStudents.filter((st) => {
+          const info = getStudentBreakDisplayInfo({
+            student: st,
+            tasks: draft.tasks,
+            submissions: db.submissions,
+            breakState: breakStateByStudent.get(st.id),
+            breakRewardMinutes: draft.breakRewardMinutes,
+            nowMs: authoritativeNowMs,
+          });
+          return info.mode === 'active' && info.remainingSeconds > 0;
+        }).length;
+        const demoInClassCount =
+          breakResetModal.mode === 'class'
+            ? classStudents.filter((st) => st.alwaysBreakReady).length
+            : 0;
+        const activeClassName =
+          scopedClasses.find((c) => c.id === effectiveClassId)?.name ?? '';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="break-reset-modal-title"
+            data-testid="reset-break-confirm-modal"
+            className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+            onClick={() => {
+              if (!breakResetBusy) {
+                setBreakResetModal(null);
+                setBreakResetError(null);
+              }
+            }}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                <h3
+                  id="break-reset-modal-title"
+                  className="font-display text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  Xác nhận reset giờ giải lao về 0
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Đóng hộp thoại reset giờ giải lao"
+                  disabled={breakResetBusy}
+                  onClick={() => {
+                    setBreakResetModal(null);
+                    setBreakResetError(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 text-sm">
+                <p className="text-slate-700 dark:text-slate-300">
+                  {breakResetModal.mode === 'class' ? (
+                    <>
+                      Bạn có chắc chắn muốn reset thời gian giải lao của{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        toàn bộ lớp {activeClassName}
+                      </strong>{' '}
+                      về <strong className="font-mono">0 giây</strong>?
+                    </>
+                  ) : breakResetModal.mode === 'single' ? (
+                    <>
+                      Bạn có chắc chắn muốn reset thời gian giải lao của học sinh{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {breakResetModal.studentName}
+                      </strong>{' '}
+                      về <strong className="font-mono">0 giây</strong>?
+                    </>
+                  ) : (
+                    <>
+                      Bạn có chắc chắn muốn reset thời gian giải lao của{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {targetStudents.length} học sinh đã chọn
+                      </strong>{' '}
+                      về <strong className="font-mono">0 giây</strong>?
+                    </>
+                  )}
+                </p>
+
+                <div className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-1">
+                    <div>
+                      Hiện có{' '}
+                      <strong className="font-mono">{activeTargetCount}</strong>{' '}
+                      học sinh trong phạm vi chọn đang mở giờ giải lao. Sau khi reset, khu vực giải lao của các em sẽ chuyển ngay sang hết giờ và không thể tự mở lại bằng cách nộp lại bài cũ.
+                    </div>
+                    {demoInClassCount > 0 && (
+                      <div className="text-amber-800 dark:text-amber-300">
+                        Lưu ý: {demoInClassCount} tài khoản Demo giữ nguyên trạng thái luôn mở.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {breakResetError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {breakResetError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={breakResetBusy}
+                    onClick={() => {
+                      setBreakResetModal(null);
+                      setBreakResetError(null);
+                    }}
+                    className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="confirm-reset-break-btn"
+                    disabled={breakResetBusy}
+                    onClick={() => void confirmResetBreakTimes()}
+                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {breakResetBusy ? 'Đang reset...' : 'Xác nhận Reset về 0'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         );

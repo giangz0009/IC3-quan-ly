@@ -341,6 +341,7 @@ export interface BattleRoomState {
 }
 
 export interface AdminDatabase {
+  serverNow?: string;
   schools: School[];
   classes: SchoolClass[];
   students: StudentProfile[];

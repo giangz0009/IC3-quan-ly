@@ -449,6 +449,16 @@ begin
   end loop;
 end $$;
 
+create or replace function public.get_server_now()
+returns timestamptz
+language sql
+stable
+as $$
+  select now();
+$$;
+
+grant execute on function public.get_server_now() to anon, authenticated;
+
 -- =========================================================
 -- 7. SUPABASE STORAGE CHO ẢNH CÂU HỎI CHỌN ĐIỂM (HOTSPOT)
 -- =========================================================
@@ -1573,7 +1583,8 @@ export function createSeedDatabase(): AdminDatabase {
         status: 'active',
         totalGrantedSeconds: 900,
         remainingSeconds: 640,
-        unlockedAt: '2026-11-14T10:05:00.000Z',
+        unlockedAt: new Date(Date.now() - 260_000).toISOString(),
+        expiredAt: new Date(Date.now() + 640_000).toISOString(),
         updatedAt: now,
       },
       {
@@ -1589,6 +1600,7 @@ export function createSeedDatabase(): AdminDatabase {
         totalGrantedSeconds: 3600,
         remainingSeconds: 3600,
         unlockedAt: now,
+        expiredAt: new Date(Date.now() + 3600_000).toISOString(),
         updatedAt: now,
       },
     ],

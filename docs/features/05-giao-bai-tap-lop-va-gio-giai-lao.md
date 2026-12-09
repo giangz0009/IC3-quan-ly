@@ -1,7 +1,7 @@
 # Tính năng 05: Giao Bài tập Lớp & Mở khóa Giờ Giải lao
 
 **Trạng thái:** Đã hoàn thành  
-**Cập nhật lần cuối:** 2026-12-02
+**Cập nhật lần cuối:** 2026-12-09
 
 ---
 
@@ -9,11 +9,11 @@
 
 | Lớp | File | Thành phần / Hàm chính |
 |---|---|---|
-| Frontend | `src/components/ClassTasksView.tsx` | Thẻ tóm tắt cấu hình đợt bài tập & danh sách nhiệm vụ, Modal Box Sửa Thông tin chung, Modal Box Thêm/Sửa Nhiệm vụ (chỉ chọn phần kiến thức đang active + option **Tổng hợp**), bảng theo dõi tiến độ & trạng thái giải lao từng học sinh, bảng **Chi tiết Lịch sử Nộp bài** theo lớp (lọc `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`) |
-| Logic thuần | `src/utils/ic3Rules.ts` | `getActiveKnowledgePartsForTasks()`, `getActiveModulesForTasks()`, `getActiveCategoriesForModuleInTasks()`, `getActiveQuestionSetsForTasks()`, `getCategoryAggregateQuestionsSorted()`, `findInactiveTaskPartError()`, `filterClassTaskSubmissions()`, `calculateIC3Score()`, `suggestDefaultMinScore()`, `evaluateTaskCompletion()`, `isStudentBreakUnlocked()`, `formatDuration()` |
-| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/supabaseMappers.test.ts` & `server/app.test.ts` | Unit test lọc phần kiến thức 3 tầng active-only, gom câu hỏi `Tổng hợp`, lọc/sắp xếp `filterClassTaskSubmissions()`, kiểm tra backend chặn nhiệm vụ mới dùng phần đang tắt, tính điểm `số câu đúng × 10`, `suggestDefaultMinScore()`, mở khóa giải lao & mapper 4 bảng Supabase |
-| API Client | `src/utils/api.ts` | `saveClassTaskConfig()` |
-| Backend | `server/app.ts` & `server/supabaseStore.ts` | `PUT /api/class-tasks/:classId` (kiểm tra `findInactiveTaskPartError()` cho nhiệm vụ mới/đổi phần), `POST /api/submissions` (ghi trực tiếp xuống 4 bảng `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` trên Supabase) |
+| Frontend | `src/components/ClassTasksView.tsx` | Thẻ tóm tắt cấu hình đợt bài tập & danh sách nhiệm vụ, Modal Box Sửa Thông tin chung, Modal Box Thêm/Sửa Nhiệm vụ (chỉ chọn phần kiến thức đang active + option **Tổng hợp**), Modal Box Xác nhận xóa nhiệm vụ (lưu ngay xuống server & cảnh báo lượt nộp bài liên quan), bảng theo dõi tiến độ & trạng thái giải lao từng học sinh (kèm checkbox chọn học sinh và Modal Xác nhận reset thời gian giải lao về 0 theo học sinh đã chọn hoặc cả lớp), bảng **Chi tiết Lịch sử Nộp bài** theo lớp (lọc theo trạng thái, học sinh, nhiệm vụ, từ khóa, sắp xếp & dải thống kê nhanh) |
+| Logic thuần | `src/utils/ic3Rules.ts` | `getActiveKnowledgePartsForTasks()`, `getActiveModulesForTasks()`, `getActiveCategoriesForModuleInTasks()`, `getActiveQuestionSetsForTasks()`, `getCategoryAggregateQuestionsSorted()`, `findInactiveTaskPartError()`, `removeClassTaskAtIndex()`, `moveClassTaskInList()`, `resolveSchoolAndClassSelection()`, `resolveBreakStateAtTime()`, `computeBreakUnlockState()`, `computeBattleBreakRewardState()`, `computeResetBreakState()`, `selectStudentsForBreakReset()`, `computeAuthoritativeNowMs()`, `getStudentBreakDisplayInfo()`, `compareVietnameseStudentNames()`, `sortStudentsVietnameseAlpha()`, `filterClassTaskSubmissions()`, `summarizeClassTaskSubmissions()`, `getSubmissionTaskFilterOptions()`, `calculateIC3Score()`, `suggestDefaultMinScore()`, `evaluateTaskCompletion()`, `isStudentBreakUnlocked()`, `formatDuration()` |
+| Kiểm thử | `src/utils/ic3Rules.test.ts`, `src/utils/supabaseMappers.test.ts` & `server/app.test.ts` | Unit test lọc phần kiến thức 3 tầng active-only, gom câu hỏi `Tổng hợp`, `removeClassTaskAtIndex()`/`moveClassTaskInList()`, đồng hồ giải lao `expiredAt` + chống chỉnh đồng hồ PC (`performance.now()`), reset giờ giải lao về 0 (`computeResetBreakState()`, `selectStudentsForBreakReset()`), lọc/sắp xếp `filterClassTaskSubmissions()` & `summarizeClassTaskSubmissions()`, kiểm tra backend chặn nhiệm vụ mới dùng phần đang tắt, xóa nhiệm vụ kèm cascade lượt nộp bài, API `POST /api/classes/:id/reset-break-times`, tính điểm `số câu đúng × 10`, `suggestDefaultMinScore()`, mở khóa giải lao & mapper 4 bảng Supabase |
+| API Client | `src/utils/api.ts` | `saveClassTaskConfig()`, `resetClassBreakTimes()` |
+| Backend | `server/app.ts` & `server/supabaseStore.ts` | `GET /api/bootstrap` (trả `serverNow` và tự chuẩn hóa `breakStates` theo `expiredAt`), `PUT /api/class-tasks/:classId` (kiểm tra `findInactiveTaskPartError()` cho nhiệm vụ mới/đổi phần; xóa các `class_tasks` không còn trong danh sách kèm cascade `student_task_submissions` ở cả Supabase và Local JSON fallback), `POST /api/submissions` (ghi `unlockedAt` + `expiredAt` 1 lần khi mở khóa), `POST /api/classes/:id/reset-break-times` (reset giờ giải lao về 0 theo `studentIds` chỉ định hoặc cả lớp) |
 
 ---
 
@@ -22,14 +22,14 @@
 Tab **Giao Bài tập Lớp** cho phép giáo viên thiết kế lộ trình bài tập bắt buộc cho từng lớp (lọc theo quyền `scopedClasses`) và gắn phần thưởng giờ giải lao:
 
 ### 2.1. Cấu hình Chung của Đợt Bài tập (`ClassTaskConfig`)
-- Chọn **Lớp giao bài** từ dropdown (tên lớp + tên trường).
+- Bộ chọn phân cấp **Chọn trường › Chọn lớp** (`#task-school-select` → `#task-class-select`, xử lý qua `resolveSchoolAndClassSelection()`): chọn trường trước để tự động lọc danh sách lớp thuộc trường đó.
 - Hiển thị thẻ tóm tắt và bấm **Sửa Thông tin chung** để mở Modal Box chỉnh sửa:
   - **Tiêu đề đợt bài tập** (`assignmentTitle`, hiển thị trên trang chủ học sinh).
   - **Giáo viên giao bài** (`teacherName`).
   - **Thưởng Giải lao khi đạt 100%** (`breakRewardMinutes`, từ `0` đến `120` phút).
 
 ### 2.2. Danh sách Nhiệm vụ (`ClassTaskItem[]`) — Chỉ cho phép Phần kiến thức đang Active
-- Bấm **Thêm Nhiệm vụ** hoặc bấm **Sửa** trên từng thẻ nhiệm vụ để mở Modal Box nhập/chỉnh sửa cấu hình, kèm sắp xếp thứ tự (`ArrowUp` / `ArrowDown` để cập nhật `orderIndex`) hoặc xóa nhiệm vụ.
+- Bấm **Thêm Nhiệm vụ** hoặc bấm **Sửa** trên từng thẻ nhiệm vụ để mở Modal Box nhập/chỉnh sửa cấu hình; bấm mũi tên lên/xuống (`ArrowUp` / `ArrowDown`) để đổi thứ tự (`moveClassTaskInList`) hoặc bấm nút **Xóa** (`Trash2`) để mở Modal xác nhận xóa (`data-testid="delete-task-modal"`). Cả thao tác **Xóa nhiệm vụ** lẫn **Đổi thứ tự nhiệm vụ** đều tự động gọi `PUT /api/class-tasks/:classId`, đồng bộ lại `draft` + `onRefresh()` và hiển thị thông báo Toast nên thay đổi được giữ nguyên ngay cả khi tải lại trang (F5). Nếu nhiệm vụ sắp xóa đã có lượt nộp bài của học sinh, Modal xác nhận sẽ cảnh báo rõ số lượng lượt nộp bài sẽ bị xóa theo.
 - Một **Phần kiến thức (`KnowledgePart`)** chỉ được coi là **active** khi đồng thời thỏa mãn cả 3 tầng trong Ngân hàng Câu hỏi: **Mô-đun cha bật** (`isEnabled !== false`) **và Nhóm kiến thức cha bật** (`isEnabled !== false`) **và chính Phần kiến thức đó đang bật** (`isEnabled !== false`).
 - Khi thêm nhiệm vụ mới trong Modal:
   - Dropdown **Áp nhanh từ Bộ đề (đang active)** chỉ liệt kê các bộ đề (`QuestionSet`) mà toàn bộ câu hỏi/phần tham chiếu đều thuộc phần kiến thức đang active.
@@ -47,14 +47,25 @@ Tab **Giao Bài tập Lớp** cho phép giáo viên thiết kế lộ trình bà
 ### 2.3. Bảng Theo dõi Hoàn thành & Trạng thái Giải lao
 - Liệt kê toàn bộ học sinh của lớp đang chọn với các cột: `Mã HS`, `Họ và tên`, `Tiến độ nhiệm vụ` (`completedTasks/totalTasks`), `Điểm cao nhất`, và `Khu vực Giải lao`:
   - `Luôn mở (Demo)` nếu học sinh bật cờ `alwaysBreakReady`.
-  - `Đang mở (<thời gian còn lại>)` nếu đã đạt 100% nhiệm vụ (`isStudentBreakUnlocked`).
+  - `Đang mở (<thời gian còn lại>)` nếu thời điểm máy chủ hiện tại chưa vượt quá `expiredAt` — bộ đếm trên giao diện Admin tự cập nhật mỗi giây dựa theo `serverNow` + độ lệch đơn điệu `performance.now()` mà không gọi thêm API/Supabase.
+  - `Đã hết giờ giải lao` khi mốc `expiredAt` đã trôi qua.
   - `Đang khóa` nếu chưa hoàn thành đủ nhiệm vụ.
+- **Reset thời gian giải lao về 0 giây:**
+  - Cột checkbox đầu bảng cho phép tích chọn từng học sinh hoặc chọn tất cả học sinh thường trong lớp (tài khoản Demo `alwaysBreakReady` được bỏ qua tự động).
+  - Thanh thao tác phía trên bảng có nút **Reset giải lao đã chọn (N)** khi đang chọn học sinh, nút **Reset giải lao cả lớp** để reset nhanh toàn bộ lớp, và nút **Reset 0s** ngay trên từng dòng đang mở giờ giải lao.
+  - Mọi thao tác đều qua Modal xác nhận (`data-testid="reset-break-confirm-modal"`) hiển thị số học sinh đang còn giờ giải lao hoạt động trước khi gọi `POST /api/classes/:id/reset-break-times`.
 - Hỗ trợ nút **Thu gọn / Mở rộng** (`data-testid="toggle-completion-section-btn"`) kèm tóm tắt sĩ số & số HS đã mở giải lao ngay trên tiêu đề, và khung cuộn giới hạn chiều cao `max-h-[440px]` với `<thead>` cố định (`sticky top-0`) để tiết kiệm không gian khi lớp đông học sinh.
 
 ### 2.4. Bảng Chi tiết Lịch sử Nộp bài (theo lớp đang chọn)
 - Được chuyển từ tab **Thống kê & Báo cáo** sang **Giao Bài tập Lớp** (`data-testid="class-tasks-submissions-section"`) để giáo viên đối chiếu ngay tiến độ lớp và lịch sử làm bài chi tiết trong cùng màn hình.
-- Tự động lọc theo lớp đang chọn (`effectiveClassId`) qua `filterClassTaskSubmissions()` và sắp xếp lượt nộp mới nhất lên đầu.
-- Hỗ trợ bộ lọc nhanh theo trạng thái đạt chuẩn (`Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`), nút **Thu gọn / Mở rộng** (`data-testid="toggle-submissions-section-btn"`), khung cuộn giới hạn chiều cao `max-h-[440px]` với `<thead>` cố định, và hiệu ứng `TableSkeletonRows` khi tải dữ liệu.
+- Tự động lọc theo lớp đang chọn (`effectiveClassId`) qua `filterClassTaskSubmissions()` với bộ lọc đa tiêu chí và thống kê trực tiếp:
+  - **Trạng thái đạt chuẩn:** `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`.
+  - **Tìm kiếm nhanh:** theo tên học sinh, mã HS hoặc tên nhiệm vụ.
+  - **Học sinh:** dropdown chọn từng học sinh trong lớp (tự động sắp xếp tên A→Z theo chuẩn tiếng Việt qua `sortStudentsVietnameseAlpha()`).
+  - **Nhiệm vụ:** dropdown chọn nhiệm vụ (`getSubmissionTaskFilterOptions()`).
+  - **Sắp xếp:** `Mới nhất`, `Tên A → Z`, `Tên Z → A`, `Điểm cao → thấp`, `Điểm thấp → cao`, `Nhanh nhất`, kèm nút **Xóa bộ lọc** khi đang lọc.
+  - **Dải thống kê nhanh (`summarizeClassTaskSubmissions()`):** hiển thị tức thì theo kết quả đang lọc gồm *Lượt nộp phù hợp (số HS)*, *Tỷ lệ đạt điểm sàn (số đạt / chưa đạt)*, *Điểm TB / Cao nhất* và *Thời gian làm TB*.
+- Hỗ trợ nút **Thu gọn / Mở rộng** (`data-testid="toggle-submissions-section-btn"`), khung cuộn giới hạn chiều cao `max-h-[440px]` với `<thead>` cố định, và hiệu ứng `TableSkeletonRows` khi tải dữ liệu.
 - Hiển thị 7 cột: `Học sinh` (tên + mã HS), `Nhiệm vụ`, `Lần` (`attemptNumber/requiredAttempts`), `Đúng/Tổng`, `Điểm`, `Thời gian` (`formatDuration`), `Kết quả` (`Đạt (≥minScore)` hoặc `Chưa đạt (minScore)`).
 
 ---
@@ -71,9 +82,10 @@ Tab **Giao Bài tập Lớp** cho phép giáo viên thiết kế lộ trình bà
 3. **Điều kiện mở khóa Giải lao (`isStudentBreakUnlocked`):**
    - Nếu lớp chưa có nhiệm vụ nào (`tasks.length === 0`) → trả về `false`.
    - Phải hoàn thành **tất cả 100%** nhiệm vụ của lớp (`tasks.every(...completed)`).
-4. **Cập nhật tự động khi học sinh nộp bài (`POST /api/submissions`):**
+4. **Cập nhật tự động khi học sinh nộp bài (`POST /api/submissions`) — Cơ chế Wall-clock (`expiredAt`):**
    - Server tự tính điểm theo công thức **số câu làm đúng × 10**: `Math.min(correct, total) * 10`, gán `attemptNumber` và `metMinScore = score >= task.minScore`.
-   - Ngay khi `isStudentBreakUnlocked` chuyển sang `true`, server tự cập nhật/tạo bản ghi `breakStates` với `status = 'active'`, `totalGrantedSeconds = breakRewardMinutes * 60`, `remainingSeconds = grantedSeconds`.
+   - Khi học sinh chuyển trạng thái sang đạt 100% nhiệm vụ (`!wasAlreadyUnlocked || !existingBreak`), server ghi **1 lần** xuống `student_break_states` với `status = 'active'`, `unlockedAt = serverNow`, `expiredAt = serverNow + breakRewardMinutes * 60s`, `totalGrantedSeconds = remainingSeconds = grantedSeconds`. Việc nộp lại bài đã hoàn thành trước đó không tự động reset lại `expiredAt`.
+   - Khi `GET /api/bootstrap` đọc dữ liệu, backend đính kèm `serverNow` và chuẩn hóa sẵn `remainingSeconds` / `status` (`'active'` → `'expired'` khi quá `expiredAt`) trong bộ nhớ mà không tốn thêm thao tác ghi CSDL.
 
 ---
 
@@ -86,6 +98,12 @@ Tab **Giao Bài tập Lớp** cho phép giáo viên thiết kế lộ trình bà
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-09 (Tách bộ chọn Chọn trường › Chọn lớp trong Giao Bài tập Lớp):** Tách dropdown đơn trước đây thành 2 bước **Chọn trường › Chọn lớp** (`#task-school-select` → `#task-class-select`) thông qua hàm thuần `resolveSchoolAndClassSelection()` (`ic3Rules.ts`), tự động lọc lớp theo trường đang chọn.
+- **2026-12-09 (Thêm tính năng Reset thời gian giải lao về 0 theo lớp hoặc học sinh chỉ định):** Bổ sung hàm thuần `computeResetBreakState()` và `selectStudentsForBreakReset()` (`ic3Rules.ts`), API `POST /api/classes/:id/reset-break-times` (`server/app.ts` + `resetClassBreakTimesOnSupabase()` trong `server/supabaseStore.ts`) đặt `status = 'expired'`, `totalGrantedSeconds = 0`, `remainingSeconds = 0`, `expiredAt = serverNow` (bỏ qua tài khoản Demo, giữ nguyên học sinh chưa mở khóa và chặn tự mở lại khi nộp lại bài cũ), cùng checkbox chọn học sinh, nút **Reset giải lao đã chọn**, **Reset giải lao cả lớp**, nút **Reset 0s** từng dòng và Modal xác nhận trên `ClassTasksView.tsx`.
+- **2026-12-09 (Thêm bộ lọc đa tiêu chí & thống kê nhanh cho bảng Chi tiết Lịch sử Nộp bài):** Bổ sung thanh lọc theo **Tìm tên/mã HS/nhiệm vụ**, **Học sinh** (xếp tên A→Z), **Nhiệm vụ**, **Sắp xếp** (`Mới nhất`, `Tên A → Z`, `Tên Z → A`, `Điểm cao → thấp`, `Điểm thấp → cao`, `Nhanh nhất`), nút đặt lại bộ lọc và dải thẻ thống kê nhanh (`Lượt nộp phù hợp`, `Tỷ lệ đạt điểm sàn`, `Điểm TB / Cao nhất`, `Thời gian làm TB`) trong `ClassTasksView.tsx`, tách logic thuần `compareVietnameseStudentNames()`, `sortStudentsVietnameseAlpha()`, `filterClassTaskSubmissions()`, `summarizeClassTaskSubmissions()` và `getSubmissionTaskFilterOptions()` vào `ic3Rules.ts`.
+- **2026-12-09 (Đổi đồng hồ giải lao sang cơ chế mốc hết hạn `expiredAt` theo giờ máy chủ):** Cập nhật `POST /api/submissions` và `POST /api/battle-rooms/:roomId/finish` (`server/app.ts`, `server/supabaseStore.ts`) ghi `expiredAt = unlockedAt + grantedSeconds` một lần khi mở khóa/cộng thưởng và chặn nộp lặp đặt lại đồng hồ; bổ sung `serverNow` + chuẩn hóa `breakStates` trong `GET /api/bootstrap`; thêm hàm thuần `resolveBreakStateAtTime()`, `computeBreakUnlockState()`, `computeBattleBreakRewardState()`, `computeAuthoritativeNowMs()`, `getStudentBreakDisplayInfo()` (`ic3Rules.ts`), hàm SQL `public.get_server_now()` (`seedData.ts`), và bộ đếm trực tiếp theo `performance.now()` trên `ClassTasksView.tsx` (không poll API, hiển thị rõ trạng thái `Đã hết giờ giải lao`).
+
+- **2026-12-09 (Sửa lỗi xóa nhiệm vụ không lưu xuống CSDL & bổ sung Modal xác nhận xóa):** Khắc phục triệt để lỗi bấm nút xóa nhiệm vụ chỉ cập nhật state tạm thời rồi mất khi reload trang; bổ sung Modal xác nhận xóa nhiệm vụ (kèm cảnh báo nếu đã có lượt nộp bài), tách helper thuần `removeClassTaskAtIndex()` và `moveClassTaskInList()` (`ic3Rules.ts`), tự động gọi `PUT /api/class-tasks/:classId` + `onRefresh()` ngay khi xác nhận xóa hoặc đổi thứ tự nhiệm vụ (`ClassTasksView.tsx`), đồng thời dọn sạch `submissions` mồ côi khi xóa nhiệm vụ trên cả Local JSON (`server/app.ts`) và Supabase (`server/supabaseStore.ts` giới hạn `.eq('class_id', classId)` kèm fallback lỗi khóa ngoại `23503`).
 - **2026-12-02 (Đổi cơ chế tính điểm sang Số câu đúng × 10):** Bỏ trần `1000` trên `#task-modal-score` và backend `PUT /api/class-tasks/:classId` (`minScore >= 0`, bước nhảy `10`), bổ sung `suggestDefaultMinScore()` tự gợi ý điểm sàn khi tạo nhiệm vụ hoặc đổi phần/bộ đề/Tổng hợp, hiển thị `minScore/(số câu × 10)` trên thẻ nhiệm vụ và `điểm` trên bảng theo dõi học sinh; `POST /api/submissions` tính điểm bằng `correctCount * 10`.
 - **2026-12-02 (Thu gọn / Mở rộng hai bảng dưới trong Giao Bài tập Lớp):** Bổ sung nút **Thu gọn / Mở rộng** (`aria-expanded`) kèm tóm tắt số lượng trên tiêu đề và khung cuộn giới hạn chiều cao (`max-h-[440px]`, `thead` cố định `sticky top-0`) cho cả bảng **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh** và **Chi tiết Lịch sử Nộp bài** trong `ClassTasksView.tsx`.
 - **2026-12-02 (Đưa bảng Chi tiết Lịch sử Nộp bài từ Thống kê & Báo cáo sang Giao Bài tập Lớp):** Chuyển toàn bộ bảng **Chi tiết Lịch sử Nộp bài** sang `ClassTasksView.tsx` (lọc theo lớp đang chọn thông qua hàm thuần `filterClassTaskSubmissions()`, sắp xếp mới nhất lên đầu, kèm bộ lọc `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt` và skeleton loading).

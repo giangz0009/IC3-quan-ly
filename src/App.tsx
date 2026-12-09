@@ -103,6 +103,9 @@ export default function App() {
   const [db, setDb] = useState<
     (Omit<AdminDatabase, 'teachers'> & { teachers: SafeTeacher[] }) | null
   >(null);
+  const [serverSyncedPerfMs, setServerSyncedPerfMs] = useState<number>(() =>
+    typeof performance !== 'undefined' ? performance.now() : 0
+  );
   const [loadingDb, setLoadingDb] = useState(false);
   const [syncingStartupSupabase, setSyncingStartupSupabase] = useState(false);
   const [activeSupabaseTasks, setActiveSupabaseTasks] = useState<
@@ -157,6 +160,9 @@ export default function App() {
     setLoadError(null);
     try {
       const data = await api.bootstrap();
+      setServerSyncedPerfMs(
+        typeof performance !== 'undefined' ? performance.now() : 0
+      );
       setDb(data);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -657,6 +663,7 @@ export default function App() {
                 <ClassTasksView
                   db={db}
                   currentTeacher={teacher}
+                  serverSyncedPerfMs={serverSyncedPerfMs}
                   loading={isFetchingData}
                   onRefresh={refreshData}
                   onNotify={notify}

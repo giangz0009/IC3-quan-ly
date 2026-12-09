@@ -638,6 +638,20 @@ export const api = {
     });
   },
 
+  resetClassBreakTimes(classId: string, studentIds?: string[]) {
+    return request<{
+      ok: boolean;
+      resetCount: number;
+      updatedCount: number;
+      targetedCount: number;
+      skippedDemoCount: number;
+      serverNow: string;
+    }>(`/api/classes/${classId}/reset-break-times`, {
+      method: 'POST',
+      body: JSON.stringify(studentIds ? { studentIds } : {}),
+    });
+  },
+
   saveBattleConfig(classId: string, payload: ClassBattleConfig) {
     return request<ClassBattleConfig>(`/api/battle-configs/${classId}`, {
       method: 'PUT',

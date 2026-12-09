@@ -1,6 +1,6 @@
 # Kiến trúc Hệ thống, Mô hình Dữ liệu & API
 
-**Cập nhật lần cuối:** 2026-11-30  
+**Cập nhật lần cuối:** 2026-12-09  
 **File nguồn liên quan:** `api/index.ts`, `vercel.json`, `.env.example`, `server.ts`, `server/app.ts`, `server/supabaseStore.ts`, `server/localStore.ts`, `server/security.ts`, `src/utils/supabaseMappers.ts`, `src/utils/ic3Rules.ts`, `src/utils/ic3Excel.ts`, `src/types/ic3.ts`, `src/data/seedData.ts`, `src/utils/api.ts`, `src/utils/supabaseClient.ts`, `src/components/TableSkeleton.tsx`  
 **Bản lưu chi tiết tương ứng:** [App.md](./App.md) · [server-app.md](./server-app.md) · [types-ic3.md](./types-ic3.md)
 
@@ -79,7 +79,8 @@
 - **`ClassTaskConfig`**: `{ classId, assignmentTitle, teacherName, breakRewardMinutes, updatedAt, tasks: ClassTaskItem[] }`
 - **`ClassTaskItem`**: `{ id, classId, orderIndex, title, description, level, category, contentCode, moduleFilter, quizMode: 'practice' | 'exam', questionIds, estimatedMinutes, requiredAttempts, minScore }`
 - **`AdminTaskStatRecord`**: `{ id, studentId, studentName, studentCode, schoolId, classId, taskId, taskTitle, score, correctCount, totalCount, durationSeconds, completedAt, attemptNumber, requiredAttempts, minScore, metMinScore }`
-- **`StudentBreakState`**: `{ studentId, status: 'locked' | 'active' | 'expired', totalGrantedSeconds, remainingSeconds, unlockedAt?, expiredAt?, updatedAt }`
+- **`StudentBreakState`**: `{ studentId, status: 'locked' | 'active' | 'expired', totalGrantedSeconds, remainingSeconds, unlockedAt?, expiredAt?, updatedAt }`  
+  *(Mốc `expiredAt` lưu hạn kết thúc theo đồng hồ máy chủ = `unlockedAt + grantedSeconds`; không dùng đồng hồ máy client để tính hết hạn).*
 
 ### 3.4. Thi đấu Realtime
 - **`ClassBattleConfig`**: `{ classId, isEnabled, title, questionSetId, questionSetName, teacherName, moduleFilter, questionIds, fastComboWindowSeconds, topRewardCount, breakRewardMinutes, timeLimitSeconds, updatedAt }`
@@ -123,7 +124,7 @@ Kịch bản SQL tại `src/data/seedData.ts` định nghĩa **17 bảng** trong
 3. **Bài tập, Nộp bài & Giải lao (4 bảng):**
    - `class_task_configs` (`class_id PK` → `classes(id) ON DELETE CASCADE`) → `class_tasks` (`class_id` → `class_task_configs(class_id) ON DELETE CASCADE`)
    - `student_task_submissions` (FK tới `schools`, `classes`, `students`, `class_tasks` đều `ON DELETE CASCADE`)
-   - `student_break_states` (`student_id PK` → `students(id) ON DELETE CASCADE`)
+   - `student_break_states` (`student_id PK` → `students(id) ON DELETE CASCADE`, lưu `unlocked_at` và `expired_at timestamptz`) — kèm hàm SQL nhẹ `public.get_server_now()` trả về `now()` cho phép App Học sinh đồng bộ giờ máy chủ 1 lần lúc tải trang mà không phát sinh lượt ghi thừa.
 4. **Thi đấu Realtime (4 bảng):**
    - `class_battle_configs` (`class_id PK` → `classes(id) ON DELETE CASCADE`, `question_set_id` → `question_sets(id) ON DELETE SET NULL`)
    - `battle_rooms` (`class_id` → `classes(id) ON DELETE CASCADE`) → `battle_participants` (`PK(room_id, student_id)`) & `battle_events` (`room_id` FK)
@@ -176,6 +177,26 @@ Cả 3 bảng phân cấp đều có cột `is_enabled boolean not null default 
 
 ### 6.4. Cơ chế tính điểm, Giao bài tập, Giải lao & Thi đấu Realtime
 - **Cơ chế tính điểm (`calculateIC3Score`):** `Math.min(correctCount, totalCount) * 10` (**10 điểm cho mỗi câu trả lời đúng**; tối đa = `totalCount * 10`, không giới hạn trần `1000`). Hàm gợi ý điểm sàn mặc định: `suggestDefaultMinScore(questionCount) = Math.ceil(questionCount * 0.7) * 10` (~70% số câu đúng × 10); kiểm tra đạt chuẩn theo từng nhiệm vụ dựa vào `score >= task.min_score` (`met_min_score`).
-- **Bài tập lớp & Giải lao:** Đọc từ `class_task_configs` và `class_tasks` (sắp theo `order_index`, `min_score >= 0`). Khi học sinh nộp bài ghi vào `student_task_submissions` (`score = correct_count * 10`, `attempt_number`, `met_min_score = score >= min_score`); khi hoàn thành 100% nhiệm vụ (mỗi task có số lượt `score >= min_score` đạt `required_attempts`), cập nhật `student_break_states` (`status = 'active'`, cộng/cấp `break_reward_minutes * 60` giây). Tài khoản có `students.always_break_ready = true` luôn được vào khu giải lao.
+- **Bài tập lớp & Giải lao (Wall-clock theo giờ máy chủ, chống chỉnh đồng hồ PC):**
+  - Đọc từ `class_task_configs` và `class_tasks` (sắp theo `order_index`, `min_score >= 0`). Khi học sinh nộp bài ghi vào `student_task_submissions` (`score = correct_count * 10`, `attempt_number`, `met_min_score = score >= min_score`).
+  - Khi chuyển trạng thái hoàn thành 100% nhiệm vụ (mỗi task có số lượt `score >= min_score` đạt `required_attempts`), ghi **1 lần** vào `student_break_states`: `status = 'active'`, `unlocked_at = serverNow`, `expired_at = serverNow + break_reward_minutes * 60s`, `total_granted_seconds = remaining_seconds = break_reward_minutes * 60` (không reset lại `expired_at` nếu học sinh nộp lặp lại bài tập đã hoàn thành trước đó). Khi kết thúc Thi đấu, Top X được cộng thêm giây dựa trên thời gian thực còn lại so với `expired_at` hiện tại. Khi giáo viên reset thời gian giải lao về 0 (`POST /api/classes/:id/reset-break-times`), bản ghi `student_break_states` được cập nhật về `status = 'expired'`, `total_granted_seconds = 0`, `remaining_seconds = 0`, `expired_at = serverNow` (với lớp hoặc từng học sinh chỉ định).
+  - **Phạm vi ảnh hưởng phía App Học sinh:**
+    - *Không ảnh hưởng:* Màn hình làm câu hỏi (hiển thị 6 dạng câu hỏi, chọn đáp án, chấm điểm `correctCount * 10`, xem giải thích).
+    - *Cần cập nhật ở App Học sinh:*
+      1. **Luồng sau khi nộp bài xong** (nếu App Học sinh ghi trực tiếp xuống Supabase `student_break_states` thay vì gọi `POST /api/submissions`): phải lấy giờ máy chủ qua `supabase.rpc('get_server_now')` để tính `unlocked_at` và `expired_at` (không dùng giờ hệ thống `new Date()` của máy học sinh lúc ghi), và **chỉ mở khóa 1 lần** khi chuyển từ chưa hoàn thành sang đạt 100% nhiệm vụ (không ghi đè reset `expired_at` khi nộp lại bài cũ).
+      2. **Màn hình Trang chủ / Khu vực Giải lao & Đồng hồ đếm ngược:** đọc `expired_at` từ `student_break_states` kèm `get_server_now()` lúc mở trang/F5, tính `remainingSeconds`, chạy bộ đếm trên RAM bằng `performance.now()` (bỏ hẳn thao tác ghi lùi `remaining_seconds` định kỳ lên Supabase), và khóa khu giải lao / báo hết giờ ngay khi `remainingSeconds === 0`.
+  - **Quy tắc đồng bộ App Học sinh (tốn ít tài nguyên Supabase & chống gian lận giờ máy tính):**
+    1. Không ghi đếm ngược lên Supabase định kỳ mỗi vài giây; thời gian giải lao vẫn tiếp tục trôi theo đồng hồ thực ngay cả khi học sinh đóng hoặc rời khỏi trang web.
+    2. Khi học sinh mở trang hoặc F5, đọc `student_break_states.expired_at` cùng giờ máy chủ (qua API `serverNow` hoặc gọi 1 lần `supabase.rpc('get_server_now')`), tính `remaining = Math.max(0, Math.ceil((expiredAt - serverNow) / 1000))`. Nếu `remaining === 0` thì coi là `'expired'` và khóa khu giải lao.
+    3. Trên trình duyệt, đếm lùi từng giây bằng bộ đếm đơn điệu (`performance.now() - syncedPerfMs`) để đồng bộ độ lệch mà **không đọc `Date.now()` của máy tính** — học sinh tự chỉnh lùi đồng hồ Windows/macOS sẽ không thể kéo dài giờ giải lao.
+  - Tài khoản có `students.always_break_ready = true` luôn được vào khu giải lao.
+  - **Các file tham chiếu đã cập nhật ở IC3 Master Admin cho cơ chế giải lao mới:**
+    - `src/types/ic3.ts` (`StudentBreakState.expiredAt`, `AdminDatabase.serverNow`)
+    - `src/utils/ic3Rules.ts` (`resolveBreakStateAtTime()`, `computeBreakUnlockState()`, `computeBattleBreakRewardState()`, `computeAuthoritativeNowMs()`, `getStudentBreakDisplayInfo()`)
+    - `src/data/seedData.ts` (`SUPABASE_SCHEMA_SQL` bổ sung hàm `public.get_server_now()`)
+    - `server/app.ts` & `server/supabaseStore.ts` (`GET /api/bootstrap` trả `serverNow` & chuẩn hóa `breakStates`; `POST /api/submissions` & `POST /api/battle-rooms/:roomId/finish` ghi `expiredAt`)
+    - `src/App.tsx` & `src/components/ClassTasksView.tsx` (ghi nhận `serverSyncedPerfMs` & hiển thị bộ đếm đơn điệu / trạng thái `Đã hết giờ giải lao`)
+    - `src/utils/ic3Rules.test.ts` & `server/app.test.ts` (bộ test đơn vị & tích hợp)
 - **Thi đấu Realtime:** Kiểm tra `class_battle_configs.is_enabled` của lớp; đồng bộ phòng đấu qua `battle_rooms` (`lobby` → `playing` → `finished`), `battle_participants` (`score = correct_count * 10`, kèm `shield_charges`, `active_debuffs`) và `battle_events` (`blur`, `frost`, `reverse`, `shake` hiệu lực 6 giây).
+
 

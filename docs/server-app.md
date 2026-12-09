@@ -1,7 +1,7 @@
 # Lưu trữ Kiến trúc Backend API: `server/app.ts`
 
 **Nguồn gốc:** `server/app.ts`  
-**Cập nhật bản lưu:** 2026-12-01
+**Cập nhật bản lưu:** 2026-12-09
 
 ---
 
@@ -174,7 +174,7 @@ app.use((req, _res, next) => {
 // 5. Fallback sang server/localStore.ts khi bảng admin_teachers trống (0 dòng) hoặc chưa cấu hình Supabase.
 ```
 
-- `GET /api/bootstrap` (`requireAuth`): gọi `fetchAdminDatabaseFromSupabase(sbClient, { includeTeachers: isMaster, seedFallbackTeachers })`. Nếu Supabase chưa khởi tạo bảng (`42P01` / `PGRST205`), trả về fallback an toàn để Master cấu hình SQL; luôn ẩn danh sách `teachers` nếu không phải `master` và xóa bỏ trường `password` qua `sanitizeTeachers()`.
+- `GET /api/bootstrap` (`requireAuth`): gọi `fetchAdminDatabaseFromSupabase(sbClient, { includeTeachers: isMaster, seedFallbackTeachers })`. Nếu Supabase chưa khởi tạo bảng (`42P01` / `PGRST205`), trả về fallback an toàn để Master cấu hình SQL; luôn ẩn danh sách `teachers` nếu không phải `master`, xóa bỏ trường `password` qua `sanitizeTeachers()`, đính kèm `serverNow` và chuẩn hóa sẵn `breakStates` theo mốc `expiredAt` bằng `resolveBreakStateAtTime()` mà không tốn thêm lượt ghi DB.
 
 ---
 
@@ -207,8 +207,8 @@ app.use((req, _res, next) => {
 - **Bộ đề & Nhập dữ liệu:** `POST /api/question-sets`, `PUT /api/question-sets/:id`, `DELETE /api/question-sets/:id`, `POST /api/question-bank/import-remote` *(`teacher_lv2`, `master`)* — hỗ trợ `mode: 'merge' | 'replace'`.
 
 ### 4.5. Giao bài tập, Nộp bài & Thi đấu Realtime
-- **Bài tập & Nộp bài:** `PUT /api/class-tasks/:classId` *(Auth — kiểm tra `findInactiveTaskPartError()` chặn thêm mới hoặc chuyển sang Mô-đun/Nhóm/Phần kiến thức đang tạm tắt; `minScore >= 0` không giới hạn trần 1000)*, `POST /api/submissions` *(Auth)* — tự tính điểm theo công thức `correctCount * 10` (`calculateIC3Score`), đánh giá `metMinScore`, tự mở khóa `student_break_states` khi `isStudentBreakUnlocked(...)` đạt `true`.
-- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `POST /api/battle-rooms/:roomId/join`, `start`, `simulate-step`, `finish`, `reset` *(`teacher_lv2`, `master`)* — tính combo, khiên (`+2`), 4 debuff (`blur`, `frost`, `reverse`, `shake`), xếp hạng `rankBattleParticipants()` và cộng phút giải lao cho Top X khi kết thúc.
+- **Bài tập & Nộp bài:** `PUT /api/class-tasks/:classId` *(Auth — kiểm tra `findInactiveTaskPartError()` chặn thêm mới hoặc chuyển sang Mô-đun/Nhóm/Phần kiến thức đang tạm tắt; `minScore >= 0` không giới hạn trần 1000; xóa các nhiệm vụ bị loại bỏ và dọn cascade `submissions` gắn với nhiệm vụ đã xóa trên cả Local JSON & Supabase)*, `POST /api/submissions` *(Auth)* — tự tính điểm theo công thức `correctCount * 10` (`calculateIC3Score`), đánh giá `metMinScore`, ghi **1 lần** `unlockedAt` + `expiredAt` vào `student_break_states` khi chuyển sang đạt 100% (`computeBreakUnlockState`).
+- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `POST /api/battle-rooms/:roomId/join`, `start`, `simulate-step`, `finish`, `reset` *(`teacher_lv2`, `master`)* — tính combo, khiên (`+2`), 4 debuff (`blur`, `frost`, `reverse`, `shake`), xếp hạng `rankBattleParticipants()` và cộng phút giải lao vào mốc `expiredAt` thực tế cho Top X khi kết thúc (`computeBattleBreakRewardState`).
 
 ---
 

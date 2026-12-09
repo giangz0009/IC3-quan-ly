@@ -24,6 +24,8 @@ import {
   buildQuestionBankSupabasePayload,
   calculateIC3Score,
   collectHotspotStoragePathsToDelete,
+  computeBattleBreakRewardState,
+  computeBreakUnlockState,
   findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
@@ -35,7 +37,9 @@ import {
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  resolveBreakStateAtTime,
   resolveStudentNameParts,
+  selectStudentsForBreakReset,
 } from '../src/utils/ic3Rules.js';
 import {
   buildFullDatabaseSupabasePayload,
@@ -578,8 +582,12 @@ export async function fetchAdminDatabaseFromSupabase(
     classTaskConfigs
   );
 
+  const nowMs = Date.now();
   const breakStates = (breakStatesRes.data ?? []).map((r) =>
-    mapBreakStateRowToDomain(r as Record<string, unknown>)
+    resolveBreakStateAtTime(
+      mapBreakStateRowToDomain(r as Record<string, unknown>),
+      nowMs
+    )
   );
 
   const battleConfigs = (battleConfigsRes.data ?? []).map((r) =>
@@ -593,6 +601,7 @@ export async function fetchAdminDatabaseFromSupabase(
   );
 
   return {
+    serverNow: new Date(nowMs).toISOString(),
     schools,
     classes,
     students,
@@ -1101,6 +1110,118 @@ export async function resetClassPasswordsOnSupabase(
     })
   );
   return students.length;
+}
+
+export async function resetClassBreakTimesOnSupabase(
+  client: SupabaseClient,
+  classId: string,
+  studentIds?: string[]
+): Promise<{
+  ok: true;
+  resetCount: number;
+  updatedCount: number;
+  targetedCount: number;
+  skippedDemoCount: number;
+  serverNow: string;
+}> {
+  const { data: clsRow, error: clsErr } = await client
+    .from('classes')
+    .select('id')
+    .eq('id', classId)
+    .maybeSingle();
+  assertNoError(clsErr, 'Lỗi kiểm tra lớp học trên Supabase');
+  if (!clsRow) {
+    throw new SupabaseStoreError(404, 'Không tìm thấy lớp học.');
+  }
+
+  const [studentsRes, cfgRes, tasksRes, subsRes] = await Promise.all([
+    client.from('students').select('*').eq('class_id', classId),
+    client
+      .from('class_task_configs')
+      .select('*')
+      .eq('class_id', classId)
+      .maybeSingle(),
+    client
+      .from('class_tasks')
+      .select('*')
+      .eq('class_id', classId)
+      .order('order_index', { ascending: true }),
+    client.from('student_task_submissions').select('*').eq('class_id', classId),
+  ]);
+  assertNoError(studentsRes.error, 'Lỗi đọc danh sách học sinh lớp trên Supabase');
+  assertNoError(cfgRes.error, 'Lỗi đọc cấu hình bài tập lớp trên Supabase');
+  assertNoError(tasksRes.error, 'Lỗi đọc nhiệm vụ lớp trên Supabase');
+  assertNoError(subsRes.error, 'Lỗi đọc lịch sử nộp bài lớp trên Supabase');
+
+  const classStudents = (studentsRes.data ?? []).map((r) =>
+    mapStudentRowToDomain(r as Record<string, unknown>)
+  );
+  const classStudentIds = classStudents.map((s) => s.id);
+
+  let breakStates: StudentBreakState[] = [];
+  if (classStudentIds.length > 0) {
+    const { data: breakRows, error: breakErr } = await client
+      .from('student_break_states')
+      .select('*')
+      .in('student_id', classStudentIds);
+    assertNoError(breakErr, 'Lỗi đọc trạng thái giải lao lớp trên Supabase');
+    breakStates = (breakRows ?? []).map((r) =>
+      mapBreakStateRowToDomain(r as Record<string, unknown>)
+    );
+  }
+
+  const taskConfigs = cfgRes.data
+    ? mapClassTaskConfigsFromRows(
+        [cfgRes.data as Record<string, unknown>],
+        (tasksRes.data ?? []) as Array<Record<string, unknown>>
+      )
+    : [];
+  const tasks = taskConfigs[0]?.tasks ?? [];
+  const submissions = mapSubmissionsFromRows(
+    (subsRes.data ?? []) as Array<Record<string, unknown>>,
+    classStudents,
+    taskConfigs
+  );
+
+  const nowMs = Date.now();
+  const result = selectStudentsForBreakReset({
+    students: classStudents,
+    classId,
+    targetStudentIds: studentIds,
+    tasks,
+    submissions,
+    breakStates,
+    nowMs,
+  });
+
+  if (
+    Array.isArray(studentIds) &&
+    studentIds.length > 0 &&
+    result.targetedStudents.length === 0
+  ) {
+    throw new SupabaseStoreError(
+      404,
+      'Không tìm thấy học sinh phù hợp trong lớp học này.'
+    );
+  }
+
+  if (result.nextBreakStates.length > 0) {
+    const { error: updErr } = await client
+      .from('student_break_states')
+      .upsert(result.nextBreakStates.map(mapBreakStateToRow), {
+        onConflict: 'student_id',
+      });
+    assertNoError(updErr, 'Lỗi reset thời gian giải lao trên Supabase');
+  }
+
+  return {
+    ok: true,
+    resetCount: result.activeResetCount,
+    updatedCount: result.nextBreakStates.length,
+    targetedCount: result.targetedStudents.length,
+    skippedDemoCount: result.skippedDemoCount,
+    serverNow: new Date(nowMs).toISOString(),
+  };
 }
 
 // =========================================================================
@@ -2723,10 +2844,24 @@ export async function saveClassTaskConfigOnSupabase(
     .filter((id) => !keepIds.has(id));
 
   if (toDeleteIds.length > 0) {
-    const { error: delErr } = await client
+    let { error: delErr } = await client
       .from('class_tasks')
       .delete()
+      .eq('class_id', classId)
       .in('id', toDeleteIds);
+    if (delErr?.code === '23503') {
+      const { error: subDelErr } = await client
+        .from('student_task_submissions')
+        .delete()
+        .in('task_id', toDeleteIds);
+      assertNoError(subDelErr, 'Lỗi xóa lịch sử nộp bài của bài tập cũ trên Supabase');
+      const retry = await client
+        .from('class_tasks')
+        .delete()
+        .eq('class_id', classId)
+        .in('id', toDeleteIds);
+      delErr = retry.error;
+    }
     assertNoError(delErr, 'Lỗi xóa bài tập cũ trên Supabase');
   }
 
@@ -2847,22 +2982,39 @@ export async function createSubmissionOnSupabase(
     .insert(mapSubmissionToRow(record));
   assertNoError(insErr, 'Lỗi lưu bài nộp lên Supabase');
 
+  const wasAlreadyUnlocked = isStudentBreakUnlocked(
+    taskCfg.tasks,
+    prevSubs,
+    student.id
+  );
   const allSubs = [record, ...prevSubs];
-  if (isStudentBreakUnlocked(taskCfg.tasks, allSubs, student.id)) {
-    const grantedSeconds = taskCfg.breakRewardMinutes * 60;
-    const now = new Date().toISOString();
-    const breakRow: StudentBreakState = {
-      studentId: student.id,
-      status: 'active',
-      totalGrantedSeconds: grantedSeconds,
-      remainingSeconds: grantedSeconds,
-      unlockedAt: now,
-      updatedAt: now,
-    };
-    const { error: breakErr } = await client
-      .from('student_break_states')
-      .upsert(mapBreakStateToRow(breakRow), { onConflict: 'student_id' });
-    assertNoError(breakErr, 'Lỗi mở khóa giờ giải lao trên Supabase');
+  const isNowUnlocked = isStudentBreakUnlocked(
+    taskCfg.tasks,
+    allSubs,
+    student.id
+  );
+  if (isNowUnlocked) {
+    let shouldGrantBreak = !wasAlreadyUnlocked;
+    if (!shouldGrantBreak) {
+      const { data: existingBr, error: existingBrErr } = await client
+        .from('student_break_states')
+        .select('student_id')
+        .eq('student_id', student.id)
+        .maybeSingle();
+      assertNoError(existingBrErr, 'Lỗi kiểm tra trạng thái giải lao hiện tại');
+      shouldGrantBreak = !existingBr;
+    }
+    if (shouldGrantBreak) {
+      const breakRow = computeBreakUnlockState(
+        student.id,
+        taskCfg.breakRewardMinutes * 60,
+        Date.now()
+      );
+      const { error: breakErr } = await client
+        .from('student_break_states')
+        .upsert(mapBreakStateToRow(breakRow), { onConflict: 'student_id' });
+      assertNoError(breakErr, 'Lỗi mở khóa giờ giải lao trên Supabase');
+    }
   }
 
   return record;
@@ -3383,30 +3535,18 @@ export async function finishBattleRoomOnSupabase(
       })
     );
 
+    const rewardNowMs = Date.now();
     const nextBreakRows: StudentBreakState[] = [];
     for (const r of room.rankedResults) {
       if (r.rewardedBreakMinutes <= 0) continue;
-      const extraSec = r.rewardedBreakMinutes * 60;
-      const existing = breakMap.get(r.studentId);
-      if (existing) {
-        nextBreakRows.push({
-          ...existing,
-          status: 'active',
-          totalGrantedSeconds: existing.totalGrantedSeconds + extraSec,
-          remainingSeconds: existing.remainingSeconds + extraSec,
-          unlockedAt: existing.unlockedAt || now,
-          updatedAt: now,
-        });
-      } else {
-        nextBreakRows.push({
-          studentId: r.studentId,
-          status: 'active',
-          totalGrantedSeconds: extraSec,
-          remainingSeconds: extraSec,
-          unlockedAt: now,
-          updatedAt: now,
-        });
-      }
+      nextBreakRows.push(
+        computeBattleBreakRewardState(
+          breakMap.get(r.studentId),
+          r.studentId,
+          r.rewardedBreakMinutes,
+          rewardNowMs
+        )
+      );
     }
     if (nextBreakRows.length > 0) {
       const { error: brErr } = await client

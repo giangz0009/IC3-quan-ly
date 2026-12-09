@@ -20,6 +20,7 @@ import {
   type QuestionType,
   type School,
   type SchoolClass,
+  type StudentBreakState,
   type StudentProfile,
   type TeacherAccountStatus,
 } from '../types/ic3.js';
@@ -4553,22 +4554,577 @@ export function findInactiveTaskPartError(
 
 export type SubmissionStatusFilter = 'all' | 'pass' | 'fail';
 
+export type SubmissionSortBy =
+  | 'newest'
+  | 'name_asc'
+  | 'name_desc'
+  | 'score_desc'
+  | 'score_asc'
+  | 'duration_asc';
+
 /**
- * Lọc danh sách lịch sử nộp bài theo lớp đang chọn và trạng thái đạt điểm sàn,
- * sắp xếp theo thời điểm nộp mới nhất lên đầu.
+ * So sánh tên học sinh theo chuẩn tiếng Việt (ưu tiên Tên riêng A→Z, sau đó Họ & tên đệm, rồi Mã HS).
+ */
+export function compareVietnameseStudentNames(
+  a: {
+    lastName?: unknown;
+    firstName?: unknown;
+    fullName?: unknown;
+    studentCode?: unknown;
+  },
+  b: {
+    lastName?: unknown;
+    firstName?: unknown;
+    fullName?: unknown;
+    studentCode?: unknown;
+  }
+): number {
+  const partsA = resolveStudentNameParts(a);
+  const partsB = resolveStudentNameParts(b);
+  const firstCmp = partsA.firstName.localeCompare(partsB.firstName, 'vi', {
+    sensitivity: 'base',
+  });
+  if (firstCmp !== 0) return firstCmp;
+  const lastCmp = partsA.lastName.localeCompare(partsB.lastName, 'vi', {
+    sensitivity: 'base',
+  });
+  if (lastCmp !== 0) return lastCmp;
+  const fullCmp = partsA.fullName.localeCompare(partsB.fullName, 'vi', {
+    sensitivity: 'base',
+  });
+  if (fullCmp !== 0) return fullCmp;
+  return String(a.studentCode ?? '').localeCompare(
+    String(b.studentCode ?? ''),
+    'vi',
+    { numeric: true, sensitivity: 'base' }
+  );
+}
+
+/**
+ * Sắp xếp danh sách học sinh theo tên tiếng Việt (A→Z) mà không làm biến đổi mảng gốc.
+ */
+export function sortStudentsVietnameseAlpha<
+  T extends {
+    lastName?: unknown;
+    firstName?: unknown;
+    fullName?: unknown;
+    studentCode?: unknown;
+  },
+>(students: T[]): T[] {
+  return [...students].sort((a, b) => compareVietnameseStudentNames(a, b));
+}
+
+export interface ClassTaskSubmissionFilterOptions {
+  taskId?: string;
+  studentId?: string;
+  searchQuery?: string;
+  sortBy?: SubmissionSortBy;
+}
+
+export interface ClassTaskSubmissionSummary {
+  totalCount: number;
+  uniqueStudentCount: number;
+  passCount: number;
+  failCount: number;
+  passRate: number;
+  avgScore: number;
+  maxScore: number;
+  minScore: number;
+  avgDurationSeconds: number;
+}
+
+/**
+ * Lọc và sắp xếp danh sách lịch sử nộp bài theo lớp đang chọn, trạng thái đạt điểm sàn,
+ * nhiệm vụ, học sinh và từ khóa tìm kiếm.
  */
 export function filterClassTaskSubmissions(
   submissions: AdminTaskStatRecord[],
   classId: string,
-  statusFilter: SubmissionStatusFilter = 'all'
+  statusFilter: SubmissionStatusFilter = 'all',
+  options: ClassTaskSubmissionFilterOptions = {}
 ): AdminTaskStatRecord[] {
   if (!classId) return [];
+  const taskId = options.taskId && options.taskId !== 'all' ? options.taskId : '';
+  const studentId =
+    options.studentId && options.studentId !== 'all' ? options.studentId : '';
+  const query = (options.searchQuery ?? '').trim().toLowerCase();
+  const sortBy = options.sortBy ?? 'newest';
+
   return submissions
     .filter((s) => {
       if (s.classId !== classId) return false;
       if (statusFilter === 'pass' && !s.metMinScore) return false;
       if (statusFilter === 'fail' && s.metMinScore) return false;
+      if (taskId && s.taskId !== taskId) return false;
+      if (studentId && s.studentId !== studentId) return false;
+      if (query) {
+        const hay =
+          `${s.studentName} ${s.studentCode} ${s.taskTitle}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
       return true;
     })
-    .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
+    .sort((a, b) => {
+      if (sortBy === 'name_asc' || sortBy === 'name_desc') {
+        const cmp = compareVietnameseStudentNames(
+          { fullName: a.studentName, studentCode: a.studentCode },
+          { fullName: b.studentName, studentCode: b.studentCode }
+        );
+        if (cmp !== 0) return sortBy === 'name_asc' ? cmp : -cmp;
+      } else if (sortBy === 'score_desc') {
+        if (b.score !== a.score) return b.score - a.score;
+      } else if (sortBy === 'score_asc') {
+        if (a.score !== b.score) return a.score - b.score;
+      } else if (sortBy === 'duration_asc') {
+        if (a.durationSeconds !== b.durationSeconds) {
+          return a.durationSeconds - b.durationSeconds;
+        }
+        if (b.score !== a.score) return b.score - a.score;
+      }
+      return (b.completedAt || '').localeCompare(a.completedAt || '');
+    });
 }
+
+/**
+ * Thống kê nhanh tập lượt nộp bài đang khớp bộ lọc (sĩ số tham gia, tỷ lệ đạt, điểm TB/cao nhất, thời gian TB).
+ */
+export function summarizeClassTaskSubmissions(
+  submissions: AdminTaskStatRecord[]
+): ClassTaskSubmissionSummary {
+  const totalCount = submissions.length;
+  if (totalCount === 0) {
+    return {
+      totalCount: 0,
+      uniqueStudentCount: 0,
+      passCount: 0,
+      failCount: 0,
+      passRate: 0,
+      avgScore: 0,
+      maxScore: 0,
+      minScore: 0,
+      avgDurationSeconds: 0,
+    };
+  }
+
+  const studentIds = new Set<string>();
+  let passCount = 0;
+  let totalScore = 0;
+  let totalDuration = 0;
+  let maxScore = -Infinity;
+  let minScore = Infinity;
+
+  for (const s of submissions) {
+    studentIds.add(s.studentId);
+    if (s.metMinScore) passCount += 1;
+    totalScore += s.score;
+    totalDuration += s.durationSeconds;
+    if (s.score > maxScore) maxScore = s.score;
+    if (s.score < minScore) minScore = s.score;
+  }
+
+  return {
+    totalCount,
+    uniqueStudentCount: studentIds.size,
+    passCount,
+    failCount: totalCount - passCount,
+    passRate: Math.round((passCount / totalCount) * 100),
+    avgScore: Math.round(totalScore / totalCount),
+    maxScore,
+    minScore,
+    avgDurationSeconds: Math.round(totalDuration / totalCount),
+  };
+}
+
+/**
+ * Gom danh sách nhiệm vụ dùng cho dropdown lọc lịch sử nộp bài của lớp (ưu tiên thứ tự nhiệm vụ hiện tại).
+ */
+export function getSubmissionTaskFilterOptions(
+  tasks: ClassTaskItem[],
+  submissions: AdminTaskStatRecord[],
+  classId: string
+): Array<{ id: string; title: string }> {
+  const result: Array<{ id: string; title: string }> = [];
+  const seen = new Set<string>();
+
+  for (const t of tasks) {
+    if (!seen.has(t.id)) {
+      seen.add(t.id);
+      result.push({ id: t.id, title: t.title });
+    }
+  }
+  for (const s of submissions) {
+    if (s.classId === classId && s.taskId && !seen.has(s.taskId)) {
+      seen.add(s.taskId);
+      result.push({ id: s.taskId, title: s.taskTitle || s.taskId });
+    }
+  }
+  return result;
+}
+
+/**
+ * Xóa một nhiệm vụ theo vị trí trong danh sách và đánh số lại orderIndex (1..N).
+ */
+export function removeClassTaskAtIndex(
+  tasks: ClassTaskItem[],
+  index: number
+): ClassTaskItem[] {
+  if (index < 0 || index >= tasks.length) {
+    return tasks.map((t, i) => ({ ...t, orderIndex: i + 1 }));
+  }
+  return tasks
+    .filter((_, i) => i !== index)
+    .map((t, i) => ({ ...t, orderIndex: i + 1 }));
+}
+
+/**
+ * Di chuyển một nhiệm vụ lên (-1) hoặc xuống (+1) và đánh số lại orderIndex (1..N).
+ */
+export function moveClassTaskInList(
+  tasks: ClassTaskItem[],
+  index: number,
+  direction: -1 | 1
+): ClassTaskItem[] {
+  const targetIdx = index + direction;
+  if (
+    index < 0 ||
+    index >= tasks.length ||
+    targetIdx < 0 ||
+    targetIdx >= tasks.length
+  ) {
+    return tasks.map((t, i) => ({ ...t, orderIndex: i + 1 }));
+  }
+  const next = [...tasks];
+  [next[index], next[targetIdx]] = [next[targetIdx], next[index]];
+  return next.map((t, i) => ({ ...t, orderIndex: i + 1 }));
+}
+
+/**
+ * Chuẩn hóa trạng thái giờ giải lao theo thời điểm máy chủ (nowMs), dựa trên mốc expiredAt
+ * để thời gian giải lao tiếp tục trôi ngay cả khi học sinh rời trang và không phụ thuộc đồng hồ máy tính.
+ */
+export function resolveBreakStateAtTime(
+  breakState: StudentBreakState,
+  nowMs: number = Date.now()
+): StudentBreakState {
+  if (breakState.status === 'locked') {
+    return {
+      ...breakState,
+      remainingSeconds: 0,
+    };
+  }
+
+  if (breakState.expiredAt) {
+    const expiredMs = Date.parse(breakState.expiredAt);
+    if (!Number.isNaN(expiredMs)) {
+      const remainingSeconds = Math.max(0, Math.ceil((expiredMs - nowMs) / 1000));
+      return {
+        ...breakState,
+        status: remainingSeconds > 0 ? 'active' : 'expired',
+        remainingSeconds,
+      };
+    }
+  }
+
+  if (breakState.status === 'expired' || breakState.remainingSeconds <= 0) {
+    return {
+      ...breakState,
+      status: 'expired',
+      remainingSeconds: 0,
+    };
+  }
+
+  return breakState;
+}
+
+/**
+ * Tạo trạng thái mở khóa giải lao mới với mốc hết hạn cố định (unlockedAt + grantedSeconds).
+ */
+export function computeBreakUnlockState(
+  studentId: string,
+  grantedSeconds: number,
+  nowMs: number = Date.now()
+): StudentBreakState {
+  const safeSeconds = Math.max(0, Math.round(grantedSeconds));
+  const nowIso = new Date(nowMs).toISOString();
+  const expiredIso = new Date(nowMs + safeSeconds * 1000).toISOString();
+  return {
+    studentId,
+    status: safeSeconds > 0 ? 'active' : 'expired',
+    totalGrantedSeconds: safeSeconds,
+    remainingSeconds: safeSeconds,
+    unlockedAt: nowIso,
+    expiredAt: expiredIso,
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Cộng thêm thời gian giải lao từ phần thưởng Thi đấu dựa trên thời gian thực còn lại tại nowMs
+ * (nếu phần giải lao trước đã hết hạn theo expiredAt thì tính từ 0 giây chứ không cộng dồn số cũ).
+ */
+export function computeBattleBreakRewardState(
+  existing: StudentBreakState | undefined,
+  studentId: string,
+  extraMinutes: number,
+  nowMs: number = Date.now()
+): StudentBreakState {
+  const extraSec = Math.max(0, Math.round(extraMinutes * 60));
+  const nowIso = new Date(nowMs).toISOString();
+  const resolvedExisting = existing
+    ? resolveBreakStateAtTime(existing, nowMs)
+    : undefined;
+  const activeRemaining =
+    resolvedExisting && resolvedExisting.status === 'active'
+      ? resolvedExisting.remainingSeconds
+      : 0;
+  const nextRemaining = activeRemaining + extraSec;
+  const prevGranted =
+    resolvedExisting && resolvedExisting.status === 'active'
+      ? resolvedExisting.totalGrantedSeconds
+      : 0;
+  const nextTotalGranted = prevGranted + extraSec;
+
+  return {
+    studentId,
+    status: nextRemaining > 0 ? 'active' : 'expired',
+    totalGrantedSeconds: nextTotalGranted,
+    remainingSeconds: nextRemaining,
+    unlockedAt:
+      activeRemaining > 0 && resolvedExisting?.unlockedAt
+        ? resolvedExisting.unlockedAt
+        : nowIso,
+    expiredAt: new Date(nowMs + nextRemaining * 1000).toISOString(),
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Tính thời điểm hiện tại theo đồng hồ máy chủ bằng bộ đếm đơn điệu (performance.now),
+ * ngăn gian lận khi người dùng tự chỉnh đồng hồ hệ thống trên máy tính.
+ */
+export function computeAuthoritativeNowMs(
+  serverNowIso: string | undefined,
+  syncedPerfMs: number,
+  currentPerfMs: number,
+  fallbackDateNowMs: number = Date.now()
+): number {
+  const parsedServerMs = serverNowIso ? Date.parse(serverNowIso) : Number.NaN;
+  if (Number.isNaN(parsedServerMs)) {
+    return fallbackDateNowMs;
+  }
+  const elapsedMs = Math.max(0, currentPerfMs - syncedPerfMs);
+  return parsedServerMs + elapsedMs;
+}
+
+export interface StudentBreakDisplayInfo {
+  mode: 'demo' | 'active' | 'expired' | 'locked';
+  remainingSeconds: number;
+  expiredAt?: string;
+}
+
+/**
+ * Tổng hợp trạng thái hiển thị Khu vực Giải lao cho từng học sinh theo thời điểm máy chủ nowMs.
+ */
+export function getStudentBreakDisplayInfo(params: {
+  student: Pick<StudentProfile, 'id' | 'alwaysBreakReady'>;
+  tasks: ClassTaskItem[];
+  submissions: AdminTaskStatRecord[];
+  breakState?: StudentBreakState;
+  breakRewardMinutes: number;
+  nowMs: number;
+}): StudentBreakDisplayInfo {
+  const {
+    student,
+    tasks,
+    submissions,
+    breakState,
+    breakRewardMinutes,
+    nowMs,
+  } = params;
+
+  if (student.alwaysBreakReady) {
+    return {
+      mode: 'demo',
+      remainingSeconds: breakState?.remainingSeconds ?? 3600,
+      expiredAt: breakState?.expiredAt,
+    };
+  }
+
+  if (breakState) {
+    const resolved = resolveBreakStateAtTime(breakState, nowMs);
+    if (resolved.status === 'active' && resolved.remainingSeconds > 0) {
+      return {
+        mode: 'active',
+        remainingSeconds: resolved.remainingSeconds,
+        expiredAt: resolved.expiredAt,
+      };
+    }
+    if (resolved.status === 'expired') {
+      return {
+        mode: 'expired',
+        remainingSeconds: 0,
+        expiredAt: resolved.expiredAt,
+      };
+    }
+  }
+
+  if (isStudentBreakUnlocked(tasks, submissions, student.id)) {
+    if (breakRewardMinutes <= 0) {
+      return { mode: 'expired', remainingSeconds: 0 };
+    }
+    return {
+      mode: 'active',
+      remainingSeconds: Math.max(0, Math.round(breakRewardMinutes * 60)),
+    };
+  }
+
+  return { mode: 'locked', remainingSeconds: 0 };
+}
+
+/**
+ * Tạo trạng thái giải lao đã bị giáo viên reset về 0 giây (status = 'expired', remainingSeconds = 0).
+ * Đặt expiredAt = nowMs để cả giao diện Admin lẫn App Học sinh khóa ngay khu vực giải lao
+ * đồng thời giữ bản ghi tồn tại nhằm chặn học sinh nộp lại bài cũ để nhận lại thời gian.
+ */
+export function computeResetBreakState(
+  studentId: string,
+  nowMs: number = Date.now(),
+  existing?: StudentBreakState
+): StudentBreakState {
+  const nowIso = new Date(nowMs).toISOString();
+  return {
+    studentId,
+    status: 'expired',
+    totalGrantedSeconds: 0,
+    remainingSeconds: 0,
+    unlockedAt: existing?.unlockedAt,
+    expiredAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Xác định danh sách bản ghi StudentBreakState cần cập nhật khi giáo viên reset thời gian giải lao về 0
+ * cho toàn bộ lớp hoặc danh sách học sinh chỉ định.
+ * - Bỏ qua học sinh tài khoản Demo (`alwaysBreakReady = true`).
+ * - Học sinh chưa mở khóa (`locked` và chưa đạt 100% nhiệm vụ) giữ nguyên trạng thái khóa (đã là 0s).
+ * - Học sinh đang có giờ giải lao mở, đã hoàn thành 100% nhiệm vụ, hoặc có bản ghi `expired` cũ
+ *   được cập nhật về `expired` với `totalGrantedSeconds = 0`, `remainingSeconds = 0`, `expiredAt = nowMs`.
+ */
+export function selectStudentsForBreakReset(params: {
+  students: Array<Pick<StudentProfile, 'id' | 'classId' | 'alwaysBreakReady'>>;
+  classId: string;
+  targetStudentIds?: string[];
+  tasks: ClassTaskItem[];
+  submissions: AdminTaskStatRecord[];
+  breakStates: StudentBreakState[];
+  nowMs?: number;
+}): {
+  targetedStudents: Array<
+    Pick<StudentProfile, 'id' | 'classId' | 'alwaysBreakReady'>
+  >;
+  nextBreakStates: StudentBreakState[];
+  activeResetCount: number;
+  skippedDemoCount: number;
+} {
+  const {
+    students,
+    classId,
+    targetStudentIds,
+    tasks,
+    submissions,
+    breakStates,
+    nowMs = Date.now(),
+  } = params;
+  const targetSet = Array.isArray(targetStudentIds)
+    ? new Set(targetStudentIds)
+    : null;
+  const breakMap = new Map(breakStates.map((b) => [b.studentId, b]));
+  const targetedStudents = students.filter(
+    (s) => s.classId === classId && (!targetSet || targetSet.has(s.id))
+  );
+
+  const nextBreakStates: StudentBreakState[] = [];
+  let activeResetCount = 0;
+  let skippedDemoCount = 0;
+
+  for (const st of targetedStudents) {
+    if (st.alwaysBreakReady) {
+      skippedDemoCount += 1;
+      continue;
+    }
+    const existing = breakMap.get(st.id);
+    const resolved = existing
+      ? resolveBreakStateAtTime(existing, nowMs)
+      : undefined;
+    const isActiveFromState =
+      resolved?.status === 'active' && resolved.remainingSeconds > 0;
+    const isUnlockedWithoutState =
+      !resolved && isStudentBreakUnlocked(tasks, submissions, st.id);
+
+    if (isActiveFromState || isUnlockedWithoutState) {
+      activeResetCount += 1;
+      nextBreakStates.push(computeResetBreakState(st.id, nowMs, existing));
+      continue;
+    }
+
+    if (
+      existing &&
+      (existing.status === 'expired' ||
+        existing.status === 'active' ||
+        existing.remainingSeconds > 0 ||
+        existing.totalGrantedSeconds > 0)
+    ) {
+      nextBreakStates.push(computeResetBreakState(st.id, nowMs, existing));
+    }
+  }
+
+  return {
+    targetedStudents,
+    nextBreakStates,
+    activeResetCount,
+    skippedDemoCount,
+  };
+}
+
+/**
+ * Chuẩn hóa cặp chọn Trường -> Lớp hợp lệ cho màn hình Giao Bài tập Lớp.
+ * - Khi `selectedSchoolId` hợp lệ thì giữ nguyên trường đó; ngược lại ưu tiên trường của lớp đầu tiên hoặc trường đầu tiên.
+ * - Lọc danh sách lớp thuộc `effectiveSchoolId`, giữ `selectedClassId` nếu thuộc trường đó hoặc chọn lớp đầu tiên của trường.
+ */
+export function resolveSchoolAndClassSelection<
+  TSchool extends Pick<School, 'id'>,
+  TClass extends Pick<SchoolClass, 'id' | 'schoolId'>,
+>(
+  schools: TSchool[],
+  classes: TClass[],
+  selectedSchoolId: string,
+  selectedClassId: string
+): {
+  effectiveSchoolId: string;
+  schoolClasses: TClass[];
+  effectiveClassId: string;
+} {
+  const effectiveSchoolId = schools.some((s) => s.id === selectedSchoolId)
+    ? selectedSchoolId
+    : schools.find((s) => s.id === classes[0]?.schoolId)?.id ??
+      schools[0]?.id ??
+      '';
+
+  const schoolClasses = effectiveSchoolId
+    ? classes.filter((c) => c.schoolId === effectiveSchoolId)
+    : [];
+
+  const effectiveClassId = schoolClasses.some((c) => c.id === selectedClassId)
+    ? selectedClassId
+    : schoolClasses[0]?.id ?? '';
+
+  return {
+    effectiveSchoolId,
+    schoolClasses,
+    effectiveClassId,
+  };
+}
+
+
+

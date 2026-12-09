@@ -21,6 +21,8 @@ import type {
 import {
   calculateIC3Score,
   canDeleteOrDemoteMaster,
+  computeBattleBreakRewardState,
+  computeBreakUnlockState,
   findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
@@ -35,7 +37,9 @@ import {
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  resolveBreakStateAtTime,
   resolveStudentNameParts,
+  selectStudentsForBreakReset,
 } from '../src/utils/ic3Rules.js';
 import {
   createHashedSeedDatabase,
@@ -93,6 +97,7 @@ import {
   listTeachersFromSupabase,
   reorderQuestionsOnSupabaseServer,
   resetBattleRoomOnSupabase,
+  resetClassBreakTimesOnSupabase,
   resetClassPasswordsOnSupabase,
   resetStudentPasswordOnSupabase,
   saveBattleConfigOnSupabase,
@@ -781,14 +786,24 @@ export function createApp(): express.Express {
             includeTeachers: isMaster,
             seedFallbackTeachers: localDb.teachers,
           });
+          const nowMs = Date.now();
           return res.json({
             ...remoteDb,
+            serverNow: remoteDb.serverNow ?? new Date(nowMs).toISOString(),
+            breakStates: remoteDb.breakStates.map((b) =>
+              resolveBreakStateAtTime(b, nowMs)
+            ),
             teachers: isMaster ? sanitizeTeachers(remoteDb.teachers) : [],
           });
         } catch (err) {
           if (isMissingSchemaError(err)) {
+            const nowMs = Date.now();
             return res.json({
               ...localDb,
+              serverNow: new Date(nowMs).toISOString(),
+              breakStates: localDb.breakStates.map((b) =>
+                resolveBreakStateAtTime(b, nowMs)
+              ),
               teachers: isMaster ? sanitizeTeachers(localDb.teachers) : [],
             });
           }
@@ -796,8 +811,13 @@ export function createApp(): express.Express {
         }
       }
 
+      const nowMs = Date.now();
       return res.json({
         ...localDb,
+        serverNow: new Date(nowMs).toISOString(),
+        breakStates: localDb.breakStates.map((b) =>
+          resolveBreakStateAtTime(b, nowMs)
+        ),
         teachers: isMaster ? sanitizeTeachers(localDb.teachers) : [],
       });
     })
@@ -1787,6 +1807,97 @@ export function createApp(): express.Express {
       }
       saveLocalDb();
       return res.json({ ok: true, count });
+    })
+  );
+
+  app.post(
+    '/api/classes/:id/reset-break-times',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const classId = req.params.id;
+      const rawStudentIds = (req.body as { studentIds?: unknown } | undefined)
+        ?.studentIds;
+      let targetStudentIds: string[] | undefined;
+      if (rawStudentIds !== undefined) {
+        if (!Array.isArray(rawStudentIds)) {
+          return res.status(400).json({
+            error: 'Danh sách mã định danh học sinh không hợp lệ.',
+          });
+        }
+        targetStudentIds = Array.from(
+          new Set(
+            rawStudentIds
+              .map((id) => (typeof id === 'string' ? id.trim() : ''))
+              .filter(Boolean)
+          )
+        );
+        if (targetStudentIds.length === 0) {
+          return res.status(400).json({
+            error: 'Vui lòng chọn ít nhất 1 học sinh để reset thời gian giải lao.',
+          });
+        }
+      }
+
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const result = await resetClassBreakTimesOnSupabase(
+          client,
+          classId,
+          targetStudentIds
+        );
+        return res.json(result);
+      }
+
+      const db = getLocalDb();
+      const cls = db.classes.find((c) => c.id === classId);
+      if (!cls) {
+        return res.status(404).json({ error: 'Không tìm thấy lớp học.' });
+      }
+      const taskCfg = db.classTaskConfigs.find((c) => c.classId === classId);
+      const nowMs = Date.now();
+      const result = selectStudentsForBreakReset({
+        students: db.students,
+        classId,
+        targetStudentIds,
+        tasks: taskCfg?.tasks ?? [],
+        submissions: db.submissions,
+        breakStates: db.breakStates,
+        nowMs,
+      });
+
+      if (
+        Array.isArray(targetStudentIds) &&
+        targetStudentIds.length > 0 &&
+        result.targetedStudents.length === 0
+      ) {
+        return res.status(404).json({
+          error: 'Không tìm thấy học sinh phù hợp trong lớp học này.',
+        });
+      }
+
+      for (const nextBreak of result.nextBreakStates) {
+        const existingIdx = db.breakStates.findIndex(
+          (b) => b.studentId === nextBreak.studentId
+        );
+        if (existingIdx >= 0) {
+          db.breakStates[existingIdx] = nextBreak;
+        } else {
+          db.breakStates.push(nextBreak);
+        }
+      }
+
+      if (result.nextBreakStates.length > 0) {
+        saveLocalDb();
+      }
+
+      return res.json({
+        ok: true,
+        resetCount: result.activeResetCount,
+        updatedCount: result.nextBreakStates.length,
+        targetedCount: result.targetedStudents.length,
+        skippedDemoCount: result.skippedDemoCount,
+        serverNow: new Date(nowMs).toISOString(),
+      });
     })
   );
 
@@ -2854,6 +2965,18 @@ export function createApp(): express.Express {
         tasks: normalizedTasks,
       };
 
+      const keepIds = new Set(normalizedTasks.map((t) => t.id));
+      const deletedTaskIds = new Set(
+        (existingConfig?.tasks ?? [])
+          .map((t) => t.id)
+          .filter((id) => !keepIds.has(id))
+      );
+      if (deletedTaskIds.size > 0) {
+        db.submissions = db.submissions.filter(
+          (sub) => !deletedTaskIds.has(sub.taskId)
+        );
+      }
+
       const idx = db.classTaskConfigs.findIndex((c) => c.classId === classId);
       if (idx === -1) {
         db.classTaskConfigs.push(config);
@@ -2928,29 +3051,33 @@ export function createApp(): express.Express {
         metMinScore: score >= task.minScore,
       };
 
+      const wasAlreadyUnlocked = isStudentBreakUnlocked(
+        taskCfg.tasks,
+        db.submissions,
+        student.id
+      );
+
       db.submissions.unshift(record);
 
-      if (isStudentBreakUnlocked(taskCfg.tasks, db.submissions, student.id)) {
-        const grantedSeconds = taskCfg.breakRewardMinutes * 60;
-        const existingBreak = db.breakStates.find(
-          (b) => b.studentId === student.id
+      const isNowUnlocked = isStudentBreakUnlocked(
+        taskCfg.tasks,
+        db.submissions,
+        student.id
+      );
+      const existingBreakIdx = db.breakStates.findIndex(
+        (b) => b.studentId === student.id
+      );
+
+      if (isNowUnlocked && (!wasAlreadyUnlocked || existingBreakIdx < 0)) {
+        const nextBreak = computeBreakUnlockState(
+          student.id,
+          taskCfg.breakRewardMinutes * 60,
+          Date.now()
         );
-        const now = new Date().toISOString();
-        if (existingBreak) {
-          existingBreak.status = 'active';
-          existingBreak.totalGrantedSeconds = grantedSeconds;
-          existingBreak.remainingSeconds = grantedSeconds;
-          existingBreak.unlockedAt = now;
-          existingBreak.updatedAt = now;
+        if (existingBreakIdx >= 0) {
+          db.breakStates[existingBreakIdx] = nextBreak;
         } else {
-          db.breakStates.push({
-            studentId: student.id,
-            status: 'active',
-            totalGrantedSeconds: grantedSeconds,
-            remainingSeconds: grantedSeconds,
-            unlockedAt: now,
-            updatedAt: now,
-          });
+          db.breakStates.push(nextBreak);
         }
       }
 
@@ -3361,27 +3488,22 @@ export function createApp(): express.Express {
         room.configSnapshot.breakRewardMinutes
       );
 
+      const rewardNowMs = Date.now();
       for (const r of room.rankedResults) {
         if (r.rewardedBreakMinutes > 0) {
-          const extraSec = r.rewardedBreakMinutes * 60;
-          const existing = db.breakStates.find(
+          const existingIdx = db.breakStates.findIndex(
             (b) => b.studentId === r.studentId
           );
-          if (existing) {
-            existing.status = 'active';
-            existing.totalGrantedSeconds += extraSec;
-            existing.remainingSeconds += extraSec;
-            existing.unlockedAt = existing.unlockedAt || now;
-            existing.updatedAt = now;
+          const nextBreak = computeBattleBreakRewardState(
+            existingIdx >= 0 ? db.breakStates[existingIdx] : undefined,
+            r.studentId,
+            r.rewardedBreakMinutes,
+            rewardNowMs
+          );
+          if (existingIdx >= 0) {
+            db.breakStates[existingIdx] = nextBreak;
           } else {
-            db.breakStates.push({
-              studentId: r.studentId,
-              status: 'active',
-              totalGrantedSeconds: extraSec,
-              remainingSeconds: extraSec,
-              unlockedAt: now,
-              updatedAt: now,
-            });
+            db.breakStates.push(nextBreak);
           }
         }
       }

@@ -3,7 +3,7 @@
 > **Tài liệu sống (Living Documentation):** Thư mục `/docs/` là nguồn sự thật chuẩn hóa theo từng tính năng và kiến trúc của dự án **IC3 Master Admin**.  
 > **Quy ước bắt buộc:** **Luôn cập nhật lại toàn bộ tài liệu liên quan trong `/docs/` ngay sau mỗi yêu cầu (prompt) thay đổi tính năng, giao diện, cấu trúc hoặc cấu hình của người dùng**, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-02
+**Cập nhật lần cuối:** 2026-12-09
 
 ---
 
@@ -136,6 +136,9 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-09 (Bộ lọc & thống kê nhanh cho bảng Chi tiết Lịch sử Nộp bài trong Giao Bài tập Lớp):** Nâng cấp bảng *Chi tiết Lịch sử Nộp bài* (`ClassTasksView.tsx`, `ic3Rules.ts`) với bộ lọc theo **Học sinh**, **Nhiệm vụ**, **Từ khóa (tên/mã HS/nhiệm vụ)**, **Trạng thái đạt điểm sàn**, **Sắp xếp** (`Mới nhất`, `Điểm cao → thấp`, `Điểm thấp → cao`, `Nhanh nhất`) và dải thống kê tự động theo bộ lọc (tổng lượt, số HS, tỷ lệ đạt, điểm TB/cao nhất, thời gian TB).
+- **2026-12-09 (Đồng hồ giải lao chạy theo thời gian thực máy chủ `expiredAt`, chống chỉnh đồng hồ PC):** Chuyển cơ chế giờ giải lao sang lưu mốc hết hạn thực tế (`expiredAt = unlockedAt + grantedSeconds`) 1 lần khi mở khóa bài tập hoặc cộng thưởng thi đấu (kèm hàm SQL `public.get_server_now()` trong `seedData.ts`, trường `serverNow` và tự chuẩn hóa `breakStates` trong `GET /api/bootstrap` mà không tốn lượt ghi DB), chặn reset `expiredAt` khi nộp lại bài đã hoàn thành, bổ sung bộ đếm đơn điệu `performance.now()` và trạng thái `Đã hết giờ giải lao` trong `ClassTasksView.tsx`, và cập nhật hợp đồng tích hợp cho App Học sinh trong `docs/00-kien-truc-va-du-lieu.md`.
+- **2026-12-09 (Sửa lỗi xóa nhiệm vụ không lưu trong Giao Bài tập Lớp):** Thêm Modal xác nhận xóa nhiệm vụ (kèm cảnh báo khi có lượt nộp bài liên quan), tách hàm thuần `removeClassTaskAtIndex()` và `moveClassTaskInList()` (`ic3Rules.ts`), tự động gọi `PUT /api/class-tasks/:classId` + làm mới dữ liệu ngay khi xác nhận xóa hoặc đổi thứ tự nhiệm vụ (`ClassTasksView.tsx`), đồng thời dọn cascade lịch sử nộp bài của nhiệm vụ bị xóa trên cả Local JSON (`server/app.ts`) và Supabase (`server/supabaseStore.ts`).
 - **2026-12-02 (Đổi cơ chế tính điểm sang Số câu đúng × 10):** Cập nhật `calculateIC3Score()` (`ic3Rules.ts`) thành `correctCount * 10` (10 điểm cho mỗi câu làm đúng), thêm hàm gợi ý điểm sàn `suggestDefaultMinScore()`, bỏ giới hạn trần `1000` ở cả UI (`ClassTasksView.tsx`), API (`server/app.ts`, `server/supabaseStore.ts`) và SQL schema (`min_score >= 0`, `score >= 0` trong `seedData.ts`), cập nhật `OverviewView.tsx` tính tỷ lệ đạt theo `metMinScore`, cập nhật tiêu đề cột CSV thành `Điểm` và đồng bộ dữ liệu mẫu.
 - **2026-12-02 (Thu gọn / Mở rộng hai bảng trong Giao Bài tập Lớp):** Thêm nút **Thu gọn / Mở rộng** kèm tóm tắt số lượng và khung cuộn giới hạn chiều cao (`max-h-[440px]` với tiêu đề cột cố định) cho cả hai bảng **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh** và **Chi tiết Lịch sử Nộp bài** trong `ClassTasksView.tsx`.
 - **2026-12-02 (Đưa bảng Chi tiết Lịch sử Nộp bài sang Giao Bài tập Lớp):** Chuyển section *Chi tiết Lịch sử Nộp bài* từ `ReportsView.tsx` sang `ClassTasksView.tsx` (lọc theo lớp đang chọn thông qua `filterClassTaskSubmissions()` trong `ic3Rules.ts`, sắp xếp mới nhất lên đầu, kèm bộ lọc `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`), đồng thời giữ nguyên *Tổng hợp Thành tích Học sinh*, *Lịch sử Các trận Thi đấu đã Kết thúc* và nút *Xuất CSV (Excel)* trong `ReportsView.tsx`.

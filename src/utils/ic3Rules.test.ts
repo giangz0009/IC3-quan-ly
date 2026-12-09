@@ -11,6 +11,11 @@ import {
   canBatchToggleKnowledgeParts,
   canDeleteOrDemoteMaster,
   collectHotspotStoragePathsToDelete,
+  compareVietnameseStudentNames,
+  computeAuthoritativeNowMs,
+  computeBattleBreakRewardState,
+  computeBreakUnlockState,
+  computeResetBreakState,
   evaluateTaskCompletion,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
@@ -44,6 +49,8 @@ import {
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
   getPartQuestionsSorted,
+  getStudentBreakDisplayInfo,
+  getSubmissionTaskFilterOptions,
   getTeacherPermissionDetails,
   getTeacherPermissions,
   getVisibleSelectionState,
@@ -53,12 +60,14 @@ import {
   isKnowledgePartEnabled,
   isPassingIC3Score,
   isSafeRemoteSupabaseUrl,
+  sortStudentsVietnameseAlpha,
   isStudentBreakUnlocked,
   joinStudentFullName,
   mapSupabaseRowToAdminTeacher,
   matchQuestionByKeyword,
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
+  moveClassTaskInList,
   normalizeAdminRole,
   normalizeHotspotTargets,
   normalizeSchoolClassGrade,
@@ -73,15 +82,20 @@ import {
   pickRandomQuestions,
   pruneSelectedStudentIds,
   rankBattleParticipants,
+  removeClassTaskAtIndex,
+  resolveBreakStateAtTime,
+  resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   resolveToastVariant,
   searchQuestionsByKeyword,
+  selectStudentsForBreakReset,
   shouldUploadHotspotFileOnSave,
   shouldUploadQuestionImageOnSave,
   sliceQuestionsByOrderRange,
   splitVietnameseFullName,
   suggestDefaultMinScore,
   summarizeClassStudentStats,
+  summarizeClassTaskSubmissions,
   summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
   summarizeKnowledgePartReadiness,
@@ -98,6 +112,7 @@ import type {
   BattleParticipant,
   ClassTaskItem,
   Question,
+  StudentBreakState,
 } from '../types/ic3';
 
 test('normalizeVietnamesePassword handles Đ/đ, accents, and spaces accurately', () => {
@@ -3094,3 +3109,582 @@ test('filterClassTaskSubmissions filters by classId, statusFilter, and sorts new
   );
   assert.deepEqual(filterClassTaskSubmissions(subs, '', 'all'), []);
 });
+
+test('removeClassTaskAtIndex and moveClassTaskInList cleanly update list and renumber orderIndex 1..N', () => {
+  const makeTask = (id: string, orderIndex: number): ClassTaskItem => ({
+    id,
+    classId: 'c1',
+    orderIndex,
+    title: `Task ${id}`,
+    description: '',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    moduleFilter: 'computing_fundamentals',
+    quizMode: 'practice',
+    questionIds: ['q1'],
+    estimatedMinutes: 10,
+    requiredAttempts: 1,
+    minScore: 10,
+  });
+
+  const list = [makeTask('t1', 1), makeTask('t2', 2), makeTask('t3', 3)];
+
+  // Remove middle item and renumber remaining
+  const afterRemoveMiddle = removeClassTaskAtIndex(list, 1);
+  assert.deepEqual(
+    afterRemoveMiddle.map((t) => ({ id: t.id, orderIndex: t.orderIndex })),
+    [
+      { id: 't1', orderIndex: 1 },
+      { id: 't3', orderIndex: 2 },
+    ]
+  );
+
+  // Removing the last remaining task returns []
+  const singleRemoved = removeClassTaskAtIndex([makeTask('t1', 1)], 0);
+  assert.deepEqual(singleRemoved, []);
+
+  // Out-of-bounds index leaves items intact and normalized
+  const outOfBounds = removeClassTaskAtIndex(list, 9);
+  assert.deepEqual(
+    outOfBounds.map((t) => ({ id: t.id, orderIndex: t.orderIndex })),
+    [
+      { id: 't1', orderIndex: 1 },
+      { id: 't2', orderIndex: 2 },
+      { id: 't3', orderIndex: 3 },
+    ]
+  );
+
+  // Move second task up (-1) and verify orderIndex renumbering
+  const movedUp = moveClassTaskInList(list, 1, -1);
+  assert.deepEqual(
+    movedUp.map((t) => ({ id: t.id, orderIndex: t.orderIndex })),
+    [
+      { id: 't2', orderIndex: 1 },
+      { id: 't1', orderIndex: 2 },
+      { id: 't3', orderIndex: 3 },
+    ]
+  );
+
+  // Moving past boundary is a safe no-op
+  const noopBoundary = moveClassTaskInList(list, 0, -1);
+  assert.deepEqual(
+    noopBoundary.map((t) => ({ id: t.id, orderIndex: t.orderIndex })),
+    [
+      { id: 't1', orderIndex: 1 },
+      { id: 't2', orderIndex: 2 },
+      { id: 't3', orderIndex: 3 },
+    ]
+  );
+});
+
+test('wall-clock break timer helpers compute expiredAt, ignore tampered local PC clocks, and transition to expired cleanly', () => {
+  const baseMs = Date.parse('2026-12-09T10:00:00.000Z');
+
+  // 1. Unlock sets unlockedAt + expiredAt = base + 600s
+  const unlocked = computeBreakUnlockState('st1', 600, baseMs);
+  assert.equal(unlocked.status, 'active');
+  assert.equal(unlocked.totalGrantedSeconds, 600);
+  assert.equal(unlocked.remainingSeconds, 600);
+  assert.equal(unlocked.unlockedAt, '2026-12-09T10:00:00.000Z');
+  assert.equal(unlocked.expiredAt, '2026-12-09T10:10:00.000Z');
+
+  // 2. After 240s elapsed (even if student closed tab), remainingSeconds is 360s
+  const midResolved = resolveBreakStateAtTime(unlocked, baseMs + 240_000);
+  assert.equal(midResolved.status, 'active');
+  assert.equal(midResolved.remainingSeconds, 360);
+
+  // 3. Past expiredAt -> auto transitions to expired with 0s remaining
+  const pastResolved = resolveBreakStateAtTime(unlocked, baseMs + 605_000);
+  assert.equal(pastResolved.status, 'expired');
+  assert.equal(pastResolved.remainingSeconds, 0);
+
+  // 4. Anti-cheat monotonic clock check: rolling back Date.now() by 1 day cannot rewind authoritative server time
+  const tamperedFallbackDateNow = baseMs - 86_400_000;
+  const authNowMs = computeAuthoritativeNowMs(
+    '2026-12-09T10:00:00.000Z',
+    1000, // syncedPerfMs
+    61_000, // currentPerfMs (+60s elapsed monotonically)
+    tamperedFallbackDateNow
+  );
+  assert.equal(authNowMs, baseMs + 60_000);
+  assert.equal(resolveBreakStateAtTime(unlocked, authNowMs).remainingSeconds, 540);
+
+  // 5. Battle reward extends active remaining time cleanly, and resets from 0 if prior break already expired
+  const extendedActive = computeBattleBreakRewardState(
+    unlocked,
+    'st1',
+    5,
+    baseMs + 240_000
+  );
+  assert.equal(extendedActive.status, 'active');
+  assert.equal(extendedActive.remainingSeconds, 360 + 300);
+  assert.equal(extendedActive.unlockedAt, '2026-12-09T10:00:00.000Z');
+  assert.equal(
+    extendedActive.expiredAt,
+    new Date(baseMs + 240_000 + 660_000).toISOString()
+  );
+
+  const extendedAfterExpiry = computeBattleBreakRewardState(
+    unlocked,
+    'st1',
+    5,
+    baseMs + 700_000
+  );
+  assert.equal(extendedAfterExpiry.status, 'active');
+  assert.equal(extendedAfterExpiry.remainingSeconds, 300);
+  assert.equal(extendedAfterExpiry.totalGrantedSeconds, 300);
+
+  // 6. Legacy row without expiredAt preserves static remainingSeconds safely
+  const legacyBreak: StudentBreakState = {
+    studentId: 'st_legacy',
+    status: 'active',
+    totalGrantedSeconds: 600,
+    remainingSeconds: 420,
+    updatedAt: '2026-12-09T10:00:00.000Z',
+  };
+  assert.equal(resolveBreakStateAtTime(legacyBreak, baseMs + 999_000).remainingSeconds, 420);
+
+  // 7. Display helper summarizes demo, active, expired, and locked accurately
+  const displayActive = getStudentBreakDisplayInfo({
+    student: { id: 'st1', alwaysBreakReady: false },
+    tasks: [],
+    submissions: [],
+    breakState: unlocked,
+    breakRewardMinutes: 10,
+    nowMs: baseMs + 240_000,
+  });
+  assert.deepEqual(displayActive, {
+    mode: 'active',
+    remainingSeconds: 360,
+    expiredAt: '2026-12-09T10:10:00.000Z',
+  });
+
+  const displayExpired = getStudentBreakDisplayInfo({
+    student: { id: 'st1', alwaysBreakReady: false },
+    tasks: [],
+    submissions: [],
+    breakState: unlocked,
+    breakRewardMinutes: 10,
+    nowMs: baseMs + 601_000,
+  });
+  assert.equal(displayExpired.mode, 'expired');
+  assert.equal(displayExpired.remainingSeconds, 0);
+});
+
+test('filterClassTaskSubmissions supports student/task/search/sort filters and summarizeClassTaskSubmissions computes accurate stats', () => {
+  const subs: AdminTaskStatRecord[] = [
+    {
+      id: 's1',
+      studentId: 'st1',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'Phần cứng GM1',
+      score: 40,
+      correctCount: 4,
+      totalCount: 5,
+      durationSeconds: 120,
+      completedAt: '2026-12-01T08:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: true,
+    },
+    {
+      id: 's2',
+      studentId: 'st2',
+      studentName: 'Nguyễn Văn An',
+      studentCode: '6A1-02',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'Phần cứng GM1',
+      score: 20,
+      correctCount: 2,
+      totalCount: 5,
+      durationSeconds: 60,
+      completedAt: '2026-12-01T09:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: false,
+    },
+    {
+      id: 's3',
+      studentId: 'st1',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't2',
+      taskTitle: 'Word Ribbon GM2',
+      score: 50,
+      correctCount: 5,
+      totalCount: 5,
+      durationSeconds: 90,
+      completedAt: '2026-12-01T10:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 30,
+      metMinScore: true,
+    },
+  ];
+
+  // Filter by studentId + sort score_desc
+  const st1Filtered = filterClassTaskSubmissions(subs, 'c1', 'all', {
+    studentId: 'st1',
+    sortBy: 'score_desc',
+  });
+  assert.deepEqual(
+    st1Filtered.map((s) => s.id),
+    ['s3', 's1']
+  );
+
+  // Filter by taskId + status
+  const t1Fail = filterClassTaskSubmissions(subs, 'c1', 'fail', {
+    taskId: 't1',
+  });
+  assert.deepEqual(
+    t1Fail.map((s) => s.id),
+    ['s2']
+  );
+
+  // Filter by search query (student code or name or task title)
+  const searchByCode = filterClassTaskSubmissions(subs, 'c1', 'all', {
+    searchQuery: '6a1-02',
+  });
+  assert.deepEqual(
+    searchByCode.map((s) => s.id),
+    ['s2']
+  );
+
+  // Sort fastest duration_asc
+  const fastest = filterClassTaskSubmissions(subs, 'c1', 'all', {
+    sortBy: 'duration_asc',
+  });
+  assert.deepEqual(
+    fastest.map((s) => s.id),
+    ['s2', 's3', 's1']
+  );
+
+  // Summary calculation across all 3 submissions
+  assert.deepEqual(summarizeClassTaskSubmissions(subs), {
+    totalCount: 3,
+    uniqueStudentCount: 2,
+    passCount: 2,
+    failCount: 1,
+    passRate: 67,
+    avgScore: 37,
+    maxScore: 50,
+    minScore: 20,
+    avgDurationSeconds: 90,
+  });
+
+  // Empty summary returns safe zeroes
+  assert.deepEqual(summarizeClassTaskSubmissions([]), {
+    totalCount: 0,
+    uniqueStudentCount: 0,
+    passCount: 0,
+    failCount: 0,
+    passRate: 0,
+    avgScore: 0,
+    maxScore: 0,
+    minScore: 0,
+    avgDurationSeconds: 0,
+  });
+
+  // Task filter options combine class tasks + historical submission tasks without duplicates
+  const taskOpts = getSubmissionTaskFilterOptions(
+    [
+      {
+        id: 't1',
+        classId: 'c1',
+        orderIndex: 1,
+        title: 'Phần cứng GM1',
+        description: '',
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        moduleFilter: 'computing_fundamentals',
+        quizMode: 'practice',
+        questionIds: [],
+        estimatedMinutes: 10,
+        requiredAttempts: 1,
+        minScore: 40,
+      },
+    ],
+    subs,
+    'c1'
+  );
+  assert.deepEqual(taskOpts, [
+    { id: 't1', title: 'Phần cứng GM1' },
+    { id: 't2', title: 'Word Ribbon GM2' },
+  ]);
+});
+
+test('compareVietnameseStudentNames, sortStudentsVietnameseAlpha, and filterClassTaskSubmissions sort Vietnamese names A->Z and Z->A', () => {
+  const unorderedStudents = [
+    { id: 's_thu', fullName: 'Trần Minh Thư', studentCode: '6A1-03' },
+    { id: 's_huy', fullName: 'Đỗ Gia Huy', studentCode: '6A1-01' },
+    { id: 's_an_nguyen', fullName: 'Nguyễn Văn An', studentCode: '6A1-02' },
+    { id: 's_an_le', fullName: 'Lê Hoàng An', studentCode: '6A1-04' },
+  ];
+
+  assert.equal(
+    compareVietnameseStudentNames(unorderedStudents[2], unorderedStudents[1]) < 0,
+    true
+  );
+  assert.deepEqual(
+    sortStudentsVietnameseAlpha(unorderedStudents).map((s) => s.fullName),
+    ['Lê Hoàng An', 'Nguyễn Văn An', 'Đỗ Gia Huy', 'Trần Minh Thư']
+  );
+
+  const subs = [
+    {
+      id: 'sub_huy_old',
+      studentId: 's_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'school1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 80,
+      correctCount: 8,
+      totalCount: 10,
+      durationSeconds: 100,
+      completedAt: '2026-12-01T08:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+    {
+      id: 'sub_thu',
+      studentId: 's_thu',
+      studentName: 'Trần Minh Thư',
+      studentCode: '6A1-03',
+      schoolId: 'school1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 90,
+      correctCount: 9,
+      totalCount: 10,
+      durationSeconds: 90,
+      completedAt: '2026-12-01T09:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+    {
+      id: 'sub_an',
+      studentId: 's_an_nguyen',
+      studentName: 'Nguyễn Văn An',
+      studentCode: '6A1-02',
+      schoolId: 'school1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 60,
+      correctCount: 6,
+      totalCount: 10,
+      durationSeconds: 120,
+      completedAt: '2026-12-01T09:30:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: false,
+    },
+    {
+      id: 'sub_huy_new',
+      studentId: 's_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'school1',
+      classId: 'c1',
+      taskId: 't2',
+      taskTitle: 'GM2',
+      score: 100,
+      correctCount: 10,
+      totalCount: 10,
+      durationSeconds: 70,
+      completedAt: '2026-12-01T10:00:00Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+  ];
+
+  // name_asc sorts An -> Huy (newest first) -> Thư
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all', { sortBy: 'name_asc' }).map(
+      (s) => s.id
+    ),
+    ['sub_an', 'sub_huy_new', 'sub_huy_old', 'sub_thu']
+  );
+
+  // name_desc sorts Thư -> Huy (newest first) -> An
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all', { sortBy: 'name_desc' }).map(
+      (s) => s.id
+    ),
+    ['sub_thu', 'sub_huy_new', 'sub_huy_old', 'sub_an']
+  );
+});
+
+test('computeResetBreakState and selectStudentsForBreakReset reset selected or class break times to 0 while preserving locked and demo students', () => {
+  const nowMs = Date.parse('2026-12-09T10:00:00.000Z');
+  const students = [
+    { id: 'st_active', classId: 'c1', alwaysBreakReady: false },
+    { id: 'st_unlocked_no_row', classId: 'c1', alwaysBreakReady: false },
+    { id: 'st_locked', classId: 'c1', alwaysBreakReady: false },
+    { id: 'st_demo', classId: 'c1', alwaysBreakReady: true },
+    { id: 'st_other_class', classId: 'c2', alwaysBreakReady: false },
+  ];
+  const tasks = [
+    {
+      id: 't1',
+      classId: 'c1',
+      orderIndex: 1,
+      title: 'GM1',
+      description: '',
+      level: 'LV1' as const,
+      category: 'GM',
+      contentCode: 'GM1',
+      moduleFilter: 'computing_fundamentals' as const,
+      quizMode: 'practice' as const,
+      questionIds: ['q1'],
+      estimatedMinutes: 10,
+      requiredAttempts: 1,
+      minScore: 10,
+    },
+  ];
+  const submissions = [
+    {
+      id: 'sub_1',
+      studentId: 'st_unlocked_no_row',
+      studentName: 'HS Unlocked',
+      studentCode: '6A1-02',
+      schoolId: 'sc1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 10,
+      correctCount: 1,
+      totalCount: 1,
+      durationSeconds: 30,
+      completedAt: '2026-12-09T09:50:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 10,
+      metMinScore: true,
+    },
+  ];
+  const breakStates = [
+    computeBreakUnlockState('st_active', 600, nowMs - 60_000),
+    computeBreakUnlockState('st_other_class', 600, nowMs - 60_000),
+  ];
+
+  // Targeted reset for 1 active student
+  const selectedRes = selectStudentsForBreakReset({
+    students,
+    classId: 'c1',
+    targetStudentIds: ['st_active'],
+    tasks,
+    submissions,
+    breakStates,
+    nowMs,
+  });
+  assert.equal(selectedRes.activeResetCount, 1);
+  assert.equal(selectedRes.skippedDemoCount, 0);
+  assert.equal(selectedRes.nextBreakStates.length, 1);
+  assert.equal(selectedRes.nextBreakStates[0].studentId, 'st_active');
+  assert.equal(selectedRes.nextBreakStates[0].status, 'expired');
+  assert.equal(selectedRes.nextBreakStates[0].remainingSeconds, 0);
+  assert.equal(selectedRes.nextBreakStates[0].totalGrantedSeconds, 0);
+  assert.equal(
+    selectedRes.nextBreakStates[0].expiredAt,
+    '2026-12-09T10:00:00.000Z'
+  );
+
+  // Full class reset updates both active breakState and unlocked-without-row student, leaves locked untouched, skips demo, ignores other class
+  const classRes = selectStudentsForBreakReset({
+    students,
+    classId: 'c1',
+    tasks,
+    submissions,
+    breakStates,
+    nowMs,
+  });
+  assert.equal(classRes.activeResetCount, 2);
+  assert.equal(classRes.skippedDemoCount, 1);
+  assert.deepEqual(
+    classRes.nextBreakStates.map((b) => b.studentId),
+    ['st_active', 'st_unlocked_no_row']
+  );
+
+  // Even for st_unlocked_no_row (whose tasks are already completed), getStudentBreakDisplayInfo now reports 'expired' 0s
+  const resetRow = classRes.nextBreakStates.find(
+    (b) => b.studentId === 'st_unlocked_no_row'
+  );
+  const displayAfterReset = getStudentBreakDisplayInfo({
+    student: students[1],
+    tasks,
+    submissions,
+    breakState: resetRow,
+    breakRewardMinutes: 10,
+    nowMs,
+  });
+  assert.equal(displayAfterReset.mode, 'expired');
+  assert.equal(displayAfterReset.remainingSeconds, 0);
+});
+
+test('resolveSchoolAndClassSelection filters classes by selected school and falls back cleanly', () => {
+  const schools = [{ id: 'sch1' }, { id: 'sch2' }, { id: 'sch3' }];
+  const classes = [
+    { id: 'c1', schoolId: 'sch1' },
+    { id: 'c2', schoolId: 'sch1' },
+    { id: 'c3', schoolId: 'sch2' },
+  ];
+
+  // Valid pair
+  const r1 = resolveSchoolAndClassSelection(schools, classes, 'sch1', 'c2');
+  assert.equal(r1.effectiveSchoolId, 'sch1');
+  assert.deepEqual(
+    r1.schoolClasses.map((c) => c.id),
+    ['c1', 'c2']
+  );
+  assert.equal(r1.effectiveClassId, 'c2');
+
+  // Switch school -> auto picks first class in new school
+  const r2 = resolveSchoolAndClassSelection(schools, classes, 'sch2', 'c2');
+  assert.equal(r2.effectiveSchoolId, 'sch2');
+  assert.deepEqual(
+    r2.schoolClasses.map((c) => c.id),
+    ['c3']
+  );
+  assert.equal(r2.effectiveClassId, 'c3');
+
+  // School with 0 classes -> empty class list and empty effectiveClassId
+  const r3 = resolveSchoolAndClassSelection(schools, classes, 'sch3', 'c3');
+  assert.equal(r3.effectiveSchoolId, 'sch3');
+  assert.deepEqual(r3.schoolClasses, []);
+  assert.equal(r3.effectiveClassId, '');
+
+  // Unknown school falls back to school of first class
+  const r4 = resolveSchoolAndClassSelection(schools, classes, 'unknown', 'unknown');
+  assert.equal(r4.effectiveSchoolId, 'sch1');
+  assert.equal(r4.effectiveClassId, 'c1');
+});
+
+
+
+
+
+
