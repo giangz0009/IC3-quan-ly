@@ -30,7 +30,7 @@ import {
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
   getNextTopicOrder,
-  getObsoleteHotspotStoragePath,
+  getObsoleteQuestionStoragePathsOnUpdate,
   isStudentBreakUnlocked,
   joinStudentFullName,
   normalizeAdminRole,
@@ -39,7 +39,10 @@ import {
   rankBattleParticipants,
   resolveBreakStateAtTime,
   resolveStudentNameParts,
+  sanitizeExplanationContent,
+  sanitizePromptContent,
   selectStudentsForBreakReset,
+  extractPromptPlainText,
 } from '../src/utils/ic3Rules.js';
 import {
   buildFullDatabaseSupabasePayload,
@@ -2096,8 +2099,9 @@ export async function createQuestionOnSupabase(
   client: SupabaseClient,
   input: Partial<Question>
 ): Promise<Question> {
+  const cleanPrompt = sanitizePromptContent(input.prompt);
   if (
-    !input.prompt ||
+    !extractPromptPlainText(cleanPrompt) ||
     !input.type ||
     !input.module ||
     !input.level ||
@@ -2181,11 +2185,11 @@ export async function createQuestionOnSupabase(
     topicOrder,
     topic: topicText,
     type: input.type,
-    prompt: input.prompt.trim(),
+    prompt: cleanPrompt,
     instruction:
       input.instruction?.trim() || getDefaultInstructionForQuestionType(input.type),
     payload: input.payload,
-    explanation: (input.explanation || '').trim(),
+    explanation: sanitizeExplanationContent(input.explanation || ''),
     tips: input.tips?.trim() || undefined,
     createdAt: now,
     updatedAt: now,
@@ -2290,6 +2294,14 @@ export async function updateQuestionOnSupabase(
       typeof body.topicOrder === 'number' && body.topicOrder >= 1
         ? Math.round(body.topicOrder)
         : existing.topicOrder,
+    prompt:
+      typeof body.prompt === 'string' && extractPromptPlainText(body.prompt)
+        ? sanitizePromptContent(body.prompt)
+        : sanitizePromptContent(existing.prompt),
+    explanation:
+      typeof body.explanation === 'string'
+        ? sanitizeExplanationContent(body.explanation)
+        : sanitizeExplanationContent(existing.explanation),
     createdAt: existing.createdAt,
     updatedAt: new Date().toISOString(),
   };
@@ -2314,22 +2326,18 @@ export async function updateQuestionOnSupabase(
     .eq('id', id);
   assertNoError(updErr, 'Lỗi cập nhật câu hỏi trên Supabase');
 
-  // Best-effort cleanup of replaced hotspot image in Storage
-  const oldImageUrl =
-    'imageUrl' in existing.payload ? existing.payload.imageUrl : undefined;
-  const newImageUrl =
-    'imageUrl' in updated.payload ? updated.payload.imageUrl : undefined;
+  // Best-effort cleanup of replaced payload or explanation images in Storage
   const otherQuestions = qbMapped.questions.filter((q) => q.id !== updated.id);
-  const obsoletePath = getObsoleteHotspotStoragePath(
-    oldImageUrl,
-    newImageUrl,
+  const obsoletePaths = getObsoleteQuestionStoragePathsOnUpdate(
+    existing,
+    updated,
     otherQuestions,
     HOTSPOT_STORAGE_BUCKET
   );
-  if (obsoletePath) {
+  if (obsoletePaths.length > 0) {
     await client.storage
       .from(HOTSPOT_STORAGE_BUCKET)
-      .remove([obsoletePath])
+      .remove(obsoletePaths)
       .catch(() => {});
   }
 

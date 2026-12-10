@@ -17,6 +17,7 @@ import {
 import { SUPABASE_SCHEMA_SQL } from '../data/seedData';
 import type { AdminDatabase } from '../types/ic3';
 import { api, type SafeTeacher, type ServerHealthStatus } from '../utils/api';
+import { extractPromptPlainText } from '../utils/ic3Rules';
 import {
   clearSupabaseSettings,
   fetchQuestionBankFromSupabase,
@@ -695,7 +696,7 @@ export const SupabaseView: React.FC<SupabaseViewProps> = ({
                         {q.level} · {q.category} · {q.content_code} · Câu {q.topic_order}
                       </div>
                       <div className="text-slate-800 dark:text-slate-200 truncate">
-                        {q.prompt}
+                        {extractPromptPlainText(q.prompt)}
                       </div>
                     </li>
                   ))}

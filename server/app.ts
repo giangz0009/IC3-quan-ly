@@ -39,7 +39,10 @@ import {
   rankBattleParticipants,
   resolveBreakStateAtTime,
   resolveStudentNameParts,
+  sanitizeExplanationContent,
+  sanitizePromptContent,
   selectStudentsForBreakReset,
+  extractPromptPlainText,
 } from '../src/utils/ic3Rules.js';
 import {
   createHashedSeedDatabase,
@@ -2472,8 +2475,9 @@ export function createApp(): express.Express {
     requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const q = req.body as Partial<Question>;
+      const cleanPrompt = sanitizePromptContent(q.prompt);
       if (
-        !q.prompt ||
+        !extractPromptPlainText(cleanPrompt) ||
         !q.type ||
         !q.module ||
         !q.level ||
@@ -2521,11 +2525,11 @@ export function createApp(): express.Express {
         topicOrder,
         topic: topicText,
         type: q.type,
-        prompt: q.prompt.trim(),
+        prompt: cleanPrompt,
         instruction:
           q.instruction?.trim() || getDefaultInstructionForQuestionType(q.type),
         payload: q.payload,
-        explanation: (q.explanation || '').trim(),
+        explanation: sanitizeExplanationContent(q.explanation || ''),
         tips: q.tips?.trim(),
         createdAt: now,
         updatedAt: now,
@@ -2633,6 +2637,15 @@ export function createApp(): express.Express {
           typeof req.body.topicOrder === 'number' && req.body.topicOrder >= 1
             ? Math.round(req.body.topicOrder)
             : existing.topicOrder,
+        prompt:
+          typeof req.body.prompt === 'string' &&
+          extractPromptPlainText(req.body.prompt)
+            ? sanitizePromptContent(req.body.prompt)
+            : sanitizePromptContent(existing.prompt),
+        explanation:
+          typeof req.body.explanation === 'string'
+            ? sanitizeExplanationContent(req.body.explanation)
+            : sanitizeExplanationContent(existing.explanation),
         createdAt: existing.createdAt,
         updatedAt: new Date().toISOString(),
       };

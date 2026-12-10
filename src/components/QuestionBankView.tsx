@@ -41,6 +41,7 @@ import {
   buildQuestionBankExportPackage,
   buildReorderedPartUpdates,
   canBatchToggleKnowledgeParts,
+  extractPromptPlainText,
   filterIC3ModulesByReadiness,
   filterKnowledgeCategoriesByReadiness,
   filterKnowledgePartsByReadiness,
@@ -68,7 +69,9 @@ import {
   readExcelWorkbookBuffer,
   type ParsedExcelWorkbookData,
 } from '../utils/ic3Excel';
+import { ExplanationContent } from './ExplanationContent';
 import { HotspotCanvas } from './HotspotCanvas';
+import { PromptContent } from './PromptContent';
 import { QuestionEditorModal, type QuestionDefaultContext } from './QuestionEditorModal';
 import { QuestionSearchResults } from './QuestionSearchResults';
 import { RandomQuestionSetModal } from './RandomQuestionSetModal';
@@ -2986,7 +2989,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                               type="checkbox"
                               checked={isSelected}
                               onChange={() => toggleQuestionSelection(q.id)}
-                              aria-label={`Chọn Câu ${q.topicOrder}: ${q.prompt}`}
+                              aria-label={`Chọn Câu ${q.topicOrder}: ${extractPromptPlainText(q.prompt)}`}
                               className="mt-1 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer shrink-0"
                             />
                           )}
@@ -3005,7 +3008,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                               <span>{QUESTION_TYPE_LABELS[q.type]}</span>
                             </div>
                             <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
-                              {q.prompt}
+                              <PromptContent content={q.prompt} />
                             </h3>
                           </div>
                         </div>
@@ -3261,6 +3264,18 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                         );
                       })()}
                     </div>
+
+                    {q.explanation.trim() && (
+                      <div
+                        data-testid={`question-explanation-${q.id}`}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5 space-y-1.5"
+                      >
+                        <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Giải thích đáp án
+                        </div>
+                        <ExplanationContent content={q.explanation} compact />
+                      </div>
+                    )}
                   </article>
                   );
                 })}
@@ -3511,7 +3526,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                             <span className="font-mono text-blue-600 dark:text-blue-400">
                               {q.contentCode} · Câu {q.topicOrder}:
                             </span>{' '}
-                            {q.prompt}
+                            <PromptContent content={q.prompt} inline />
                           </div>
                           <div className="text-slate-500">
                             {q.level} · {q.category} · {QUESTION_TYPE_LABELS[q.type]} · {q.topic}
@@ -4390,7 +4405,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                                   {QUESTION_TYPE_LABELS[q.type]}
                                 </td>
                                 <td className="px-2.5 py-1.5 text-slate-900 dark:text-slate-100 max-w-xs truncate">
-                                  {q.prompt}
+                                  {extractPromptPlainText(q.prompt)}
                                 </td>
                               </tr>
                             ))}

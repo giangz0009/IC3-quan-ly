@@ -2,7 +2,9 @@ import React from 'react';
 import { ArrowRight, Pencil, Search, X } from 'lucide-react';
 import { QUESTION_TYPE_LABELS, type Question } from '../types/ic3';
 import { getHotspotTargets, type QuestionKeywordSearchResult } from '../utils/ic3Rules';
+import { ExplanationContent } from './ExplanationContent';
 import { HotspotCanvas } from './HotspotCanvas';
+import { PromptContent } from './PromptContent';
 
 interface QuestionSearchResultsProps {
   results: QuestionKeywordSearchResult[];
@@ -144,7 +146,7 @@ export const QuestionSearchResults: React.FC<QuestionSearchResultsProps> = ({
                   </div>
 
                   <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
-                    {q.prompt}
+                    <PromptContent content={q.prompt} />
                   </h3>
                 </div>
 
@@ -331,6 +333,15 @@ export const QuestionSearchResults: React.FC<QuestionSearchResultsProps> = ({
                   );
                 })()}
               </div>
+
+              {q.explanation.trim() && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2 space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Giải thích đáp án
+                  </div>
+                  <ExplanationContent content={q.explanation} compact />
+                </div>
+              )}
             </article>
           ))}
         </div>

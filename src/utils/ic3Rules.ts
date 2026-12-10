@@ -1545,7 +1545,53 @@ export function getObsoleteHotspotStoragePath(
 }
 
 /**
- * Thu thập danh sách đường dẫn ảnh trên Storage cần xóa khi xóa 1 hoặc nhiều câu hỏi Hotspot.
+ * Thu thập tất cả đường dẫn Storage (ảnh Hotspot, ảnh minh họa payload.imageUrl và ảnh trong giải thích explanation) của một câu hỏi.
+ */
+export function extractQuestionStoragePaths(
+  question: Pick<Question, 'payload' | 'explanation'>,
+  bucketName = 'hotspot-images'
+): string[] {
+  const paths = new Set<string>();
+  const payloadUrl =
+    'imageUrl' in question.payload ? question.payload.imageUrl : undefined;
+  const payloadPath = extractHotspotStoragePathFromUrl(payloadUrl, bucketName);
+  if (payloadPath) {
+    paths.add(payloadPath);
+  }
+  for (const expUrl of extractExplanationImageUrls(question.explanation)) {
+    const expPath = extractHotspotStoragePathFromUrl(expUrl, bucketName);
+    if (expPath) {
+      paths.add(expPath);
+    }
+  }
+  return Array.from(paths);
+}
+
+/**
+ * Xác định toàn bộ đường dẫn ảnh cũ trên Storage (payload.imageUrl + ảnh giải thích) cần xóa khi cập nhật câu hỏi.
+ */
+export function getObsoleteQuestionStoragePathsOnUpdate(
+  oldQuestion: Pick<Question, 'payload' | 'explanation'>,
+  newQuestion: Pick<Question, 'payload' | 'explanation'>,
+  remainingQuestions: Question[] = [],
+  bucketName = 'hotspot-images'
+): string[] {
+  const oldPaths = extractQuestionStoragePaths(oldQuestion, bucketName);
+  if (oldPaths.length === 0) return [];
+
+  const newPathSet = new Set(extractQuestionStoragePaths(newQuestion, bucketName));
+  const remainingPathSet = new Set<string>();
+  for (const q of remainingQuestions) {
+    for (const path of extractQuestionStoragePaths(q, bucketName)) {
+      remainingPathSet.add(path);
+    }
+  }
+
+  return oldPaths.filter((p) => !newPathSet.has(p) && !remainingPathSet.has(p));
+}
+
+/**
+ * Thu thập danh sách đường dẫn ảnh trên Storage cần xóa khi xóa 1 hoặc nhiều câu hỏi (bao gồm ảnh Hotspot, minh họa và ảnh trong giải thích).
  */
 export function collectHotspotStoragePathsToDelete(
   deletedQuestions: Question[],
@@ -1554,17 +1600,17 @@ export function collectHotspotStoragePathsToDelete(
 ): string[] {
   const remainingPaths = new Set<string>();
   for (const q of remainingQuestions) {
-    const url = 'imageUrl' in q.payload ? q.payload.imageUrl : undefined;
-    const path = extractHotspotStoragePathFromUrl(url, bucketName);
-    if (path) remainingPaths.add(path);
+    for (const path of extractQuestionStoragePaths(q, bucketName)) {
+      remainingPaths.add(path);
+    }
   }
 
   const toDelete = new Set<string>();
   for (const q of deletedQuestions) {
-    const url = 'imageUrl' in q.payload ? q.payload.imageUrl : undefined;
-    const path = extractHotspotStoragePathFromUrl(url, bucketName);
-    if (path && !remainingPaths.has(path)) {
-      toDelete.add(path);
+    for (const path of extractQuestionStoragePaths(q, bucketName)) {
+      if (!remainingPaths.has(path)) {
+        toDelete.add(path);
+      }
     }
   }
   return Array.from(toDelete);
@@ -2707,8 +2753,8 @@ function normalizeImportedQuestion(
     return null;
   }
 
-  const prompt = String(raw.prompt ?? '').trim();
-  if (!prompt) {
+  const prompt = sanitizePromptContent(String(raw.prompt ?? ''));
+  if (!extractPromptPlainText(prompt)) {
     errors.push(`${rowLabel}: Thiếu nội dung câu hỏi (prompt).`);
     return null;
   }
@@ -3789,8 +3835,9 @@ export function extractQuestionSearchFields(
   const promptTexts: string[] = [];
   const answerTexts: string[] = [];
 
-  if (question.prompt?.trim()) {
-    promptTexts.push(question.prompt.trim());
+  const plainPrompt = extractPromptPlainText(question.prompt);
+  if (plainPrompt) {
+    promptTexts.push(plainPrompt);
   }
 
   const payload = question.payload;
@@ -5125,6 +5172,431 @@ export function resolveSchoolAndClassSelection<
     effectiveClassId,
   };
 }
+
+export interface ExplanationInlineSegment {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
+export type ExplanationBlock =
+  | {
+      type: 'text';
+      lines: ExplanationInlineSegment[][];
+    }
+  | {
+      type: 'image';
+      alt: string;
+      url: string;
+    };
+
+export interface ExplanationImageItem {
+  alt: string;
+  url: string;
+}
+
+const SAFE_EXPLANATION_DATA_IMAGE_REGEX =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const EXPLANATION_IMAGE_TOKEN_REGEX =
+  /!\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)/g;
+
+export interface ExplanationUrlOptions {
+  allowBlobUrls?: boolean;
+}
+
+/**
+ * Chỉ cho phép URL ảnh giải thích dùng http/https hợp lệ hoặc Data URL ảnh raster (png, jpg, webp, gif).
+ * Tùy chọn `allowBlobUrls` chỉ bật nội bộ trong trình soạn thảo trước khi tải lên Storage.
+ * Chặn javascript:, data:text/html, svg nhúng script, v.v.
+ */
+export function isSafeExplanationImageUrl(
+  url: string | null | undefined,
+  options: ExplanationUrlOptions = {}
+): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (SAFE_EXPLANATION_DATA_IMAGE_REGEX.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (options.allowBlobUrls && parsed.protocol === 'blob:') {
+      return true;
+    }
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeExplanationAlt(alt: string): string {
+  return alt.replace(/[\[\]<>\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Chuẩn hóa & lọc an toàn nội dung giải thích:
+ * - Chỉ giữ lại 3 thẻ định dạng chữ: <b>...</b>, <i>...</i>, <u>...</u> (quy đổi từ <strong>, <em>, <ins>)
+ * - Chỉ giữ lại token ảnh ![alt](url) có URL hợp lệ
+ * - Loại bỏ thẻ HTML/script nguy hiểm, giữ nguyên ký tự so sánh như "a < b"
+ */
+export function sanitizeExplanationContent(
+  raw: string | null | undefined,
+  options: ExplanationUrlOptions = {}
+): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw.replace(/\r\n?/g, '\n');
+
+  // Loại bỏ hoàn toàn khối script / style nếu có
+  text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+  // Quy đổi <br> và thẻ đóng dòng cơ bản thành xuống dòng
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<\/(?:div|p|li)>/gi, '\n');
+
+  // Chuẩn hóa chỉ 3 thẻ cho phép <b>, <i>, <u>; loại bỏ mọi thẻ HTML khác nhưng giữ dấu < toán học
+  text = text.replace(
+    /<(\/?)([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>/g,
+    (_full, slash: string, rawTag: string) => {
+      const tag = rawTag.toLowerCase();
+      const close = slash === '/' ? '/' : '';
+      if (tag === 'b' || tag === 'strong') return `<${close}b>`;
+      if (tag === 'i' || tag === 'em') return `<${close}i>`;
+      if (tag === 'u' || tag === 'ins') return `<${close}u>`;
+      return '';
+    }
+  );
+
+  // Kiểm tra URL của mọi ảnh ![alt](url)
+  text = text.replace(
+    EXPLANATION_IMAGE_TOKEN_REGEX,
+    (_full, rawAlt: string, rawUrl: string) => {
+      const cleanUrl = String(rawUrl || '').trim();
+      if (!isSafeExplanationImageUrl(cleanUrl, options)) return '';
+      const cleanAlt = sanitizeExplanationAlt(String(rawAlt || ''));
+      return `![${cleanAlt}](${cleanUrl})`;
+    }
+  );
+
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text.trim();
+}
+
+/**
+ * Trích xuất danh sách ảnh hợp lệ ![alt](url) trong nội dung giải thích.
+ */
+export function extractExplanationImageItems(
+  raw: string | null | undefined,
+  options: ExplanationUrlOptions = {}
+): ExplanationImageItem[] {
+  const clean = sanitizeExplanationContent(raw, options);
+  if (!clean) return [];
+  const items: ExplanationImageItem[] = [];
+  const regex = new RegExp(EXPLANATION_IMAGE_TOKEN_REGEX.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(clean)) !== null) {
+    const url = match[2].trim();
+    if (isSafeExplanationImageUrl(url, options)) {
+      items.push({
+        alt: sanitizeExplanationAlt(match[1] || ''),
+        url,
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * Trích xuất danh sách URL ảnh trong giải thích câu hỏi.
+ */
+export function extractExplanationImageUrls(
+  raw: string | null | undefined,
+  options: ExplanationUrlOptions = {}
+): string[] {
+  return extractExplanationImageItems(raw, options).map((item) => item.url);
+}
+
+/**
+ * Tách phần văn bản rich-text (chỉ chứa <b>, <i>, <u>) và danh sách ảnh để hiển thị trong trình soạn thảo.
+ */
+export function splitExplanationRichTextAndImages(
+  raw: string | null | undefined
+): {
+  richText: string;
+  images: ExplanationImageItem[];
+} {
+  const clean = sanitizeExplanationContent(raw);
+  if (!clean) {
+    return { richText: '', images: [] };
+  }
+  const images = extractExplanationImageItems(clean);
+  const richText = clean
+    .replace(EXPLANATION_IMAGE_TOKEN_REGEX, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { richText, images };
+}
+
+/**
+ * Ghép phần văn bản rich-text và danh sách ảnh thành chuỗi explanation chuẩn lưu DB.
+ */
+export function composeExplanationContent(
+  richText: string | null | undefined,
+  images: ExplanationImageItem[] = []
+): string {
+  const cleanText = sanitizeExplanationContent(
+    String(richText || '').replace(EXPLANATION_IMAGE_TOKEN_REGEX, '')
+  );
+  const imageTokens = images
+    .filter((img) => isSafeExplanationImageUrl(img.url))
+    .map((img) => `![${sanitizeExplanationAlt(img.alt)}](${img.url.trim()})`);
+
+  if (cleanText && imageTokens.length > 0) {
+    return `${cleanText}\n${imageTokens.join('\n')}`;
+  }
+  if (cleanText) return cleanText;
+  return imageTokens.join('\n');
+}
+
+/**
+ * Tách 1 dòng văn bản thành các đoạn inline có thuộc tính bold/italic/underline (an toàn, không dùng innerHTML).
+ */
+export function parseExplanationInlineSegments(
+  line: string
+): ExplanationInlineSegment[] {
+  if (!line) return [];
+  const rawSegments: ExplanationInlineSegment[] = [];
+  const tagRegex = /<(\/?)(b|i|u)>/g;
+
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let underlineDepth = 0;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  const pushText = (chunk: string) => {
+    if (!chunk) return;
+    const bold = boldDepth > 0;
+    const italic = italicDepth > 0;
+    const underline = underlineDepth > 0;
+    const prev = rawSegments[rawSegments.length - 1];
+    if (
+      prev &&
+      prev.bold === bold &&
+      prev.italic === italic &&
+      prev.underline === underline
+    ) {
+      prev.text += chunk;
+    } else {
+      rawSegments.push({ text: chunk, bold, italic, underline });
+    }
+  };
+
+  while ((match = tagRegex.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      pushText(line.slice(lastIndex, match.index));
+    }
+    const isClose = match[1] === '/';
+    const tag = match[2];
+    if (tag === 'b') {
+      boldDepth = isClose ? Math.max(0, boldDepth - 1) : boldDepth + 1;
+    } else if (tag === 'i') {
+      italicDepth = isClose ? Math.max(0, italicDepth - 1) : italicDepth + 1;
+    } else if (tag === 'u') {
+      underlineDepth = isClose
+        ? Math.max(0, underlineDepth - 1)
+        : underlineDepth + 1;
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < line.length) {
+    pushText(line.slice(lastIndex));
+  }
+
+  return rawSegments;
+}
+
+/**
+ * Thay thế các URL ảnh tạm (VD: blob: preview) trong nội dung giải thích bằng URL vĩnh viễn sau khi upload Storage,
+ * giữ nguyên hoàn toàn thứ tự xen kẽ văn bản - hình ảnh và chuẩn hóa an toàn trước khi lưu DB.
+ */
+export function replaceExplanationImageUrls(
+  raw: string | null | undefined,
+  urlMap: Record<string, string>
+): string {
+  const withPreview = sanitizeExplanationContent(raw, { allowBlobUrls: true });
+  if (!withPreview) return '';
+  const replaced = withPreview.replace(
+    EXPLANATION_IMAGE_TOKEN_REGEX,
+    (_full, rawAlt: string, rawUrl: string) => {
+      const cleanOldUrl = String(rawUrl || '').trim();
+      const nextUrl = (urlMap[cleanOldUrl] ?? cleanOldUrl).trim();
+      if (!isSafeExplanationImageUrl(nextUrl)) return '';
+      return `![${sanitizeExplanationAlt(String(rawAlt || ''))}](${nextUrl})`;
+    }
+  );
+  return sanitizeExplanationContent(replaced);
+}
+
+/**
+ * Phân tích chuỗi explanation thành các khối văn bản (từng dòng + inline segments) và khối hình ảnh.
+ */
+export function parseExplanationBlocks(
+  raw: string | null | undefined,
+  options: ExplanationUrlOptions = {}
+): ExplanationBlock[] {
+  const clean = sanitizeExplanationContent(raw, options);
+  if (!clean) return [];
+
+  const blocks: ExplanationBlock[] = [];
+  const regex = new RegExp(EXPLANATION_IMAGE_TOKEN_REGEX.source, 'g');
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  const pushTextChunk = (chunk: string) => {
+    const trimmed = chunk.replace(/^\n+|\n+$/g, '');
+    if (!trimmed) return;
+    const lines = trimmed.split('\n').map((l) => parseExplanationInlineSegments(l));
+    blocks.push({ type: 'text', lines });
+  };
+
+  while ((match = regex.exec(clean)) !== null) {
+    if (match.index > lastIndex) {
+      pushTextChunk(clean.slice(lastIndex, match.index));
+    }
+    const url = match[2].trim();
+    if (isSafeExplanationImageUrl(url, options)) {
+      blocks.push({
+        type: 'image',
+        alt: sanitizeExplanationAlt(match[1] || ''),
+        url,
+      });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < clean.length) {
+    pushTextChunk(clean.slice(lastIndex));
+  }
+
+  return blocks;
+}
+
+/**
+ * Trích xuất văn bản thuần từ nội dung giải thích (bỏ thẻ <b>/<i>/<u> và mã ảnh).
+ */
+export function extractExplanationPlainText(raw: string | null | undefined): string {
+  const clean = sanitizeExplanationContent(raw);
+  if (!clean) return '';
+  return clean
+    .replace(EXPLANATION_IMAGE_TOKEN_REGEX, '')
+    .replace(/<\/?(?:b|i|u)>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export interface PromptInlineSegment {
+  text: string;
+  underline: boolean;
+}
+
+/**
+ * Chuẩn hóa & lọc an toàn nội dung câu hỏi (`questions.prompt`):
+ * - Chỉ giữ lại thẻ <u>...</u> (quy đổi từ <ins>) và xuống dòng \n
+ * - Loại bỏ toàn bộ thẻ HTML/script khác, giữ nguyên ký tự so sánh như "a < b"
+ */
+export function sanitizePromptContent(
+  raw: string | null | undefined
+): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let text = raw.replace(/\r\n?/g, '\n');
+
+  text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  text = text.replace(/<br\s*\/?>/gi, '\n');
+  text = text.replace(/<\/(?:div|p|li)>/gi, '\n');
+
+  text = text.replace(
+    /<(\/?)([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>/g,
+    (_full, slash: string, rawTag: string) => {
+      const tag = rawTag.toLowerCase();
+      const close = slash === '/' ? '/' : '';
+      if (tag === 'u' || tag === 'ins') return `<${close}u>`;
+      return '';
+    }
+  );
+
+  // Loại bỏ cặp thẻ rỗng như <u></u>
+  text = text.replace(/<u>\s*<\/u>/g, (match) =>
+    match.includes(' ') ? ' ' : ''
+  );
+
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text.trim();
+}
+
+/**
+ * Phân tích nội dung câu hỏi theo từng dòng và từng đoạn gạch dưới (an toàn, không dùng innerHTML).
+ */
+export function parsePromptLines(
+  raw: string | null | undefined
+): PromptInlineSegment[][] {
+  const clean = sanitizePromptContent(raw);
+  if (!clean) return [];
+
+  return clean.split('\n').map((line) => {
+    if (!line) return [];
+    const segments: PromptInlineSegment[] = [];
+    const tagRegex = /<(\/?)u>/g;
+    let underlineDepth = 0;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    const pushChunk = (chunk: string) => {
+      if (!chunk) return;
+      const underline = underlineDepth > 0;
+      const prev = segments[segments.length - 1];
+      if (prev && prev.underline === underline) {
+        prev.text += chunk;
+      } else {
+        segments.push({ text: chunk, underline });
+      }
+    };
+
+    while ((match = tagRegex.exec(line)) !== null) {
+      if (match.index > lastIndex) {
+        pushChunk(line.slice(lastIndex, match.index));
+      }
+      const isClose = match[1] === '/';
+      underlineDepth = isClose
+        ? Math.max(0, underlineDepth - 1)
+        : underlineDepth + 1;
+      lastIndex = match.index + match[0].length;
+    }
+
+    if (lastIndex < line.length) {
+      pushChunk(line.slice(lastIndex));
+    }
+
+    return segments;
+  });
+}
+
+/**
+ * Trích xuất văn bản thuần từ nội dung câu hỏi (bỏ thẻ <u>...</u>).
+ */
+export function extractPromptPlainText(
+  raw: string | null | undefined
+): string {
+  const clean = sanitizePromptContent(raw);
+  if (!clean) return '';
+  return clean
+    .replace(/<\/?u>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 
 
 

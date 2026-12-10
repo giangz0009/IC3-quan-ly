@@ -12,14 +12,19 @@ import {
   canDeleteOrDemoteMaster,
   collectHotspotStoragePathsToDelete,
   compareVietnameseStudentNames,
+  composeExplanationContent,
   computeAuthoritativeNowMs,
   computeBattleBreakRewardState,
   computeBreakUnlockState,
   computeResetBreakState,
   evaluateTaskCompletion,
+  extractExplanationImageUrls,
+  extractExplanationPlainText,
+  extractPromptPlainText,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
   extractQuestionSearchFields,
+  extractQuestionStoragePaths,
   filterClassTaskSubmissions,
   filterClassesByGradeAndQuery,
   filterIC3ModulesByReadiness,
@@ -48,6 +53,7 @@ import {
   getHotspotTargets,
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
+  getObsoleteQuestionStoragePathsOnUpdate,
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
   getSubmissionTaskFilterOptions,
@@ -59,6 +65,7 @@ import {
   isKnowledgeCategoryEnabled,
   isKnowledgePartEnabled,
   isPassingIC3Score,
+  isSafeExplanationImageUrl,
   isSafeRemoteSupabaseUrl,
   sortStudentsVietnameseAlpha,
   isStudentBreakUnlocked,
@@ -75,6 +82,9 @@ import {
   normalizeVietnamesePassword,
   parseClassesCsv,
   parseClassesTabularRows,
+  parseExplanationBlocks,
+  parseExplanationInlineSegments,
+  parsePromptLines,
   parseQuestionBankImportInput,
   parseStudentsCsv,
   parseStudentsTabularRows,
@@ -83,15 +93,19 @@ import {
   pruneSelectedStudentIds,
   rankBattleParticipants,
   removeClassTaskAtIndex,
+  replaceExplanationImageUrls,
   resolveBreakStateAtTime,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   resolveToastVariant,
+  sanitizeExplanationContent,
+  sanitizePromptContent,
   searchQuestionsByKeyword,
   selectStudentsForBreakReset,
   shouldUploadHotspotFileOnSave,
   shouldUploadQuestionImageOnSave,
   sliceQuestionsByOrderRange,
+  splitExplanationRichTextAndImages,
   splitVietnameseFullName,
   suggestDefaultMinScore,
   summarizeClassStudentStats,
@@ -3682,6 +3696,224 @@ test('resolveSchoolAndClassSelection filters classes by selected school and fall
   assert.equal(r4.effectiveSchoolId, 'sch1');
   assert.equal(r4.effectiveClassId, 'c1');
 });
+
+test('rich explanation helpers sanitize XSS, parse bold/italic/underline/images, and collect obsolete Storage paths', () => {
+  // 1. URL safety
+  assert.equal(
+    isSafeExplanationImageUrl(
+      'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp1.webp'
+    ),
+    true
+  );
+  assert.equal(
+    isSafeExplanationImageUrl('data:image/webp;base64,UklGRh4AAABXRUJQVlA4'),
+    true
+  );
+  assert.equal(isSafeExplanationImageUrl('javascript:alert(1)'), false);
+  assert.equal(
+    isSafeExplanationImageUrl('data:image/svg+xml;base64,PHN2Zz4='),
+    false
+  );
+
+  // 2. Sanitize preserves <b>, <i>, <u>, math "<", and valid images while stripping unsafe HTML/scripts
+  const dirty =
+    '<strong onclick="alert(1)">Nhấn Ctrl + B</strong> để <em>in đậm</em>, <ins>gạch dưới</ins> với 5 < 10.' +
+    '<script>alert(1)</script><img src="x" onerror="alert(1)" />\n' +
+    '![Minh họa Word](https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp-a.webp)\n' +
+    '![Bad](javascript:alert(1))';
+  const clean = sanitizeExplanationContent(dirty);
+  assert.equal(
+    clean,
+    '<b>Nhấn Ctrl + B</b> để <i>in đậm</i>, <u>gạch dưới</u> với 5 < 10.\n' +
+      '![Minh họa Word](https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp-a.webp)'
+  );
+
+  // 3. Inline parsing supports nested bold + italic + underline
+  const inlineSegs = parseExplanationInlineSegments(
+    'Thường <b>đậm <i>đậm+nghiêng <u>cả 3</u></i></b> xong'
+  );
+  assert.deepEqual(inlineSegs, [
+    { text: 'Thường ', bold: false, italic: false, underline: false },
+    { text: 'đậm ', bold: true, italic: false, underline: false },
+    { text: 'đậm+nghiêng ', bold: true, italic: true, underline: false },
+    { text: 'cả 3', bold: true, italic: true, underline: true },
+    { text: ' xong', bold: false, italic: false, underline: false },
+  ]);
+
+  // 4. Split + compose + block parsing + plain text
+  const split = splitExplanationRichTextAndImages(clean);
+  assert.equal(
+    split.richText,
+    '<b>Nhấn Ctrl + B</b> để <i>in đậm</i>, <u>gạch dưới</u> với 5 < 10.'
+  );
+  assert.deepEqual(split.images, [
+    {
+      alt: 'Minh họa Word',
+      url: 'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp-a.webp',
+    },
+  ]);
+  const recomposed = composeExplanationContent(split.richText, split.images);
+  assert.equal(recomposed, clean);
+  assert.equal(
+    extractExplanationPlainText(clean),
+    'Nhấn Ctrl + B để in đậm, gạch dưới với 5 < 10.'
+  );
+  assert.deepEqual(extractExplanationImageUrls(clean), [
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp-a.webp',
+  ]);
+
+  const blocks = parseExplanationBlocks(clean);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].type, 'text');
+  assert.equal(blocks[1].type, 'image');
+
+  // 5. Storage path cleanup on question update and delete respects shared image URLs
+  const sharedUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/shared.webp';
+  const oldExpUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/old-exp.webp';
+  const newExpUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/new-exp.webp';
+
+  const makeQ = (id: string, explanation: string, payloadImg?: string): Question => ({
+    id,
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 1,
+    topic: 'Test',
+    type: 'single',
+    prompt: 'P',
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+      ...(payloadImg ? { imageUrl: payloadImg } : {}),
+    },
+    explanation,
+    createdAt: '',
+    updatedAt: '',
+  });
+
+  const qOld = makeQ('q1', `Giải thích ![old](${oldExpUrl})\n![shared](${sharedUrl})`);
+  const qNew = makeQ('q1', `Giải thích ![new](${newExpUrl})`);
+  const qOther = makeQ('q2', `Câu khác dùng ![shared](${sharedUrl})`);
+
+  assert.deepEqual(extractQuestionStoragePaths(qOld), [
+    'questions/old-exp.webp',
+    'questions/shared.webp',
+  ]);
+  // shared.webp is still referenced by qOther so only old-exp.webp is obsolete
+  assert.deepEqual(
+    getObsoleteQuestionStoragePathsOnUpdate(qOld, qNew, [qOther]),
+    ['questions/old-exp.webp']
+  );
+  // Deleting qNew deletes new-exp.webp cleanly
+  assert.deepEqual(collectHotspotStoragePathsToDelete([qNew], [qOther]), [
+    'questions/new-exp.webp',
+  ]);
+
+  // 6. Word-like inline editor: blob URLs allowed only in-memory, replaced in-place preserving interleaved order
+  const blobUrl1 = 'blob:http://localhost:3000/exp-1';
+  const blobUrl2 = 'blob:http://localhost:3000/exp-2';
+  assert.equal(isSafeExplanationImageUrl(blobUrl1), false);
+  assert.equal(
+    isSafeExplanationImageUrl(blobUrl1, { allowBlobUrls: true }),
+    true
+  );
+
+  const interleavedDraft =
+    `<b>Bước 1:</b> Nhấn vào biểu tượng\n` +
+    `![Nút Lưu](${blobUrl1})\n` +
+    `Sau đó chọn <i>Save As</i> như hình bên dưới:\n` +
+    `![Hộp thoại Save As](${blobUrl2})\n` +
+    `<u>Lưu ý:</u> Đặt tên tệp không dấu.`;
+
+  // Default sanitize drops unreplaced blob URLs
+  assert.equal(extractExplanationImageUrls(interleavedDraft).length, 0);
+  // In-editor option preserves them
+  assert.deepEqual(
+    extractExplanationImageUrls(interleavedDraft, { allowBlobUrls: true }),
+    [blobUrl1, blobUrl2]
+  );
+
+  const uploaded1 =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/step1.webp';
+  const uploaded2 =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/step2.webp';
+  const finalized = replaceExplanationImageUrls(interleavedDraft, {
+    [blobUrl1]: uploaded1,
+    [blobUrl2]: uploaded2,
+  });
+
+  const interleavedBlocks = parseExplanationBlocks(finalized);
+  assert.equal(interleavedBlocks.length, 5);
+  assert.equal(interleavedBlocks[0].type, 'text');
+  assert.equal(interleavedBlocks[1].type, 'image');
+  assert.equal(interleavedBlocks[1].url, uploaded1);
+  assert.equal(interleavedBlocks[2].type, 'text');
+  assert.equal(interleavedBlocks[3].type, 'image');
+  assert.equal(interleavedBlocks[3].url, uploaded2);
+  assert.equal(interleavedBlocks[4].type, 'text');
+});
+
+test('prompt underline helpers sanitize safely, parse lines, extract plain text, and support keyword search across <u> boundaries', () => {
+  const dirtyPrompt =
+    'Chọn phát biểu <ins onclick="alert(1)">KHÔNG</ins> đúng khi <b>a < b</b><script>alert(1)</script>\nDòng <u>nhấn mạnh thứ hai</u>.';
+  const cleanPrompt = sanitizePromptContent(dirtyPrompt);
+  assert.equal(
+    cleanPrompt,
+    'Chọn phát biểu <u>KHÔNG</u> đúng khi a < b\nDòng <u>nhấn mạnh thứ hai</u>.'
+  );
+
+  // Empty <u></u> is stripped and pure tag-only prompt evaluates to empty plain text
+  assert.equal(extractPromptPlainText('<u>   </u>'), '');
+  assert.equal(
+    extractPromptPlainText(cleanPrompt),
+    'Chọn phát biểu KHÔNG đúng khi a < b\nDòng nhấn mạnh thứ hai.'
+  );
+
+  const parsedLines = parsePromptLines(cleanPrompt);
+  assert.equal(parsedLines.length, 2);
+  assert.deepEqual(parsedLines[0], [
+    { text: 'Chọn phát biểu ', underline: false },
+    { text: 'KHÔNG', underline: true },
+    { text: ' đúng khi a < b', underline: false },
+  ]);
+  assert.deepEqual(parsedLines[1], [
+    { text: 'Dòng ', underline: false },
+    { text: 'nhấn mạnh thứ hai', underline: true },
+    { text: '.', underline: false },
+  ]);
+
+  const q: Question = {
+    id: 'q_prompt_u_1',
+    module: 'computing_fundamentals',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    topicOrder: 1,
+    topic: 'Bảo mật',
+    type: 'single',
+    prompt: 'Thao tác nào <u>không được phép</u> thực hiện trên máy công cộng?',
+    payload: {
+      options: [
+        { id: 'a', text: 'Lưu mật khẩu tự động' },
+        { id: 'b', text: 'Đăng xuất sau khi dùng' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: '',
+    updatedAt: '',
+  };
+  const match = matchQuestionByKeyword(q, 'không được phép');
+  assert.equal(match.matchedInPrompt, true);
+});
+
 
 
 

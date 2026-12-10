@@ -2187,6 +2187,61 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   });
 });
 
+test('22. POST/PUT /api/questions preserves safe bold/italic/underline + images and strips XSS from explanation', async () => {
+  const created = await apiFetch<{ id: string; explanation: string }>(
+    '/api/questions',
+    {
+      method: 'POST',
+      token: masterToken,
+      body: {
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        type: 'single',
+        prompt: 'Câu hỏi kiểm tra giải thích rich text?',
+        payload: {
+          options: [
+            { id: 'a', text: 'Đúng' },
+            { id: 'b', text: 'Sai' },
+          ],
+          correctOptionId: 'a',
+        },
+        explanation:
+          '<strong>Ctrl + B</strong>, <em>nghiêng</em>, <u>gạch dưới</u><script>alert(1)</script>\n![Ảnh mẫu](https://example.com/exp.webp)\n![XSS](javascript:alert(1))',
+      },
+    }
+  );
+  assert.equal(created.status, 201);
+  assert.equal(
+    created.data.explanation,
+    '<b>Ctrl + B</b>, <i>nghiêng</i>, <u>gạch dưới</u>\n![Ảnh mẫu](https://example.com/exp.webp)'
+  );
+
+  const updated = await apiFetch<{ id: string; explanation: string }>(
+    `/api/questions/${created.data.id}`,
+    {
+      method: 'PUT',
+      token: masterToken,
+      body: {
+        explanation: '<b>Cập nhật</b> với 5 < 10<img src=x onerror=alert(1)>',
+      },
+    }
+  );
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.explanation, '<b>Cập nhật</b> với 5 < 10');
+
+  const del = await apiFetch<{ ok: boolean }>(
+    `/api/questions/${created.data.id}`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(del.status, 200);
+});
+
+
 
 
 

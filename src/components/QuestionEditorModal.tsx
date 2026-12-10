@@ -23,18 +23,25 @@ import {
 } from '../types/ic3';
 import { api } from '../utils/api';
 import {
+  extractExplanationImageUrls,
   extractImageFileFromClipboardData,
+  extractPromptPlainText,
   getDefaultInstructionForQuestionType,
   getHotspotTargetCenter,
   getHotspotTargets,
   normalizeHotspotTargets,
+  replaceExplanationImageUrls,
+  sanitizeExplanationContent,
+  sanitizePromptContent,
   shouldUploadQuestionImageOnSave,
 } from '../utils/ic3Rules';
 import {
   isSupabaseConfigured,
   uploadHotspotImageToSupabase,
 } from '../utils/supabaseClient';
+import { ExplanationRichEditor } from './ExplanationRichEditor';
 import { HotspotCanvas } from './HotspotCanvas';
+import { PromptUnderlineEditor } from './PromptUnderlineEditor';
 
 async function fileToCompressedDataUrl(file: File): Promise<string> {
   const rawUrl = await new Promise<string>((resolve, reject) => {
@@ -70,6 +77,48 @@ async function fileToCompressedDataUrl(file: File): Promise<string> {
     img.onerror = () => resolve(rawUrl);
     img.src = rawUrl;
   });
+}
+
+async function compressImageFileForUpload(file: File): Promise<File> {
+  if (file.type === 'image/gif' || file.type === 'image/svg+xml') {
+    return file;
+  }
+  try {
+    const rawUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
+      reader.readAsDataURL(file);
+    });
+    const blob = await new Promise<Blob | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 1200;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob((result) => resolve(result), 'image/webp', 0.84);
+      };
+      img.onerror = () => resolve(null);
+      img.src = rawUrl;
+    });
+    if (blob && blob.size > 0 && blob.size < file.size) {
+      const baseName = (file.name || 'explanation').replace(/\.[^.]+$/, '');
+      return new File([blob], `${baseName}.webp`, { type: 'image/webp' });
+    }
+  } catch {
+    // Giữ nguyên file gốc nếu không nén được
+  }
+  return file;
 }
 
 export interface QuestionDefaultContext {
@@ -139,8 +188,15 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     initialQuestion?.topicOrder ?? defaultContext?.topicOrder ?? 1
   );
   const [type, setType] = useState<QuestionType>(initialQuestion?.type ?? 'single');
-  const [prompt, setPrompt] = useState(initialQuestion?.prompt ?? '');
-  const [explanation, setExplanation] = useState(initialQuestion?.explanation ?? '');
+  const [prompt, setPrompt] = useState<string>(() =>
+    sanitizePromptContent(initialQuestion?.prompt ?? '')
+  );
+  const [explanationContent, setExplanationContent] = useState<string>(() =>
+    sanitizeExplanationContent(initialQuestion?.explanation ?? '')
+  );
+  const [explanationImageNote, setExplanationImageNote] = useState<string | null>(
+    null
+  );
   const [tips, setTips] = useState(initialQuestion?.tips ?? '');
 
   // Type-specific states
@@ -384,6 +440,44 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     }
   }
 
+  const pendingExplanationFilesRef = useRef<Map<string, File>>(new Map());
+  useEffect(() => {
+    const filesRef = pendingExplanationFilesRef;
+    return () => {
+      for (const blobUrl of filesRef.current.keys()) {
+        URL.revokeObjectURL(blobUrl);
+      }
+      filesRef.current.clear();
+    };
+  }, []);
+
+  function handleRegisterExplanationFile(
+    file: File,
+    source: 'upload' | 'paste' = 'upload'
+  ): { previewUrl: string; alt: string } | null {
+    if (!file.type.startsWith('image/')) {
+      setError('Vui lòng chọn đúng định dạng tệp hình ảnh (PNG, JPG, WebP...).');
+      return null;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Ảnh giải thích tải lên không được vượt quá 10 MB.');
+      return null;
+    }
+    setError(null);
+    const previewUrl = URL.createObjectURL(file);
+    pendingExplanationFilesRef.current.set(previewUrl, file);
+    const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
+    const defaultAlt =
+      cleanName && cleanName.toLowerCase() !== 'image' ? cleanName : '';
+    const actionVerb = source === 'paste' ? 'dán ảnh' : 'chèn ảnh';
+    setExplanationImageNote(
+      isSupabaseConfigured() || serverEnvReady
+        ? `Đã ${actionVerb} trực tiếp tại vị trí con trỏ. Ảnh sẽ tự nén nhẹ và tải lên Storage khi bấm "Lưu Câu hỏi".`
+        : `Đã ${actionVerb} trực tiếp tại vị trí con trỏ. Bấm "Lưu Câu hỏi" để lưu kèm câu hỏi.`
+    );
+    return { previewUrl, alt: defaultAlt };
+  }
+
   const pasteHandlerRef = useRef<(file: File) => void>(() => {});
   pasteHandlerRef.current = (file: File) => {
     if (uploadingHotspotImage || saving) return;
@@ -396,6 +490,12 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   useEffect(() => {
     const onWindowPaste = (e: ClipboardEvent) => {
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.closest('[data-explanation-editor="true"]')
+      ) {
+        return;
+      }
       const imageFile = extractImageFileFromClipboardData(e.clipboardData);
       if (!imageFile) return;
       e.preventDefault();
@@ -541,7 +641,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!prompt.trim()) {
+    if (!extractPromptPlainText(prompt)) {
       setError('Vui lòng nhập nội dung câu hỏi.');
       return;
     }
@@ -576,7 +676,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
             questionType: type,
             hasPendingFile: Boolean(activePendingFile),
             supabaseConfigured: browserReady || serverEnvReady,
-            promptValid: Boolean(prompt.trim()),
+            promptValid: Boolean(extractPromptPlainText(prompt)),
             hotspotImageReady: Boolean(displayedHotspotImageUrl || hotspotType),
             hotspotTargetReady: hasHotspotTarget,
           });
@@ -614,6 +714,60 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         }
       }
 
+      const pendingBlobUrls = Array.from(
+        new Set(
+          extractExplanationImageUrls(explanationContent, {
+            allowBlobUrls: true,
+          }).filter(
+            (url) =>
+              url.startsWith('blob:') &&
+              pendingExplanationFilesRef.current.has(url)
+          )
+        )
+      );
+
+      let finalExplanation = sanitizeExplanationContent(explanationContent);
+      if (pendingBlobUrls.length > 0) {
+        setUploadingHotspotImage(true);
+        try {
+          const browserReady = isSupabaseConfigured();
+          const urlMap: Record<string, string> = {};
+          for (const blobUrl of pendingBlobUrls) {
+            const pendingFile = pendingExplanationFilesRef.current.get(blobUrl);
+            if (!pendingFile) continue;
+            const compressedFile = await compressImageFileForUpload(pendingFile);
+            let resolvedUrl = '';
+            if (browserReady) {
+              const uploaded = await uploadHotspotImageToSupabase(compressedFile);
+              if (uploaded.ok && uploaded.url) {
+                resolvedUrl = uploaded.url;
+              } else {
+                resolvedUrl = await fileToCompressedDataUrl(compressedFile);
+              }
+            } else if (serverEnvReady) {
+              const compressedDataUrl = await fileToCompressedDataUrl(compressedFile);
+              try {
+                const uploaded = await api.uploadHotspotImage({
+                  base64DataUrl: compressedDataUrl,
+                  fileName: compressedFile.name,
+                  mimeType: compressedFile.type || 'image/webp',
+                });
+                resolvedUrl =
+                  uploaded.ok && uploaded.url ? uploaded.url : compressedDataUrl;
+              } catch {
+                resolvedUrl = compressedDataUrl;
+              }
+            } else {
+              resolvedUrl = await fileToCompressedDataUrl(compressedFile);
+            }
+            urlMap[blobUrl] = resolvedUrl;
+          }
+          finalExplanation = replaceExplanationImageUrls(explanationContent, urlMap);
+        } finally {
+          setUploadingHotspotImage(false);
+        }
+      }
+
       await onSave(
         {
           module,
@@ -623,10 +777,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           topicOrder: Math.max(1, Math.round(Number(topicOrder) || 1)),
           topic: resolvedTopic,
           type,
-          prompt: prompt.trim(),
+          prompt: sanitizePromptContent(prompt),
           instruction: getDefaultInstructionForQuestionType(type),
           payload: finalPayload,
-          explanation: explanation.trim(),
+          explanation: finalExplanation,
           tips: tips.trim() || undefined,
         },
         initialQuestion?.id
@@ -892,14 +1046,12 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
             <label htmlFor="q-prompt" className="block text-xs font-medium mb-1">
               Nội dung câu hỏi
             </label>
-            <textarea
+            <PromptUnderlineEditor
               id="q-prompt"
-              rows={2}
-              required
-              placeholder="Nhập đề bài hiển thị cho học sinh..."
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              onChange={setPrompt}
+              placeholder="Nhập đề bài hiển thị cho học sinh..."
+              disabled={saving || uploadingHotspotImage}
             />
           </div>
 
@@ -1715,7 +1867,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   <div className="md:col-span-7">
                     <img
                       src={displayedIllustImageUrl}
-                      alt={illustImageAlt.trim() || prompt.trim() || 'Hình ảnh minh họa câu hỏi'}
+                      alt={illustImageAlt.trim() || extractPromptPlainText(prompt) || 'Hình ảnh minh họa câu hỏi'}
                       referrerPolicy="no-referrer"
                       className="max-h-60 w-auto max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
                     />
@@ -1739,17 +1891,17 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           )}
 
           {/* Explanation & Tips */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-3">
             <div>
               <label htmlFor="q-explanation" className="block text-xs font-medium mb-1">
-                Giải thích đáp án (lưu DB)
+                Giải thích đáp án (lưu DB · soạn thảo giống Word: B/I/U, dán ảnh tại con trỏ & xuống dòng viết tiếp)
               </label>
-              <textarea
-                id="q-explanation"
-                rows={2}
-                value={explanation}
-                onChange={(e) => setExplanation(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              <ExplanationRichEditor
+                value={explanationContent}
+                onChange={setExplanationContent}
+                onRegisterPendingFile={handleRegisterExplanationFile}
+                imageStatusNote={explanationImageNote}
+                disabled={uploadingHotspotImage || saving}
               />
             </div>
             <div>
