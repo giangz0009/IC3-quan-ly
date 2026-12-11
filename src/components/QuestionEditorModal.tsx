@@ -1,5 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  ImagePlus,
+  Loader2,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   CATEGORY_LABELS,
   MODULE_LABELS,
@@ -23,23 +32,33 @@ import {
 } from '../types/ic3';
 import { api } from '../utils/api';
 import {
+  buildQuestionPayloadWithImage,
+  buildQuestionPayloadWithoutImage,
+  diffRemovedExplanationStorageUrls,
   extractExplanationImageUrls,
+  extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
   extractPromptPlainText,
   getDefaultInstructionForQuestionType,
   getHotspotTargetCenter,
   getHotspotTargets,
   normalizeHotspotTargets,
+  removeExplanationImageUrl,
   replaceExplanationImageUrls,
   sanitizeExplanationContent,
   sanitizePromptContent,
+  shouldExpandExplanationByDefault,
   shouldUploadQuestionImageOnSave,
 } from '../utils/ic3Rules';
 import {
+  deleteHotspotImagesFromSupabase,
   isSupabaseConfigured,
   uploadHotspotImageToSupabase,
 } from '../utils/supabaseClient';
-import { ExplanationRichEditor } from './ExplanationRichEditor';
+import {
+  ExplanationRichEditor,
+  type ExplanationRichEditorHandle,
+} from './ExplanationRichEditor';
 import { HotspotCanvas } from './HotspotCanvas';
 import { PromptUnderlineEditor } from './PromptUnderlineEditor';
 
@@ -137,6 +156,7 @@ interface QuestionEditorModalProps {
   availableParts?: KnowledgePart[];
   serverSupabaseActive?: boolean;
   onClose: () => void;
+  onQuestionImageSynced?: (updatedQuestion: Question) => void;
   onSave: (payload: Omit<Question, 'id' | 'createdAt' | 'updatedAt'>, existingId?: string) => Promise<void>;
 }
 
@@ -148,14 +168,23 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   availableParts = [],
   serverSupabaseActive = false,
   onClose,
+  onQuestionImageSynced,
   onSave,
 }) => {
   const isContextLocked = !initialQuestion && Boolean(defaultContext);
   const [serverEnvReady, setServerEnvReady] = useState(serverSupabaseActive);
+  const serverEnvReadyRef = useRef<boolean>(serverSupabaseActive);
+  const persistedQuestionRef = useRef<Question | null>(initialQuestion);
+  const sessionUploadedUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    serverEnvReadyRef.current = serverEnvReady;
+  }, [serverEnvReady]);
 
   useEffect(() => {
     if (serverSupabaseActive || isSupabaseConfigured()) {
       setServerEnvReady(true);
+      serverEnvReadyRef.current = true;
       return;
     }
     let cancelled = false;
@@ -164,6 +193,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       .then((h) => {
         if (!cancelled && h.supabaseConfigured) {
           setServerEnvReady(true);
+          serverEnvReadyRef.current = true;
         }
       })
       .catch(() => {});
@@ -193,6 +223,13 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   );
   const [explanationContent, setExplanationContent] = useState<string>(() =>
     sanitizeExplanationContent(initialQuestion?.explanation ?? '')
+  );
+  const explanationContentRef = useRef<string>(
+    sanitizeExplanationContent(initialQuestion?.explanation ?? '')
+  );
+  const explanationEditorRef = useRef<ExplanationRichEditorHandle | null>(null);
+  const [isExplanationOpen, setIsExplanationOpen] = useState<boolean>(() =>
+    shouldExpandExplanationByDefault(initialQuestion?.explanation)
   );
   const [explanationImageNote, setExplanationImageNote] = useState<string | null>(
     null
@@ -366,8 +403,151 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncingStorageAction, setSyncingStorageAction] = useState(false);
 
-  function handleIllustFileSelected(
+  const hasStorageBackend = () => isSupabaseConfigured() || serverEnvReadyRef.current;
+
+  async function deleteStorageUrlsNow(
+    urls: string[],
+    excludeQuestionId?: string
+  ): Promise<boolean> {
+    const storageUrls = Array.from(
+      new Set(
+        urls
+          .map((u) => u.trim())
+          .filter((u) => Boolean(extractHotspotStoragePathFromUrl(u)))
+      )
+    );
+    if (storageUrls.length === 0) return true;
+    if (!hasStorageBackend()) return true;
+
+    const storagePaths = storageUrls
+      .map((u) => extractHotspotStoragePathFromUrl(u))
+      .filter((p): p is string => Boolean(p));
+
+    try {
+      await api.deleteHotspotImages({
+        urls: storageUrls,
+        excludeQuestionId,
+      });
+      for (const url of storageUrls) {
+        sessionUploadedUrlsRef.current.delete(url);
+      }
+      return true;
+    } catch (apiErr) {
+      if (isSupabaseConfigured() && storagePaths.length > 0) {
+        const directRes = await deleteHotspotImagesFromSupabase(storagePaths);
+        if (directRes.ok) {
+          for (const url of storageUrls) {
+            sessionUploadedUrlsRef.current.delete(url);
+          }
+          return true;
+        }
+        setError(
+          directRes.message ||
+            'Không thể xóa ảnh khỏi Supabase Storage.'
+        );
+        return false;
+      }
+      setError(
+        apiErr instanceof Error
+          ? apiErr.message
+          : 'Không thể xóa ảnh khỏi Supabase Storage.'
+      );
+      return false;
+    }
+  }
+
+  async function uploadImageToStorageNow(
+    file: File,
+    mode: 'question' | 'explanation' = 'question'
+  ): Promise<{ url: string; isStorageUrl: boolean }> {
+    const preparedFile =
+      mode === 'explanation'
+        ? await compressImageFileForUpload(file)
+        : file;
+    const browserReady = isSupabaseConfigured();
+
+    if (browserReady) {
+      const uploaded = await uploadHotspotImageToSupabase(preparedFile);
+      if (uploaded.ok && uploaded.url) {
+        sessionUploadedUrlsRef.current.add(uploaded.url);
+        return { url: uploaded.url, isStorageUrl: true };
+      }
+    }
+
+    if (serverEnvReadyRef.current) {
+      const compressed = await fileToCompressedDataUrl(preparedFile);
+      const uploaded = await api.uploadHotspotImage({
+        base64DataUrl: compressed,
+        fileName: preparedFile.name,
+        mimeType: preparedFile.type || 'image/webp',
+      });
+      if (uploaded.ok && uploaded.url) {
+        sessionUploadedUrlsRef.current.add(uploaded.url);
+        return { url: uploaded.url, isStorageUrl: true };
+      }
+      return { url: compressed, isStorageUrl: false };
+    }
+
+    const fallbackDataUrl = await fileToCompressedDataUrl(preparedFile);
+    return { url: fallbackDataUrl, isStorageUrl: false };
+  }
+
+  async function syncPersistedPayloadImage(
+    nextUrl: string | null,
+    nextAlt?: string
+  ): Promise<void> {
+    const persisted = persistedQuestionRef.current;
+    if (!persisted) return;
+    const nextPayload = nextUrl
+      ? buildQuestionPayloadWithImage(persisted.payload, nextUrl, nextAlt)
+      : buildQuestionPayloadWithoutImage(persisted.payload);
+    const updated = await api.updateQuestion(persisted.id, {
+      payload: nextPayload,
+    });
+    persistedQuestionRef.current = updated;
+    if (nextUrl) {
+      sessionUploadedUrlsRef.current.delete(nextUrl);
+    }
+    onQuestionImageSynced?.(updated);
+  }
+
+  async function syncPersistedExplanationImages(options: {
+    removedUrls?: string[];
+    replacedPair?: { oldUrl: string; newUrl: string };
+  }): Promise<void> {
+    const persisted = persistedQuestionRef.current;
+    if (!persisted) return;
+    let nextExp = sanitizeExplanationContent(persisted.explanation);
+    if (options.replacedPair) {
+      const { oldUrl, newUrl } = options.replacedPair;
+      const oldPath = extractHotspotStoragePathFromUrl(oldUrl);
+      const persistedUrls = extractExplanationImageUrls(nextExp);
+      const matched = persistedUrls.find(
+        (u) =>
+          u === oldUrl ||
+          (oldPath && extractHotspotStoragePathFromUrl(u) === oldPath)
+      );
+      if (matched) {
+        nextExp = replaceExplanationImageUrls(nextExp, { [matched]: newUrl });
+        sessionUploadedUrlsRef.current.delete(newUrl);
+      }
+    } else if (options.removedUrls && options.removedUrls.length > 0) {
+      for (const removedUrl of options.removedUrls) {
+        nextExp = removeExplanationImageUrl(nextExp, removedUrl);
+      }
+    }
+    if (nextExp !== sanitizeExplanationContent(persisted.explanation)) {
+      const updated = await api.updateQuestion(persisted.id, {
+        explanation: nextExp,
+      });
+      persistedQuestionRef.current = updated;
+      onQuestionImageSynced?.(updated);
+    }
+  }
+
+  async function handleIllustFileSelected(
     file: File | undefined,
     source: 'upload' | 'paste' = 'upload'
   ) {
@@ -380,28 +560,119 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setError('Ảnh minh họa tải lên không được vượt quá 10 MB.');
       return;
     }
+    if (illustFileInputRef.current) {
+      illustFileInputRef.current.value = '';
+    }
     setError(null);
+
+    const oldUrl = savedIllustImageUrl.trim();
+    const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
+    const resolvedAlt =
+      illustImageAlt.trim() ||
+      (cleanName && cleanName.toLowerCase() !== 'image' ? cleanName : '');
+    if (!illustImageAlt.trim() && resolvedAlt) {
+      setIllustImageAlt(resolvedAlt);
+    }
+
     const previewUrl = URL.createObjectURL(file);
     const actionVerb = source === 'paste' ? 'dán ảnh minh họa' : 'chọn ảnh minh họa';
     setPendingIllustFile(file);
     setPendingIllustPreviewUrl(previewUrl);
-    setIllustUploadNote(
-      isSupabaseConfigured() || serverEnvReady
-        ? `Đã ${actionVerb} xem trước. Ảnh sẽ được tải lên Storage khi bạn bấm "Lưu Câu hỏi".`
-        : `Đã ${actionVerb} xem trước. Bấm "Lưu Câu hỏi" để đính kèm ảnh vào câu hỏi.`
-    );
-    if (!illustImageAlt.trim()) {
-      const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
-      if (cleanName && cleanName.toLowerCase() !== 'image') {
-        setIllustImageAlt(cleanName);
-      }
+
+    if (!hasStorageBackend()) {
+      setIllustUploadNote(
+        `Đã ${actionVerb} xem trước. Bấm "Lưu Câu hỏi" để đính kèm ảnh vào câu hỏi.`
+      );
+      return;
     }
-    if (illustFileInputRef.current) {
-      illustFileInputRef.current.value = '';
+
+    setUploadingHotspotImage(true);
+    setSyncingStorageAction(true);
+    setIllustUploadNote(
+      oldUrl
+        ? 'Đang tải ảnh minh họa mới lên Storage và xóa ảnh cũ...'
+        : 'Đang tải ảnh minh họa lên Supabase Storage...'
+    );
+    try {
+      const uploaded = await uploadImageToStorageNow(file, 'question');
+      setPendingIllustFile(null);
+      setPendingIllustPreviewUrl('');
+      setSavedIllustImageUrl(uploaded.url);
+
+      let deletedOld = false;
+      if (oldUrl && extractHotspotStoragePathFromUrl(oldUrl) && oldUrl !== uploaded.url) {
+        deletedOld = await deleteStorageUrlsNow(
+          [oldUrl],
+          persistedQuestionRef.current?.id
+        );
+      }
+
+      if (
+        uploaded.isStorageUrl &&
+        persistedQuestionRef.current &&
+        persistedQuestionRef.current.type !== 'hotspot'
+      ) {
+        await syncPersistedPayloadImage(uploaded.url, resolvedAlt);
+      }
+
+      setIllustUploadNote(
+        uploaded.isStorageUrl
+          ? deletedOld
+            ? 'Đã xóa ảnh cũ và tải ảnh minh họa mới lên Supabase Storage.'
+            : 'Đã tải ảnh minh họa lên Supabase Storage.'
+          : `Đã ${actionVerb} và nén gọn cục bộ.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải ảnh minh họa mới lên Supabase Storage.'
+      );
+    } finally {
+      setUploadingHotspotImage(false);
+      setSyncingStorageAction(false);
     }
   }
 
-  function handleHotspotFileSelected(
+  async function handleRemoveIllustImage() {
+    const oldUrl = savedIllustImageUrl.trim();
+    setPendingIllustFile(null);
+    setPendingIllustPreviewUrl('');
+    setSavedIllustImageUrl('');
+    setIllustImageAlt('');
+    setIllustUploadNote(null);
+
+    if (!oldUrl || !extractHotspotStoragePathFromUrl(oldUrl) || !hasStorageBackend()) {
+      return;
+    }
+
+    setSyncingStorageAction(true);
+    try {
+      const deleted = await deleteStorageUrlsNow(
+        [oldUrl],
+        persistedQuestionRef.current?.id
+      );
+      if (
+        persistedQuestionRef.current &&
+        persistedQuestionRef.current.type !== 'hotspot'
+      ) {
+        await syncPersistedPayloadImage(null);
+      }
+      if (deleted) {
+        setIllustUploadNote('Đã xóa ảnh minh họa khỏi Supabase Storage.');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đồng bộ xóa ảnh minh họa.'
+      );
+    } finally {
+      setSyncingStorageAction(false);
+    }
+  }
+
+  async function handleHotspotFileSelected(
     file: File | undefined,
     source: 'upload' | 'paste' = 'upload'
   ) {
@@ -414,8 +685,27 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       setError('Ảnh tải lên không được vượt quá 10 MB.');
       return;
     }
+    if (hotspotFileInputRef.current) {
+      hotspotFileInputRef.current.value = '';
+    }
 
     setError(null);
+    const oldUrl = savedHotspotImageUrl.trim();
+    const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
+    const resolvedAlt =
+      imageAlt.trim() && imageAlt !== 'Ảnh câu hỏi chọn điểm trên hình'
+        ? imageAlt.trim()
+        : cleanName && cleanName.toLowerCase() !== 'image'
+          ? cleanName
+          : imageAlt;
+    if (
+      (!imageAlt.trim() || imageAlt === 'Ảnh câu hỏi chọn điểm trên hình') &&
+      cleanName &&
+      cleanName.toLowerCase() !== 'image'
+    ) {
+      setImageAlt(cleanName);
+    }
+
     const previewUrl = URL.createObjectURL(file);
     const actionVerb = source === 'paste' ? 'dán ảnh' : 'chọn ảnh';
     setPendingHotspotFile(file);
@@ -424,19 +714,100 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setHotspotTargets([]);
     setActiveHotspotIndex(0);
     setHotspotDrawMode('add_new');
-    setHotspotUploadNote(
-      isSupabaseConfigured() || serverEnvReady
-        ? `Đã ${actionVerb} xem trước (chưa lưu vào Storage). Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi" để tải lên Supabase.`
-        : `Đã ${actionVerb} xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
-    );
-    if (!imageAlt.trim() || imageAlt === 'Ảnh câu hỏi chọn điểm trên hình') {
-      const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
-      if (cleanName && cleanName.toLowerCase() !== 'image') {
-        setImageAlt(cleanName);
-      }
+
+    if (!hasStorageBackend()) {
+      setHotspotUploadNote(
+        `Đã ${actionVerb} xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
+      );
+      return;
     }
-    if (hotspotFileInputRef.current) {
-      hotspotFileInputRef.current.value = '';
+
+    setUploadingHotspotImage(true);
+    setSyncingStorageAction(true);
+    setHotspotUploadNote(
+      oldUrl
+        ? 'Đang tải ảnh mới lên Storage và xóa ảnh cũ...'
+        : 'Đang tải ảnh lên Supabase Storage...'
+    );
+    try {
+      const uploaded = await uploadImageToStorageNow(file, 'question');
+      setPendingHotspotFile(null);
+      setPendingHotspotPreviewUrl('');
+      setSavedHotspotImageUrl(uploaded.url);
+
+      let deletedOld = false;
+      if (oldUrl && extractHotspotStoragePathFromUrl(oldUrl) && oldUrl !== uploaded.url) {
+        deletedOld = await deleteStorageUrlsNow(
+          [oldUrl],
+          persistedQuestionRef.current?.id
+        );
+      }
+
+      if (
+        uploaded.isStorageUrl &&
+        persistedQuestionRef.current &&
+        persistedQuestionRef.current.type === 'hotspot'
+      ) {
+        await syncPersistedPayloadImage(uploaded.url, resolvedAlt);
+      }
+
+      setHotspotUploadNote(
+        uploaded.isStorageUrl
+          ? deletedOld
+            ? 'Đã xóa ảnh cũ và tải ảnh mới lên Supabase Storage. Hãy chọn vùng đáp án đúng trên hình.'
+            : 'Đã tải ảnh lên Supabase Storage. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".'
+          : `Đã ${actionVerb} xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải ảnh Hotspot mới lên Supabase Storage.'
+      );
+    } finally {
+      setUploadingHotspotImage(false);
+      setSyncingStorageAction(false);
+    }
+  }
+
+  async function handleRemoveHotspotImage() {
+    const oldUrl = savedHotspotImageUrl.trim();
+    setPendingHotspotFile(null);
+    setPendingHotspotPreviewUrl('');
+    setSavedHotspotImageUrl('');
+    setHotspotType(undefined);
+    setHotspotTargets([]);
+    setActiveHotspotIndex(0);
+    setHotspotDrawMode('add_new');
+    setHotspotUploadNote(null);
+
+    if (!oldUrl || !extractHotspotStoragePathFromUrl(oldUrl) || !hasStorageBackend()) {
+      return;
+    }
+
+    setSyncingStorageAction(true);
+    try {
+      const deleted = await deleteStorageUrlsNow(
+        [oldUrl],
+        persistedQuestionRef.current?.id
+      );
+      if (
+        persistedQuestionRef.current &&
+        persistedQuestionRef.current.type === 'hotspot'
+      ) {
+        await syncPersistedPayloadImage(null);
+      }
+      if (deleted) {
+        setHotspotUploadNote('Đã xóa ảnh khỏi Supabase Storage.');
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đồng bộ xóa ảnh Hotspot.'
+      );
+    } finally {
+      setSyncingStorageAction(false);
     }
   }
 
@@ -451,9 +822,63 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     };
   }, []);
 
+  function handleExplanationChange(nextValue: string) {
+    const prevValue = explanationContentRef.current;
+    explanationContentRef.current = nextValue;
+    setExplanationContent(nextValue);
+
+    const nextBlobSet = new Set(
+      extractExplanationImageUrls(nextValue, { allowBlobUrls: true }).filter(
+        (u) => u.startsWith('blob:')
+      )
+    );
+    for (const [blobUrl] of pendingExplanationFilesRef.current.entries()) {
+      if (!nextBlobSet.has(blobUrl)) {
+        pendingExplanationFilesRef.current.delete(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+
+    const removedStorageUrls = diffRemovedExplanationStorageUrls(
+      prevValue,
+      nextValue
+    );
+    if (removedStorageUrls.length > 0 && hasStorageBackend()) {
+      const hasPendingDraftBlobs = nextBlobSet.size > 0;
+      setSyncingStorageAction(true);
+      void (async () => {
+        try {
+          const deleted = await deleteStorageUrlsNow(
+            removedStorageUrls,
+            persistedQuestionRef.current?.id
+          );
+          await syncPersistedExplanationImages({
+            removedUrls: removedStorageUrls,
+          });
+          if (deleted) {
+            setExplanationImageNote(
+              hasPendingDraftBlobs
+                ? 'Đã xóa ảnh cũ khỏi Supabase Storage. Ảnh mới sẽ được tải lên khi bấm "Lưu Câu hỏi".'
+                : 'Đã xóa ảnh giải thích khỏi Supabase Storage.'
+            );
+          }
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể xóa ảnh giải thích khỏi Supabase Storage.'
+          );
+        } finally {
+          setSyncingStorageAction(false);
+        }
+      })();
+    }
+  }
+
   function handleRegisterExplanationFile(
     file: File,
-    source: 'upload' | 'paste' = 'upload'
+    source: 'upload' | 'paste' | 'replace' = 'upload',
+    replacedUrl?: string
   ): { previewUrl: string; alt: string } | null {
     if (!file.type.startsWith('image/')) {
       setError('Vui lòng chọn đúng định dạng tệp hình ảnh (PNG, JPG, WebP...).');
@@ -469,18 +894,39 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     const cleanName = (file.name || '').replace(/\.[^.]+$/, '').trim();
     const defaultAlt =
       cleanName && cleanName.toLowerCase() !== 'image' ? cleanName : '';
-    const actionVerb = source === 'paste' ? 'dán ảnh' : 'chèn ảnh';
-    setExplanationImageNote(
-      isSupabaseConfigured() || serverEnvReady
-        ? `Đã ${actionVerb} trực tiếp tại vị trí con trỏ. Ảnh sẽ tự nén nhẹ và tải lên Storage khi bấm "Lưu Câu hỏi".`
-        : `Đã ${actionVerb} trực tiếp tại vị trí con trỏ. Bấm "Lưu Câu hỏi" để lưu kèm câu hỏi.`
+
+    const normalizedReplacedUrl = replacedUrl?.trim() || '';
+    const replacedStorageImage = Boolean(
+      source === 'replace' &&
+        normalizedReplacedUrl &&
+        extractHotspotStoragePathFromUrl(normalizedReplacedUrl)
     );
+
+    if (hasStorageBackend()) {
+      setExplanationImageNote(
+        replacedStorageImage
+          ? 'Đang xóa ảnh cũ khỏi Supabase Storage. Ảnh mới sẽ được tải lên khi bấm "Lưu Câu hỏi".'
+          : source === 'paste'
+            ? 'Đã dán ảnh tại vị trí con trỏ — ảnh sẽ được tải lên Supabase Storage khi bấm "Lưu Câu hỏi".'
+            : 'Đã chèn ảnh tại vị trí con trỏ — ảnh sẽ được tải lên Supabase Storage khi bấm "Lưu Câu hỏi".'
+      );
+    } else {
+      const actionVerb =
+        source === 'paste'
+          ? 'dán ảnh'
+          : source === 'replace'
+            ? 'đổi ảnh'
+            : 'chèn ảnh';
+      setExplanationImageNote(
+        `Đã ${actionVerb} trực tiếp tại vị trí con trỏ. Bấm "Lưu Câu hỏi" để lưu kèm câu hỏi.`
+      );
+    }
     return { previewUrl, alt: defaultAlt };
   }
 
   const pasteHandlerRef = useRef<(file: File) => void>(() => {});
   pasteHandlerRef.current = (file: File) => {
-    if (uploadingHotspotImage || saving) return;
+    if (uploadingHotspotImage || saving || syncingStorageAction) return;
     if (type === 'hotspot') {
       void handleHotspotFileSelected(file, 'paste');
     } else {
@@ -714,9 +1160,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         }
       }
 
+      const activeExplanationValue = explanationContentRef.current;
       const pendingBlobUrls = Array.from(
         new Set(
-          extractExplanationImageUrls(explanationContent, {
+          extractExplanationImageUrls(activeExplanationValue, {
             allowBlobUrls: true,
           }).filter(
             (url) =>
@@ -726,43 +1173,39 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
         )
       );
 
-      let finalExplanation = sanitizeExplanationContent(explanationContent);
+      let finalExplanation = sanitizeExplanationContent(activeExplanationValue);
       if (pendingBlobUrls.length > 0) {
         setUploadingHotspotImage(true);
         try {
-          const browserReady = isSupabaseConfigured();
+          if (hasStorageBackend()) {
+            setExplanationImageNote(
+              'Đang nén và tải ảnh giải thích lên Supabase Storage...'
+            );
+          }
           const urlMap: Record<string, string> = {};
           for (const blobUrl of pendingBlobUrls) {
             const pendingFile = pendingExplanationFilesRef.current.get(blobUrl);
             if (!pendingFile) continue;
-            const compressedFile = await compressImageFileForUpload(pendingFile);
-            let resolvedUrl = '';
-            if (browserReady) {
-              const uploaded = await uploadHotspotImageToSupabase(compressedFile);
-              if (uploaded.ok && uploaded.url) {
-                resolvedUrl = uploaded.url;
-              } else {
-                resolvedUrl = await fileToCompressedDataUrl(compressedFile);
-              }
-            } else if (serverEnvReady) {
-              const compressedDataUrl = await fileToCompressedDataUrl(compressedFile);
-              try {
-                const uploaded = await api.uploadHotspotImage({
-                  base64DataUrl: compressedDataUrl,
-                  fileName: compressedFile.name,
-                  mimeType: compressedFile.type || 'image/webp',
-                });
-                resolvedUrl =
-                  uploaded.ok && uploaded.url ? uploaded.url : compressedDataUrl;
-              } catch {
-                resolvedUrl = compressedDataUrl;
-              }
-            } else {
-              resolvedUrl = await fileToCompressedDataUrl(compressedFile);
+            const uploaded = await uploadImageToStorageNow(
+              pendingFile,
+              'explanation'
+            );
+            urlMap[blobUrl] = uploaded.url;
+            pendingExplanationFilesRef.current.delete(blobUrl);
+            URL.revokeObjectURL(blobUrl);
+            if (explanationEditorRef.current) {
+              explanationEditorRef.current.replaceImageUrl(
+                blobUrl,
+                uploaded.url
+              );
             }
-            urlMap[blobUrl] = resolvedUrl;
           }
-          finalExplanation = replaceExplanationImageUrls(explanationContent, urlMap);
+          finalExplanation = replaceExplanationImageUrls(
+            activeExplanationValue,
+            urlMap
+          );
+          explanationContentRef.current = finalExplanation;
+          setExplanationContent(finalExplanation);
         } finally {
           setUploadingHotspotImage(false);
         }
@@ -781,16 +1224,26 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           instruction: getDefaultInstructionForQuestionType(type),
           payload: finalPayload,
           explanation: finalExplanation,
-          tips: tips.trim() || undefined,
+          tips: tips.trim(),
         },
         initialQuestion?.id
       );
+      sessionUploadedUrlsRef.current.clear();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu câu hỏi.');
     } finally {
       setSaving(false);
     }
+  }
+
+  function handleCloseModal() {
+    const uncommitted = Array.from(sessionUploadedUrlsRef.current);
+    sessionUploadedUrlsRef.current.clear();
+    if (uncommitted.length > 0 && hasStorageBackend()) {
+      void deleteStorageUrlsNow(uncommitted, persistedQuestionRef.current?.id);
+    }
+    onClose();
   }
 
   return (
@@ -811,8 +1264,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           <button
             type="button"
             aria-label="Đóng trình soạn câu hỏi"
-            disabled={saving}
-            onClick={onClose}
+            disabled={saving || syncingStorageAction}
+            onClick={handleCloseModal}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -1552,7 +2005,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={uploadingHotspotImage || saving}
+                      disabled={uploadingHotspotImage || saving || syncingStorageAction}
                       onClick={() => hotspotFileInputRef.current?.click()}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
@@ -1572,17 +2025,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     {displayedHotspotImageUrl && (
                       <button
                         type="button"
-                        disabled={uploadingHotspotImage || saving}
-                        onClick={() => {
-                          setPendingHotspotFile(null);
-                          setPendingHotspotPreviewUrl('');
-                          setSavedHotspotImageUrl('');
-                          setHotspotType(undefined);
-                          setHotspotTargets([]);
-                          setActiveHotspotIndex(0);
-                          setHotspotDrawMode('add_new');
-                          setHotspotUploadNote(null);
-                        }}
+                        data-testid="hotspot-delete-image-btn"
+                        disabled={uploadingHotspotImage || saving || syncingStorageAction}
+                        onClick={() => void handleRemoveHotspotImage()}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1827,26 +2272,30 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={uploadingHotspotImage || saving}
+                    data-testid="illust-upload-or-replace-btn"
+                    disabled={uploadingHotspotImage || saving || syncingStorageAction}
                     onClick={() => illustFileInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
-                    <ImagePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    {uploadingHotspotImage ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    )}
                     <span>
-                      {displayedIllustImageUrl ? 'Đổi ảnh minh họa' : 'Thêm ảnh minh họa'}
+                      {uploadingHotspotImage
+                        ? 'Đang xử lý ảnh...'
+                        : displayedIllustImageUrl
+                          ? 'Đổi ảnh minh họa'
+                          : 'Thêm ảnh minh họa'}
                     </span>
                   </button>
                   {displayedIllustImageUrl && (
                     <button
                       type="button"
-                      disabled={uploadingHotspotImage || saving}
-                      onClick={() => {
-                        setPendingIllustFile(null);
-                        setPendingIllustPreviewUrl('');
-                        setSavedIllustImageUrl('');
-                        setIllustImageAlt('');
-                        setIllustUploadNote(null);
-                      }}
+                      data-testid="illust-delete-image-btn"
+                      disabled={uploadingHotspotImage || saving || syncingStorageAction}
+                      onClick={() => void handleRemoveIllustImage()}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1892,27 +2341,82 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
 
           {/* Explanation & Tips */}
           <div className="space-y-3">
-            <div>
-              <label htmlFor="q-explanation" className="block text-xs font-medium mb-1">
-                Giải thích đáp án (lưu DB · soạn thảo giống Word: B/I/U, dán ảnh tại con trỏ & xuống dòng viết tiếp)
-              </label>
-              <ExplanationRichEditor
-                value={explanationContent}
-                onChange={setExplanationContent}
-                onRegisterPendingFile={handleRegisterExplanationFile}
-                imageStatusNote={explanationImageNote}
-                disabled={uploadingHotspotImage || saving}
-              />
-            </div>
+            {(() => {
+              const hasExplanationDraft =
+                sanitizeExplanationContent(explanationContent, {
+                  allowBlobUrls: true,
+                }).length > 0;
+              return (
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Giải thích đáp án (tùy chọn · lưu DB)
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isExplanationOpen
+                          ? 'Soạn thảo giống Word: B/I/U, dán ảnh (Ctrl + V) tại con trỏ & xuống dòng viết tiếp.'
+                          : hasExplanationDraft
+                            ? 'Câu hỏi đã có nội dung giải thích — bấm "Mở rộng giải thích" để xem hoặc chỉnh sửa.'
+                            : 'Không bắt buộc — bấm "Thêm giải thích" khi giáo viên muốn bổ sung lời giải hoặc ảnh minh họa.'}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="toggle-explanation-editor-btn"
+                      aria-expanded={isExplanationOpen}
+                      aria-controls="explanation-editor-panel"
+                      disabled={uploadingHotspotImage || saving}
+                      onClick={() => setIsExplanationOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {isExplanationOpen ? (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                          <span>Thu gọn</span>
+                        </>
+                      ) : hasExplanationDraft ? (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Mở rộng giải thích</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Thêm giải thích</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {isExplanationOpen && (
+                    <div id="explanation-editor-panel">
+                      <ExplanationRichEditor
+                        ref={explanationEditorRef}
+                        value={explanationContent}
+                        onChange={handleExplanationChange}
+                        onRegisterPendingFile={handleRegisterExplanationFile}
+                        imageStatusNote={explanationImageNote}
+                        disabled={uploadingHotspotImage || saving || syncingStorageAction}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div>
               <label htmlFor="q-tips" className="block text-xs font-medium mb-1">
                 Mẹo ghi nhớ (tùy chọn)
               </label>
               <textarea
                 id="q-tips"
+                data-testid="question-tips-input"
                 rows={2}
                 value={tips}
                 onChange={(e) => setTips(e.target.value)}
+                placeholder="Nhập mẹo ghi nhớ hoặc ghi chú nhanh cho câu hỏi (để trống để xóa mẹo)..."
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -1921,24 +2425,28 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
-              disabled={saving}
-              onClick={onClose}
+              disabled={saving || syncingStorageAction}
+              onClick={handleCloseModal}
               className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               Hủy
             </button>
             <button
               type="submit"
-              disabled={saving || uploadingHotspotImage}
+              disabled={saving || uploadingHotspotImage || syncingStorageAction}
               className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {(saving || syncingStorageAction) && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              )}
               <span>
                 {uploadingHotspotImage
                   ? 'Đang tải ảnh lên Storage...'
-                  : saving
-                    ? 'Đang lưu & đồng bộ...'
-                    : 'Lưu Câu hỏi'}
+                  : syncingStorageAction
+                    ? 'Đang đồng bộ ảnh Storage...'
+                    : saving
+                      ? 'Đang lưu & đồng bộ...'
+                      : 'Lưu Câu hỏi'}
               </span>
             </button>
           </div>

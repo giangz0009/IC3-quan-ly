@@ -5,6 +5,8 @@ import {
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
+  buildQuestionPayloadWithImage,
+  buildQuestionPayloadWithoutImage,
   buildRandomQuestionSetPayload,
   buildReorderedPartUpdates,
   calculateIC3Score,
@@ -17,6 +19,7 @@ import {
   computeBattleBreakRewardState,
   computeBreakUnlockState,
   computeResetBreakState,
+  diffRemovedExplanationStorageUrls,
   evaluateTaskCompletion,
   extractExplanationImageUrls,
   extractExplanationPlainText,
@@ -33,6 +36,7 @@ import {
   filterSchools,
   filterStudentsByStatusAndQuery,
   filterTeachers,
+  filterUnreferencedStoragePaths,
   findInactiveTaskPartError,
   formatClassesToCsv,
   formatQuestionBankToCsv,
@@ -76,6 +80,7 @@ import {
   mergeRemoteTeachersWithLocal,
   moveClassTaskInList,
   normalizeAdminRole,
+  normalizeHotspotStoragePath,
   normalizeHotspotTargets,
   normalizeSchoolClassGrade,
   normalizeTeacherStatus,
@@ -93,15 +98,18 @@ import {
   pruneSelectedStudentIds,
   rankBattleParticipants,
   removeClassTaskAtIndex,
+  removeExplanationImageUrl,
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   resolveToastVariant,
+  resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
   sanitizePromptContent,
   searchQuestionsByKeyword,
   selectStudentsForBreakReset,
+  shouldExpandExplanationByDefault,
   shouldUploadHotspotFileOnSave,
   shouldUploadQuestionImageOnSave,
   sliceQuestionsByOrderRange,
@@ -934,29 +942,35 @@ test('normalizeAdminRole and getTeacherPermissions enforce 3 cross-school tiers'
 
   const lv1 = getTeacherPermissions('teacher_lv1');
   assert.equal(lv1.canAccessAllSchools, true);
-  assert.equal(lv1.canAssignClassTasks, true);
-  assert.equal(lv1.canEditQuestionBank, false);
-  assert.equal(lv1.canHostBattle, false);
   assert.equal(lv1.canManageSchools, false);
+  assert.equal(lv1.canManageClassesAndStudents, false);
+  assert.equal(lv1.canViewTeachers, false);
   assert.equal(lv1.canManageTeachers, false);
+  assert.equal(lv1.canEditQuestionBank, false);
+  assert.equal(lv1.canAssignClassTasks, false);
+  assert.equal(lv1.canHostBattle, false);
   assert.equal(lv1.canManageSupabase, false);
 
   const lv2 = getTeacherPermissions('teacher_lv2');
   assert.equal(lv2.canAccessAllSchools, true);
-  assert.equal(lv2.canAssignClassTasks, true);
-  assert.equal(lv2.canEditQuestionBank, true);
-  assert.equal(lv2.canHostBattle, true);
-  assert.equal(lv2.canManageSchools, false);
+  assert.equal(lv2.canManageSchools, true);
+  assert.equal(lv2.canManageClassesAndStudents, true);
+  assert.equal(lv2.canViewTeachers, true);
   assert.equal(lv2.canManageTeachers, false);
-  assert.equal(lv2.canManageSupabase, false);
+  assert.equal(lv2.canEditQuestionBank, true);
+  assert.equal(lv2.canAssignClassTasks, true);
+  assert.equal(lv2.canHostBattle, true);
+  assert.equal(lv2.canManageSupabase, true);
 
   const master = getTeacherPermissions('master');
   assert.equal(master.canAccessAllSchools, true);
-  assert.equal(master.canAssignClassTasks, true);
-  assert.equal(master.canEditQuestionBank, true);
-  assert.equal(master.canHostBattle, true);
   assert.equal(master.canManageSchools, true);
+  assert.equal(master.canManageClassesAndStudents, true);
+  assert.equal(master.canViewTeachers, true);
   assert.equal(master.canManageTeachers, true);
+  assert.equal(master.canEditQuestionBank, true);
+  assert.equal(master.canAssignClassTasks, true);
+  assert.equal(master.canHostBattle, true);
   assert.equal(master.canManageSupabase, true);
 });
 
@@ -1030,8 +1044,10 @@ test('getTeacherPermissionDetails returns accurate 7-item permission breakdown p
   const master = getTeacherPermissionDetails('master');
 
   assert.equal(lv1.length, 7);
-  assert.equal(lv1.filter((p) => p.allowed).length, 3);
-  assert.equal(lv2.filter((p) => p.allowed).length, 5);
+  assert.equal(lv1.filter((p) => p.allowed).length, 1);
+  assert.equal(lv1.find((p) => p.key === 'reports_csv')?.allowed, true);
+  assert.equal(lv2.filter((p) => p.allowed).length, 6);
+  assert.equal(lv2.find((p) => p.key === 'manage_teachers')?.allowed, false);
   assert.equal(master.filter((p) => p.allowed).length, 7);
 });
 
@@ -3913,6 +3929,130 @@ test('prompt underline helpers sanitize safely, parse lines, extract plain text,
   const match = matchQuestionByKeyword(q, 'không được phép');
   assert.equal(match.matchedInPrompt, true);
 });
+
+test('shouldExpandExplanationByDefault stays collapsed for empty/unsafe explanations and auto-expands for saved content', () => {
+  assert.equal(shouldExpandExplanationByDefault(undefined), false);
+  assert.equal(shouldExpandExplanationByDefault(''), false);
+  assert.equal(shouldExpandExplanationByDefault('   \n  '), false);
+  assert.equal(shouldExpandExplanationByDefault('<script>alert(1)</script>'), false);
+  assert.equal(
+    shouldExpandExplanationByDefault('Vì <b>Ctrl + C</b> là sao chép.'),
+    true
+  );
+  assert.equal(
+    shouldExpandExplanationByDefault(
+      '![Minh họa](https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/exp.webp)'
+    ),
+    true
+  );
+});
+
+test('immediate storage delete/replace helpers filter shared references, block traversal, and update payloads cleanly', () => {
+  const sharedUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/shared.webp';
+  const oldIllustUrl =
+    'https://abc.supabase.co/storage/v1/render/image/public/hotspot-images/questions/old-illust.webp?width=800';
+  const newIllustUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/new-illust.webp';
+  const oldExpUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/old-exp.webp';
+  const keptExpUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/kept-exp.webp';
+
+  assert.equal(normalizeHotspotStoragePath('../etc/passwd'), null);
+  assert.equal(normalizeHotspotStoragePath('https://evil.example/foo.png'), null);
+  assert.equal(normalizeHotspotStoragePath(oldIllustUrl), 'questions/old-illust.webp');
+  assert.equal(
+    normalizeHotspotStoragePath('/questions/direct-key.webp'),
+    'questions/direct-key.webp'
+  );
+
+  const otherQuestions: Question[] = [
+    {
+      id: 'q_other',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      topicOrder: 1,
+      topic: 'T1',
+      type: 'single',
+      prompt: 'Other question using shared image',
+      payload: {
+        options: [
+          { id: 'a', text: 'A' },
+          { id: 'b', text: 'B' },
+        ],
+        correctOptionId: 'a',
+        imageUrl: sharedUrl,
+      },
+      explanation: '',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  // Excludes shared image referenced by q_other while keeping unreferenced old-illust
+  assert.deepEqual(
+    filterUnreferencedStoragePaths(
+      [sharedUrl, oldIllustUrl],
+      otherQuestions,
+      'q_editing'
+    ),
+    ['questions/old-illust.webp']
+  );
+
+  // Diffs removed explanation images & ignores blob: previews
+  const prevExp = `Bước 1\n![Cũ](${oldExpUrl})\n![Giữ](${keptExpUrl})`;
+  const nextExp = `Bước 1\n![Mới](blob:http://localhost:3000/tmp-1)\n![Giữ](${keptExpUrl})`;
+  assert.deepEqual(diffRemovedExplanationStorageUrls(prevExp, nextExp), [
+    oldExpUrl,
+  ]);
+  assert.equal(
+    removeExplanationImageUrl(prevExp, oldExpUrl),
+    `Bước 1\n![Giữ](${keptExpUrl})`
+  );
+
+  // Payload image strip & replace helpers preserve question payload integrity
+  const basePayload = {
+    options: [
+      { id: 'a', text: 'A' },
+      { id: 'b', text: 'B' },
+    ],
+    correctOptionId: 'a',
+    imageUrl: oldIllustUrl,
+    imageAlt: 'Ảnh cũ',
+  };
+  const cleared = buildQuestionPayloadWithoutImage(basePayload);
+  assert.equal('imageUrl' in cleared, false);
+  assert.equal('imageAlt' in cleared, false);
+
+  const replaced = buildQuestionPayloadWithImage(
+    cleared,
+    newIllustUrl,
+    'Ảnh mới'
+  );
+  assert.equal('imageUrl' in replaced && replaced.imageUrl, newIllustUrl);
+  assert.equal('imageAlt' in replaced && replaced.imageAlt, 'Ảnh mới');
+});
+
+test('resolveUpdatedQuestionTips updates, trims, clears, and preserves tips accurately', () => {
+  // Adding or updating tips trims whitespace
+  assert.equal(
+    resolveUpdatedQuestionTips({ tips: '  Nhớ phím Ctrl + S  ' }, undefined),
+    'Nhớ phím Ctrl + S'
+  );
+  // Clearing tips via empty string, whitespace, or null removes existing tips
+  assert.equal(resolveUpdatedQuestionTips({ tips: '' }, 'Mẹo cũ'), undefined);
+  assert.equal(resolveUpdatedQuestionTips({ tips: '   ' }, 'Mẹo cũ'), undefined);
+  assert.equal(resolveUpdatedQuestionTips({ tips: null }, 'Mẹo cũ'), undefined);
+  // Partial update omitting tips preserves existing tips
+  assert.equal(
+    resolveUpdatedQuestionTips({ explanation: 'Cập nhật giải thích' }, 'Mẹo cũ'),
+    'Mẹo cũ'
+  );
+});
+
 
 
 

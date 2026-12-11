@@ -35,6 +35,7 @@ import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
 
 interface SupabaseViewProps {
   db: Omit<AdminDatabase, 'teachers'> & { teachers: SafeTeacher[] };
+  canManageTeachers?: boolean;
   loading?: boolean;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
@@ -42,6 +43,7 @@ interface SupabaseViewProps {
 
 export const SupabaseView: React.FC<SupabaseViewProps> = ({
   db,
+  canManageTeachers = true,
   loading = false,
   onRefresh,
   onNotify,
@@ -459,19 +461,21 @@ export const SupabaseView: React.FC<SupabaseViewProps> = ({
                 )}
                 <span>{pullingQb ? 'Đang kéo về...' : 'Lấy Ngân hàng Câu hỏi từ Supabase'}</span>
               </button>
-              <button
-                type="button"
-                disabled={isSupabaseBusy}
-                onClick={handlePullTeachers}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {pullingTeachers ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <DownloadCloud className="w-3.5 h-3.5" />
-                )}
-                <span>{pullingTeachers ? 'Đang kéo giáo viên...' : 'Lấy Giáo viên từ Supabase'}</span>
-              </button>
+              {canManageTeachers && (
+                <button
+                  type="button"
+                  disabled={isSupabaseBusy}
+                  onClick={handlePullTeachers}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {pullingTeachers ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <DownloadCloud className="w-3.5 h-3.5" />
+                  )}
+                  <span>{pullingTeachers ? 'Đang kéo giáo viên...' : 'Lấy Giáo viên từ Supabase'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isSupabaseBusy}

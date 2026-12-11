@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
+  Eye,
   Pencil,
   Plus,
   RotateCcw,
@@ -37,6 +38,7 @@ import {
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
   getSubmissionTaskFilterOptions,
+  getTeacherPermissions,
   getVisibleSelectionState,
   moveClassTaskInList,
   pruneSelectedStudentIds,
@@ -69,6 +71,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   onRefresh,
   onNotify,
 }) => {
+  const permissions = getTeacherPermissions(currentTeacher.role);
+  const canEdit = permissions.canAssignClassTasks;
   const scopedClasses = db.classes;
 
   const [selectedSchoolId, setSelectedSchoolId] = useState(
@@ -384,6 +388,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }, [db.questions]);
 
   function openHeaderEditModal() {
+    if (!canEdit) return;
     setHeaderForm({
       assignmentTitle: draft.assignmentTitle,
       teacherName: draft.teacherName,
@@ -394,7 +399,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
   async function handleSaveHeaderModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!effectiveClassId) return;
+    if (!canEdit || !effectiveClassId) return;
     const nextConfig: ClassTaskConfig = {
       ...draft,
       assignmentTitle: headerForm.assignmentTitle.trim(),
@@ -420,6 +425,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   function openAddTaskModal() {
+    if (!canEdit) return;
     const firstPart = activeParts[0];
     const defaultSet = activeQuestionSets[0];
 
@@ -480,6 +486,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   function openEditTaskModal(idx: number) {
+    if (!canEdit) return;
     const target = draft.tasks[idx];
     if (!target) return;
     setEditingTaskIdx(idx);
@@ -729,7 +736,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
   async function handleSaveTaskModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!effectiveClassId || !taskForm) return;
+    if (!canEdit || !effectiveClassId || !taskForm) return;
 
     const existingOriginal =
       editingTaskIdx !== null ? draft.tasks[editingTaskIdx] : null;
@@ -792,7 +799,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   async function moveTask(idx: number, dir: -1 | 1) {
-    if (!effectiveClassId || saving) return;
+    if (!canEdit || !effectiveClassId || saving) return;
     const targetIdx = idx + dir;
     if (targetIdx < 0 || targetIdx >= draft.tasks.length) return;
     const nextConfig: ClassTaskConfig = {
@@ -817,6 +824,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   function requestRemoveTask(idx: number) {
+    if (!canEdit) return;
     const target = draft.tasks[idx];
     if (!target || saving) return;
     setDeleteTaskError(null);
@@ -824,7 +832,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   async function confirmRemoveTask() {
-    if (!effectiveClassId || !taskPendingDelete || saving) return;
+    if (!canEdit || !effectiveClassId || !taskPendingDelete || saving) return;
     const { index, task } = taskPendingDelete;
     const nextConfig: ClassTaskConfig = {
       ...draft,
@@ -849,7 +857,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   }
 
   async function handleSaveAll() {
-    if (!effectiveClassId) return;
+    if (!canEdit || !effectiveClassId) return;
     setSaving(true);
     try {
       const saved = await api.saveClassTaskConfig(effectiveClassId, draft);
@@ -868,13 +876,13 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     studentIds?: string[];
     studentName?: string;
   }) {
-    if (!effectiveClassId || breakResetBusy) return;
+    if (!canEdit || !effectiveClassId || breakResetBusy) return;
     setBreakResetError(null);
     setBreakResetModal(target);
   }
 
   async function confirmResetBreakTimes() {
-    if (!effectiveClassId || !breakResetModal || breakResetBusy) return;
+    if (!canEdit || !effectiveClassId || !breakResetModal || breakResetBusy) return;
     setBreakResetBusy(true);
     setBreakResetError(null);
     try {
@@ -922,6 +930,20 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {!canEdit && (
+        <div
+          role="status"
+          data-testid="tasks-readonly-banner"
+          className="px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Chế độ Chỉ xem:</strong> Tài khoản{' '}
+            <strong>{permissions.shortLabel}</strong> chỉ được xem danh sách nhiệm vụ, tiến độ hoàn thành và lịch sử nộp bài; không thể thêm, sửa, xóa nhiệm vụ hoặc reset giờ giải lao.
+          </span>
+        </div>
+      )}
+
       {/* Class Selector (School -> Class) + Action Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -992,26 +1014,28 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={!effectiveClassId}
-            onClick={openAddTaskModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Thêm Nhiệm vụ</span>
-          </button>
-          <button
-            type="button"
-            disabled={saving || !effectiveClassId}
-            onClick={handleSaveAll}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Đang lưu...' : 'Lưu Cấu hình Lớp'}</span>
-          </button>
-        </div>
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!effectiveClassId}
+              onClick={openAddTaskModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Thêm Nhiệm vụ</span>
+            </button>
+            <button
+              type="button"
+              disabled={saving || !effectiveClassId}
+              onClick={handleSaveAll}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{saving ? 'Đang lưu...' : 'Lưu Cấu hình Lớp'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Assignment Header Summary Card */}
@@ -1043,15 +1067,17 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={!effectiveClassId}
-          onClick={openHeaderEditModal}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-          <span>Sửa Thông tin chung</span>
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            disabled={!effectiveClassId}
+            onClick={openHeaderEditModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Sửa Thông tin chung</span>
+          </button>
+        )}
       </section>
 
       {/* Tasks Summary Cards */}
@@ -1116,53 +1142,57 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      aria-label={`Di chuyển nhiệm vụ ${idx + 1} lên`}
-                      disabled={saving || idx === 0}
-                      onClick={() => void moveTask(idx, -1)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Di chuyển nhiệm vụ ${idx + 1} xuống`}
-                      disabled={saving || idx === draft.tasks.length - 1}
-                      onClick={() => void moveTask(idx, 1)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Sửa nhiệm vụ ${idx + 1}`}
-                      disabled={saving}
-                      onClick={() => openEditTaskModal(idx)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Sửa</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Xóa nhiệm vụ ${idx + 1}`}
-                      data-testid={`delete-task-btn-${task.id}`}
-                      disabled={saving}
-                      onClick={() => requestRemoveTask(idx)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 disabled:opacity-40 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={`Di chuyển nhiệm vụ ${idx + 1} lên`}
+                        disabled={saving || idx === 0}
+                        onClick={() => void moveTask(idx, -1)}
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Di chuyển nhiệm vụ ${idx + 1} xuống`}
+                        disabled={saving || idx === draft.tasks.length - 1}
+                        onClick={() => void moveTask(idx, 1)}
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Sửa nhiệm vụ ${idx + 1}`}
+                        disabled={saving}
+                        onClick={() => openEditTaskModal(idx)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Xóa nhiệm vụ ${idx + 1}`}
+                        data-testid={`delete-task-btn-${task.id}`}
+                        disabled={saving}
+                        onClick={() => requestRemoveTask(idx)}
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 disabled:opacity-40 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </article>
               ))}
             </div>
 
             {draft.tasks.length === 0 && (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                Lớp này chưa có nhiệm vụ nào. Nhấn "Thêm Nhiệm vụ" để giao bài tập.
+                {canEdit
+                  ? 'Lớp này chưa có nhiệm vụ nào. Nhấn "Thêm Nhiệm vụ" để giao bài tập.'
+                  : 'Lớp này chưa có nhiệm vụ nào.'}
               </div>
             )}
           </>
@@ -1214,7 +1244,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
         {completionExpanded && (
           <>
-            {!loading && classStudents.length > 0 && (
+            {canEdit && !loading && classStudents.length > 0 && (
               <div
                 data-testid="break-reset-toolbar"
                 className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
@@ -1287,30 +1317,32 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               <table className="w-full text-left text-sm">
                 <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                    <th className="py-2 pr-3 w-8 font-medium">
-                      <input
-                        type="checkbox"
-                        data-testid="select-all-break-students-checkbox"
-                        aria-label="Chọn tất cả học sinh để reset giờ giải lao"
-                        disabled={loading || selectableBreakStudentIds.length === 0}
-                        checked={breakSelectionState.allVisibleSelected}
-                        ref={(el) => {
-                          if (el) {
-                            el.indeterminate =
-                              breakSelectionState.someVisibleSelected;
-                          }
-                        }}
-                        onChange={() =>
-                          setSelectedBreakStudentIds((prev) =>
-                            toggleSelectAllVisibleStudents(
-                              prev,
-                              selectableBreakStudentIds
+                    {canEdit && (
+                      <th className="py-2 pr-3 w-8 font-medium">
+                        <input
+                          type="checkbox"
+                          data-testid="select-all-break-students-checkbox"
+                          aria-label="Chọn tất cả học sinh để reset giờ giải lao"
+                          disabled={loading || selectableBreakStudentIds.length === 0}
+                          checked={breakSelectionState.allVisibleSelected}
+                          ref={(el) => {
+                            if (el) {
+                              el.indeterminate =
+                                breakSelectionState.someVisibleSelected;
+                            }
+                          }}
+                          onChange={() =>
+                            setSelectedBreakStudentIds((prev) =>
+                              toggleSelectAllVisibleStudents(
+                                prev,
+                                selectableBreakStudentIds
+                              )
                             )
-                          )
-                        }
-                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
-                      />
-                    </th>
+                          }
+                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                        />
+                      </th>
+                    )}
                     <th className="py-2 pr-4 font-medium">Mã HS</th>
                     <th className="py-2 pr-4 font-medium">Họ và tên</th>
                     <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
@@ -1323,7 +1355,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     rows={6}
                     ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
                     columns={[
-                      { variant: 'mono', widths: ['w-4'], cellClassName: 'py-2 pr-3' },
+                      ...(canEdit
+                        ? [{ variant: 'mono' as const, widths: ['w-4'], cellClassName: 'py-2 pr-3' }]
+                        : []),
                       { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
                       { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
                       { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
@@ -1355,26 +1389,28 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
                       return (
                         <tr key={st.id} className="h-11">
-                          <td className="py-2 pr-3">
-                            <input
-                              type="checkbox"
-                              data-testid={`select-break-student-${st.id}`}
-                              aria-label={`Chọn học sinh ${st.fullName} để reset giờ giải lao`}
-                              disabled={isDemo || breakResetBusy}
-                              title={
-                                isDemo
-                                  ? 'Tài khoản Demo luôn mở giải lao'
-                                  : `Chọn ${st.fullName}`
-                              }
-                              checked={isChecked}
-                              onChange={() =>
-                                setSelectedBreakStudentIds((prev) =>
-                                  toggleStudentSelection(prev, st.id)
-                                )
-                              }
-                              className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
-                            />
-                          </td>
+                          {canEdit && (
+                            <td className="py-2 pr-3">
+                              <input
+                                type="checkbox"
+                                data-testid={`select-break-student-${st.id}`}
+                                aria-label={`Chọn học sinh ${st.fullName} để reset giờ giải lao`}
+                                disabled={isDemo || breakResetBusy}
+                                title={
+                                  isDemo
+                                    ? 'Tài khoản Demo luôn mở giải lao'
+                                    : `Chọn ${st.fullName}`
+                                }
+                                checked={isChecked}
+                                onChange={() =>
+                                  setSelectedBreakStudentIds((prev) =>
+                                    toggleStudentSelection(prev, st.id)
+                                  )
+                                }
+                                className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                              />
+                            </td>
+                          )}
                           <td className="py-2 pr-4 font-mono text-xs text-slate-500">
                             {st.studentCode}
                           </td>
@@ -1398,23 +1434,25 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                                 <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
                                   Đang mở ({formatDuration(breakInfo.remainingSeconds)})
                                 </span>
-                                <button
-                                  type="button"
-                                  data-testid={`reset-student-break-btn-${st.id}`}
-                                  aria-label={`Reset giờ giải lao của ${st.fullName} về 0`}
-                                  disabled={breakResetBusy}
-                                  onClick={() =>
-                                    openBreakResetModal({
-                                      mode: 'single',
-                                      studentIds: [st.id],
-                                      studentName: st.fullName,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  <span>Reset 0s</span>
-                                </button>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    data-testid={`reset-student-break-btn-${st.id}`}
+                                    aria-label={`Reset giờ giải lao của ${st.fullName} về 0`}
+                                    disabled={breakResetBusy}
+                                    onClick={() =>
+                                      openBreakResetModal({
+                                        mode: 'single',
+                                        studentIds: [st.id],
+                                        studentName: st.fullName,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Reset 0s</span>
+                                  </button>
+                                )}
                               </div>
                             ) : breakInfo.mode === 'expired' ? (
                               <span className="text-amber-700 dark:text-amber-400 font-medium">
@@ -1432,7 +1470,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     {classStudents.length === 0 && (
                       <tr>
                         <td
-                          colSpan={6}
+                          colSpan={canEdit ? 6 : 5}
                           className="py-8 text-center text-sm text-slate-500"
                         >
                           Lớp này chưa có học sinh nào.
@@ -1765,7 +1803,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       </section>
 
       {/* Modal 1: Chỉnh sửa Thông tin chung đợt bài tập */}
-      {showHeaderModal && (
+      {canEdit && showHeaderModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1869,7 +1907,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       )}
 
       {/* Modal 2: Thêm / Sửa Nhiệm vụ */}
-      {showTaskModal && taskForm && (() => {
+      {canEdit && showTaskModal && taskForm && (() => {
         const selectedActiveModule = activeModules.find(
           (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
         );
@@ -2365,7 +2403,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       })()}
 
       {/* Modal 3: Xác nhận xóa nhiệm vụ */}
-      {taskPendingDelete && (() => {
+      {canEdit && taskPendingDelete && (() => {
         const linkedSubmissionsCount = db.submissions.filter(
           (s) => s.taskId === taskPendingDelete.task.id
         ).length;
@@ -2465,7 +2503,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         );
       })()}
       {/* Modal 4: Xác nhận reset thời gian giải lao về 0 */}
-      {breakResetModal && (() => {
+      {canEdit && breakResetModal && (() => {
         const targetIdSet =
           breakResetModal.mode === 'class'
             ? null

@@ -212,10 +212,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   <div>
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Giáo viên Master
+                      Giáo viên Master (LV3)
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Không giới hạn quyền trên toàn hệ thống
+                      Có mọi quyền trên toàn hệ thống (gồm quản trị Giáo viên)
                     </div>
                   </div>
                   <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0">
@@ -233,7 +233,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       GV Chuyên môn (LV2)
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Toàn quyền Ngân hàng đề + Bài tập + Thi đấu Realtime
+                      Toàn quyền học vụ, Thi đấu & Supabase · Chỉ xem Giáo viên
                     </div>
                   </div>
                   <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
@@ -251,7 +251,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       GV Giảng dạy (LV1)
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Chỉ xem Ngân hàng đề + Giao bài tập (không thi đấu)
+                      Chỉ xem Trường/Lớp/HS, Ngân hàng đề, Bài tập & Báo cáo
                     </div>
                   </div>
                   <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400 shrink-0">

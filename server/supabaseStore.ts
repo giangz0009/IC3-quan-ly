@@ -26,6 +26,7 @@ import {
   collectHotspotStoragePathsToDelete,
   computeBattleBreakRewardState,
   computeBreakUnlockState,
+  filterUnreferencedStoragePaths,
   findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
@@ -34,11 +35,13 @@ import {
   isStudentBreakUnlocked,
   joinStudentFullName,
   normalizeAdminRole,
+  normalizeHotspotStoragePath,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
   resolveBreakStateAtTime,
   resolveStudentNameParts,
+  resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
   sanitizePromptContent,
   selectStudentsForBreakReset,
@@ -2302,6 +2305,7 @@ export async function updateQuestionOnSupabase(
       typeof body.explanation === 'string'
         ? sanitizeExplanationContent(body.explanation)
         : sanitizeExplanationContent(existing.explanation),
+    tips: resolveUpdatedQuestionTips(cleanBody, existing.tips),
     createdAt: existing.createdAt,
     updatedAt: new Date().toISOString(),
   };
@@ -2335,10 +2339,16 @@ export async function updateQuestionOnSupabase(
     HOTSPOT_STORAGE_BUCKET
   );
   if (obsoletePaths.length > 0) {
-    await client.storage
-      .from(HOTSPOT_STORAGE_BUCKET)
-      .remove(obsoletePaths)
-      .catch(() => {});
+    try {
+      const { error: rmErr } = await client.storage
+        .from(HOTSPOT_STORAGE_BUCKET)
+        .remove(obsoletePaths);
+      if (rmErr) {
+        console.warn('[Storage] Không thể xóa ảnh cũ khi cập nhật câu hỏi:', rmErr.message);
+      }
+    } catch (err) {
+      console.warn('[Storage] Lỗi khi xóa ảnh cũ khi cập nhật câu hỏi:', err);
+    }
   }
 
   return updated;
@@ -2418,10 +2428,16 @@ async function cleanupQuestionReferencesAndStorage(
     HOTSPOT_STORAGE_BUCKET
   );
   if (paths.length > 0) {
-    await client.storage
-      .from(HOTSPOT_STORAGE_BUCKET)
-      .remove(paths)
-      .catch(() => {});
+    try {
+      const { error: rmErr } = await client.storage
+        .from(HOTSPOT_STORAGE_BUCKET)
+        .remove(paths);
+      if (rmErr) {
+        console.warn('[Storage] Không thể xóa ảnh câu hỏi đã xóa:', rmErr.message);
+      }
+    } catch (err) {
+      console.warn('[Storage] Lỗi khi xóa ảnh câu hỏi đã xóa:', err);
+    }
   }
 }
 
@@ -3725,6 +3741,79 @@ export async function uploadHotspotImageOnSupabaseServer(
   return { ok: true, url: data.publicUrl };
 }
 
+export async function deleteHotspotImagesOnSupabaseServer(
+  client: SupabaseClient,
+  input: {
+    urls?: string[];
+    paths?: string[];
+    excludeQuestionId?: string;
+  }
+): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  deletedPaths: string[];
+  skippedCount: number;
+}> {
+  const rawItems = [
+    ...(Array.isArray(input.urls) ? input.urls : []),
+    ...(Array.isArray(input.paths) ? input.paths : []),
+  ];
+  const candidatePaths = Array.from(
+    new Set(
+      rawItems
+        .map((item) => normalizeHotspotStoragePath(item, HOTSPOT_STORAGE_BUCKET))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+
+  if (candidatePaths.length === 0) {
+    return { ok: true, deletedCount: 0, deletedPaths: [], skippedCount: 0 };
+  }
+
+  const { data: allRows, error: fetchErr } = await client
+    .from('questions')
+    .select('id, payload, explanation');
+  assertNoError(fetchErr, 'Lỗi kiểm tra tham chiếu ảnh trước khi xóa trên Storage');
+
+  const otherQuestions = mapQuestionBankRowsToDomain({
+    moduleRows: [],
+    categoryRows: [],
+    partRows: [],
+    questionRows: (allRows ?? []) as Array<Record<string, unknown>>,
+    setRows: [],
+  }).questions;
+
+  const pathsToDelete = filterUnreferencedStoragePaths(
+    candidatePaths,
+    otherQuestions,
+    input.excludeQuestionId?.trim() || undefined,
+    HOTSPOT_STORAGE_BUCKET
+  );
+  const skippedCount = candidatePaths.length - pathsToDelete.length;
+
+  if (pathsToDelete.length === 0) {
+    return { ok: true, deletedCount: 0, deletedPaths: [], skippedCount };
+  }
+
+  const { error: rmErr } = await client.storage
+    .from(HOTSPOT_STORAGE_BUCKET)
+    .remove(pathsToDelete);
+
+  if (rmErr) {
+    throw new SupabaseStoreError(
+      502,
+      `Lỗi xóa ảnh khỏi Supabase Storage: ${rmErr.message}`
+    );
+  }
+
+  return {
+    ok: true,
+    deletedCount: pathsToDelete.length,
+    deletedPaths: pathsToDelete,
+    skippedCount,
+  };
+}
+
 export async function testSupabaseConnectionOnServer(
   client: SupabaseClient,
   referenceDb?: AdminDatabase
@@ -3929,14 +4018,18 @@ export async function fetchSupabaseSampleQuestionsOnServer(client: SupabaseClien
 
 export async function seedDatabaseToSupabase(
   client: SupabaseClient,
-  sourceDb: AdminDatabase
+  sourceDb: AdminDatabase,
+  options?: { skipTeachers?: boolean }
 ): Promise<{ ok: boolean; message: string }> {
-  const hashedTeachers = sourceDb.teachers.map((t) => ({
-    ...t,
-    password: hashTeacherPassword(t.password),
-    role: normalizeAdminRole(t.role),
-    status: normalizeTeacherStatus(t.status),
-  }));
+  const skipTeachers = Boolean(options?.skipTeachers);
+  const hashedTeachers = skipTeachers
+    ? []
+    : sourceDb.teachers.map((t) => ({
+        ...t,
+        password: hashTeacherPassword(t.password),
+        role: normalizeAdminRole(t.role),
+        status: normalizeTeacherStatus(t.status),
+      }));
 
   const payload = buildFullDatabaseSupabasePayload({
     ...sourceDb,
@@ -3962,12 +4055,14 @@ export async function seedDatabaseToSupabase(
     assertNoError(error, 'Lỗi seed students');
   }
 
-  const teacherSync = await syncTeachersToSupabaseServer(client, hashedTeachers);
-  if (!teacherSync.ok) {
-    throw new SupabaseStoreError(
-      502,
-      `Lỗi seed admin_teachers: ${teacherSync.error}`
-    );
+  if (!skipTeachers) {
+    const teacherSync = await syncTeachersToSupabaseServer(client, hashedTeachers);
+    if (!teacherSync.ok) {
+      throw new SupabaseStoreError(
+        502,
+        `Lỗi seed admin_teachers: ${teacherSync.error}`
+      );
+    }
   }
 
   if (payload.modules.length > 0) {
@@ -4051,6 +4146,8 @@ export async function seedDatabaseToSupabase(
 
   return {
     ok: true,
-    message: `Đã đồng bộ toàn bộ 17 bảng lên Supabase (${payload.schools.length} trường, ${payload.classes.length} lớp, ${payload.students.length} học sinh, ${payload.adminTeachers.length} giáo viên, ${payload.questions.length} câu hỏi, ${payload.questionSets.length} bộ đề, ${payload.classTasks.length} bài tập lớp, ${payload.battleRooms.length} phòng thi đấu).`,
+    message: skipTeachers
+      ? `Đã đồng bộ 16 bảng học vụ lên Supabase (${payload.schools.length} trường, ${payload.classes.length} lớp, ${payload.students.length} học sinh, ${payload.questions.length} câu hỏi, ${payload.questionSets.length} bộ đề, ${payload.classTasks.length} bài tập lớp, ${payload.battleRooms.length} phòng thi đấu; giữ nguyên bảng giáo viên theo phân quyền LV2).`
+      : `Đã đồng bộ toàn bộ 17 bảng lên Supabase (${payload.schools.length} trường, ${payload.classes.length} lớp, ${payload.students.length} học sinh, ${payload.adminTeachers.length} giáo viên, ${payload.questions.length} câu hỏi, ${payload.questionSets.length} bộ đề, ${payload.classTasks.length} bài tập lớp, ${payload.battleRooms.length} phòng thi đấu).`,
   };
 }

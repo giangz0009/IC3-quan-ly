@@ -43,7 +43,7 @@
 
 ## 3. Quy tắc & Ràng buộc Xử lý
 
-1. **Giới hạn quyền truy cập:** Tab **Kết nối Supabase** chỉ hiển thị đối với **Giáo viên Master** (`permissions.canManageSupabase`), và toàn bộ route `/api/supabase/*` trên server khóa bởi `requireRoles('master')`.
+1. **Giới hạn quyền truy cập:** Tab **Kết nối Supabase** hiển thị cho **LV2 và Master** (`permissions.canManageSupabase`), và route `/api/supabase/*` trên server khóa bởi `requireRoles('teacher_lv2', 'master')`. Riêng nút **Lấy Giáo viên từ Supabase** và đồng bộ bảng `admin_teachers` khi nạp dữ liệu chỉ thực hiện với **Master** (`canManageTeachers: true`).
 2. **Khởi động an toàn (`App.tsx`):** Chỉ khi server chạy ở chế độ Local DB (`!health.supabaseConfigured`) và trình duyệt có bật cấu hình Supabase cục bộ, ứng dụng mới thực hiện pull dự phòng lúc khởi động; khi server đã cấu hình env Supabase, `/api/bootstrap` tải thẳng dữ liệu từ 17 bảng PostgreSQL.
 3. **Cảnh báo bảo mật Production:** Chính sách RLS mặc định trong `SUPABASE_SCHEMA_SQL` mở cho `anon, authenticated` để tiện kết nối nhanh bằng Anon Key; trong môi trường production thực tế nên kết hợp `SUPABASE_SERVICE_ROLE_KEY` ở server (không đưa xuống client) hoặc siết policy RLS theo `auth.uid()`.
 

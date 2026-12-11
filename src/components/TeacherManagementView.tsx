@@ -58,6 +58,8 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   onNotify,
   onOpenSupabase,
 }) => {
+  const permissions = getTeacherPermissions(currentTeacher.role);
+  const canManageTeachers = permissions.canManageTeachers;
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AdminRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | TeacherAccountStatus>(
@@ -112,6 +114,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
 
   async function handleCreateTeacher(e: React.FormEvent) {
     e.preventDefault();
+    if (!canManageTeachers) return;
     setBusy(true);
     try {
       const settings = getSavedSupabaseSettings();
@@ -158,6 +161,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   }
 
   function openEditModal(teacher: SafeTeacher) {
+    if (!canManageTeachers) return;
     setEditingTeacher(teacher);
     setEditForm({
       fullName: teacher.fullName,
@@ -170,7 +174,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
 
   async function handleSaveEditModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingTeacher) return;
+    if (!canManageTeachers || !editingTeacher) return;
     setBusy(true);
     try {
       const settings = getSavedSupabaseSettings();
@@ -212,6 +216,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   }
 
   async function handleToggleStatus(teacher: SafeTeacher) {
+    if (!canManageTeachers) return;
     const currentStatus = normalizeTeacherStatus(teacher.status);
     const nextStatus: TeacherAccountStatus =
       currentStatus === 'active' ? 'locked' : 'active';
@@ -252,7 +257,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   }
 
   async function handleConfirmDelete() {
-    if (!deletingTeacher) return;
+    if (!canManageTeachers || !deletingTeacher) return;
     setBusy(true);
     try {
       const targetName = deletingTeacher.fullName;
@@ -287,6 +292,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   }
 
   async function handlePushTeachersToSupabase() {
+    if (!canManageTeachers) return;
     setBusy(true);
     try {
       const res = await runTrackedSupabaseActivity(
@@ -307,6 +313,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
   }
 
   async function handlePullTeachersFromSupabase() {
+    if (!canManageTeachers) return;
     setBusy(true);
     try {
       const res = await runTrackedSupabaseActivity(
@@ -345,15 +352,33 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {!canManageTeachers && (
+        <div
+          role="status"
+          data-testid="teachers-readonly-banner"
+          className="px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Chế độ Chỉ xem:</strong> Tài khoản{' '}
+            <strong>{permissions.shortLabel}</strong> có thể xem danh sách tài khoản giáo viên và chi tiết phân quyền, nhưng không có quyền thêm, sửa, khóa hoặc xóa tài khoản giáo viên.
+          </span>
+        </div>
+      )}
+
       {/* Header & 3-Tier Permission Summary */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-3xl">
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-              Quản lý Tài khoản & Phân quyền Giáo viên
+              {canManageTeachers
+                ? 'Quản lý Tài khoản & Phân quyền Giáo viên'
+                : 'Danh sách Tài khoản & Phân quyền Giáo viên'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Quản lý danh sách tài khoản giáo viên, điều chỉnh vai trò theo 3 nhóm quyền và kiểm soát trạng thái hoạt động trong hệ thống.
+              {canManageTeachers
+                ? 'Quản lý danh sách tài khoản giáo viên, điều chỉnh vai trò theo 3 nhóm quyền và kiểm soát trạng thái hoạt động trong hệ thống.'
+                : 'Xem danh sách tài khoản giáo viên, đối chiếu vai trò theo 3 nhóm quyền và theo dõi trạng thái hoạt động trong hệ thống.'}
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
@@ -435,49 +460,51 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
               {filteredTeachers.length} / {db.teachers.length} tài khoản
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {supabaseConfigured ? (
-              <>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handlePullTeachersFromSupabase}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <DownloadCloud className="w-3.5 h-3.5" />
-                  <span>Kéo từ Supabase</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handlePushTeachersToSupabase}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <UploadCloud className="w-3.5 h-3.5" />
-                  <span>Đẩy lên Supabase</span>
-                </button>
-              </>
-            ) : (
-              onOpenSupabase && (
-                <button
-                  type="button"
-                  onClick={onOpenSupabase}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Database className="w-3.5 h-3.5" />
-                  <span>Kết nối Supabase</span>
-                </button>
-              )
-            )}
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Cấp tài khoản</span>
-            </button>
-          </div>
+          {canManageTeachers && (
+            <div className="flex flex-wrap items-center gap-2">
+              {supabaseConfigured ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handlePullTeachersFromSupabase}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <DownloadCloud className="w-3.5 h-3.5" />
+                    <span>Kéo từ Supabase</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handlePushTeachersToSupabase}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>Đẩy lên Supabase</span>
+                  </button>
+                </>
+              ) : (
+                onOpenSupabase && (
+                  <button
+                    type="button"
+                    onClick={onOpenSupabase}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Kết nối Supabase</span>
+                  </button>
+                )
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Cấp tài khoản</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -554,7 +581,9 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
                 <th className="py-2.5 px-4 font-medium text-center">
                   Trạng thái tài khoản
                 </th>
-                <th className="py-2.5 text-right font-medium">Thao tác</th>
+                {canManageTeachers && (
+                  <th className="py-2.5 text-right font-medium">Thao tác</th>
+                )}
               </tr>
             </thead>
             {loading ? (
@@ -578,11 +607,15 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
                     align: 'center',
                     cellClassName: 'py-3 px-4 text-center',
                   },
-                  {
-                    variant: 'actions',
-                    align: 'right',
-                    cellClassName: 'py-3 text-right',
-                  },
+                  ...(canManageTeachers
+                    ? [
+                        {
+                          variant: 'actions' as const,
+                          align: 'right' as const,
+                          cellClassName: 'py-3 text-right',
+                        },
+                      ]
+                    : []),
                 ]}
               />
             ) : (
@@ -664,72 +697,74 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
                         )}
                       </td>
 
-                      <td className="py-3 text-right whitespace-nowrap space-x-3">
-                        <button
-                          type="button"
-                          aria-label={`Sửa giáo viên ${t.fullName}`}
-                          onClick={() => openEditModal(t)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Sửa</span>
-                        </button>
-
-                        {canChangeRoleOrLock && (
+                      {canManageTeachers && (
+                        <td className="py-3 text-right whitespace-nowrap space-x-3">
                           <button
                             type="button"
-                            disabled={busy}
-                            aria-label={
-                              status === 'active'
-                                ? `Tạm khóa tài khoản ${t.fullName}`
-                                : `Mở khóa tài khoản ${t.fullName}`
-                            }
-                            onClick={() => handleToggleStatus(t)}
-                            className={`inline-flex items-center gap-1 text-xs font-medium hover:underline disabled:opacity-50 cursor-pointer ${
-                              status === 'active'
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
-                            }`}
+                            aria-label={`Sửa giáo viên ${t.fullName}`}
+                            onClick={() => openEditModal(t)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                           >
-                            {status === 'active' ? (
-                              <>
-                                <Lock className="w-3 h-3" />
-                                <span>Khóa</span>
-                              </>
-                            ) : (
-                              <>
-                                <Unlock className="w-3 h-3" />
-                                <span>Mở khóa</span>
-                              </>
-                            )}
+                            <Pencil className="w-3 h-3" />
+                            <span>Sửa</span>
                           </button>
-                        )}
 
-                        {canRemove ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            aria-label={`Xóa giáo viên ${t.fullName}`}
-                            onClick={() => setDeletingTeacher(t)}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Xóa</span>
-                          </button>
-                        ) : (
-                          <span
-                            title={
-                              isSelf
-                                ? 'Không thể tự khóa hoặc xóa tài khoản đang đăng nhập'
-                                : 'Phải giữ lại ít nhất 1 tài khoản Master đang hoạt động'
-                            }
-                            className="inline-flex items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500"
-                          >
-                            <ShieldCheck className="w-3 h-3" />
-                            <span>Được bảo vệ</span>
-                          </span>
-                        )}
-                      </td>
+                          {canChangeRoleOrLock && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={
+                                status === 'active'
+                                  ? `Tạm khóa tài khoản ${t.fullName}`
+                                  : `Mở khóa tài khoản ${t.fullName}`
+                              }
+                              onClick={() => handleToggleStatus(t)}
+                              className={`inline-flex items-center gap-1 text-xs font-medium hover:underline disabled:opacity-50 cursor-pointer ${
+                                status === 'active'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {status === 'active' ? (
+                                <>
+                                  <Lock className="w-3 h-3" />
+                                  <span>Khóa</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="w-3 h-3" />
+                                  <span>Mở khóa</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {canRemove ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Xóa giáo viên ${t.fullName}`}
+                              onClick={() => setDeletingTeacher(t)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Xóa</span>
+                            </button>
+                          ) : (
+                            <span
+                              title={
+                                isSelf
+                                  ? 'Không thể tự khóa hoặc xóa tài khoản đang đăng nhập'
+                                  : 'Phải giữ lại ít nhất 1 tài khoản Master đang hoạt động'
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>Được bảo vệ</span>
+                            </span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -737,7 +772,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
                 {filteredTeachers.length === 0 && (
                   <tr>
                     <td
-                      colSpan={4}
+                      colSpan={canManageTeachers ? 4 : 3}
                       className="py-10 text-center text-sm text-slate-500 dark:text-slate-400 space-y-2"
                     >
                       <div>Không tìm thấy tài khoản giáo viên nào khớp bộ lọc.</div>
@@ -764,7 +799,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
       </section>
 
       {/* Modal 0: Create New Teacher Modal */}
-      {showCreateModal && (
+      {canManageTeachers && showCreateModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1001,7 +1036,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
       )}
 
       {/* Modal 2: Edit Teacher Modal */}
-      {editingTeacher && (
+      {canManageTeachers && editingTeacher && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1171,7 +1206,7 @@ export const TeacherManagementView: React.FC<TeacherManagementViewProps> = ({
       )}
 
       {/* Modal 3: Confirm Delete Teacher Modal */}
-      {deletingTeacher && (
+      {canManageTeachers && deletingTeacher && (
         <div
           role="dialog"
           aria-modal="true"

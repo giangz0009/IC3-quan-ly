@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import { Bold, ImagePlus, Italic, Underline } from 'lucide-react';
 import {
   extractImageFileFromClipboardData,
@@ -8,12 +15,17 @@ import {
   type ExplanationInlineSegment,
 } from '../utils/ic3Rules';
 
+export interface ExplanationRichEditorHandle {
+  replaceImageUrl: (oldUrl: string, newUrl: string) => void;
+}
+
 interface ExplanationRichEditorProps {
   value: string;
   onChange: (nextValue: string) => void;
   onRegisterPendingFile: (
     file: File,
-    source: 'upload' | 'paste'
+    source: 'upload' | 'paste' | 'replace',
+    replacedUrl?: string
   ) => { previewUrl: string; alt: string } | null;
   imageStatusNote?: string | null;
   disabled?: boolean;
@@ -151,15 +163,23 @@ function hasMeaningfulContent(fragment: DocumentFragment | HTMLElement): boolean
   return imgs.length > 0;
 }
 
-export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
-  value,
-  onChange,
-  onRegisterPendingFile,
-  imageStatusNote,
-  disabled = false,
-}) => {
+export const ExplanationRichEditor = forwardRef<
+  ExplanationRichEditorHandle,
+  ExplanationRichEditorProps
+>(function ExplanationRichEditor(
+  {
+    value,
+    onChange,
+    onRegisterPendingFile,
+    imageStatusNote,
+    disabled = false,
+  },
+  ref
+) {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const replacingTargetUrlRef = useRef<string | null>(null);
   const lastSerializedRef = useRef<string>(
     sanitizeExplanationContent(value, { allowBlobUrls: true })
   );
@@ -185,6 +205,64 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
     onChange(serialized);
   }, [onChange]);
 
+  const applyImageBlockUpdate = useCallback(
+    (
+      wrapper: HTMLElement,
+      nextUrl: string,
+      nextAlt?: string
+    ) => {
+      wrapper.dataset.expImgUrl = nextUrl;
+      const img = wrapper.querySelector('img');
+      if (img) {
+        img.src = nextUrl;
+        if (typeof nextAlt === 'string') {
+          img.alt = nextAlt || 'Ảnh giải thích đáp án';
+        }
+      }
+      if (typeof nextAlt === 'string') {
+        wrapper.dataset.expImgAlt = nextAlt;
+        const existingCaption = wrapper.querySelector('[data-exp-img-caption="true"]');
+        if (nextAlt.trim()) {
+          if (existingCaption) {
+            existingCaption.textContent = nextAlt.trim();
+          } else {
+            const caption = document.createElement('div');
+            caption.dataset.expImgCaption = 'true';
+            caption.className =
+              'mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-md';
+            caption.textContent = nextAlt.trim();
+            wrapper.appendChild(caption);
+          }
+        } else if (existingCaption) {
+          existingCaption.remove();
+        }
+      }
+    },
+    []
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      replaceImageUrl(oldUrl: string, newUrl: string) {
+        const el = editorRef.current;
+        if (!el) return;
+        const blocks = el.querySelectorAll<HTMLElement>('[data-exp-image-block="true"]');
+        let changed = false;
+        blocks.forEach((wrapper) => {
+          if (wrapper.dataset.expImgUrl === oldUrl) {
+            applyImageBlockUpdate(wrapper, newUrl);
+            changed = true;
+          }
+        });
+        if (changed) {
+          syncFromDom();
+        }
+      },
+    }),
+    [applyImageBlockUpdate, syncFromDom]
+  );
+
   const buildImageBlockElement = useCallback(
     (url: string, alt: string): HTMLElement => {
       const wrapper = document.createElement('div');
@@ -193,7 +271,29 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
       wrapper.dataset.expImgUrl = url;
       wrapper.dataset.expImgAlt = alt;
       wrapper.className =
-        'my-2 relative inline-block max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-2 select-none align-top';
+        'my-2 relative inline-block min-w-[180px] max-w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-2 select-none align-top';
+
+      const actionBar = document.createElement('div');
+      actionBar.className = 'absolute top-2 right-2 flex items-center gap-1.5';
+
+      const replaceBtn = document.createElement('button');
+      replaceBtn.type = 'button';
+      replaceBtn.dataset.expReplaceBtn = 'true';
+      replaceBtn.setAttribute('aria-label', 'Đổi ảnh giải thích');
+      replaceBtn.title = 'Chọn ảnh mới thay thế ảnh này';
+      replaceBtn.textContent = 'Đổi ảnh';
+      replaceBtn.className =
+        'px-2 py-0.5 text-[11px] font-medium rounded bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 shadow-sm cursor-pointer whitespace-nowrap';
+      replaceBtn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+      });
+      replaceBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (disabled) return;
+        replacingTargetUrlRef.current = wrapper.dataset.expImgUrl || url;
+        replaceFileInputRef.current?.click();
+      });
 
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
@@ -202,13 +302,14 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
       removeBtn.title = 'Xóa ảnh này';
       removeBtn.textContent = '× Xóa ảnh';
       removeBtn.className =
-        'absolute top-2.5 right-2.5 px-2 py-0.5 text-[11px] font-medium rounded bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/60 shadow-sm cursor-pointer';
+        'px-2 py-0.5 text-[11px] font-medium rounded bg-white/95 dark:bg-slate-900/95 border border-slate-300 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/60 shadow-sm cursor-pointer whitespace-nowrap';
       removeBtn.addEventListener('mousedown', (ev) => {
         ev.preventDefault();
       });
       removeBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (disabled) return;
         const editor = editorRef.current;
         if (!editor) return;
         const nextSibling = wrapper.nextSibling;
@@ -230,6 +331,9 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
         syncFromDom();
       });
 
+      actionBar.appendChild(replaceBtn);
+      actionBar.appendChild(removeBtn);
+
       const img = document.createElement('img');
       img.src = url;
       img.alt = alt || 'Ảnh giải thích đáp án';
@@ -238,11 +342,12 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
       img.className =
         'max-h-52 w-auto max-w-full rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 object-contain block';
 
-      wrapper.appendChild(removeBtn);
+      wrapper.appendChild(actionBar);
       wrapper.appendChild(img);
 
       if (alt.trim()) {
         const caption = document.createElement('div');
+        caption.dataset.expImgCaption = 'true';
         caption.className =
           'mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-md';
         caption.textContent = alt.trim();
@@ -251,7 +356,7 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
 
       return wrapper;
     },
-    [syncFromDom]
+    [disabled, syncFromDom]
   );
 
   const hydrateFromValue = useCallback(
@@ -388,8 +493,6 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
         );
       };
 
-      // Nếu topNode là text hoặc thẻ inline (<b>, <i>, <u>...) nằm trực tiếp dưới editorEl,
-      // gom các node inline liên tiếp quanh nó thành 1 <div> dòng để tách đúng tại vị trí con trỏ.
       if (topNode && topNode !== el && !isBlockElementNode(topNode)) {
         const savedContainer = range.startContainer;
         const savedOffset = range.startOffset;
@@ -450,7 +553,6 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
         focusLine = afterLine;
       }
 
-      // Di chuyển con trỏ xuống dòng ngay sau ảnh để gõ tiếp tự nhiên như Word
       const newRange = document.createRange();
       newRange.setStart(focusLine, 0);
       newRange.collapse(true);
@@ -471,6 +573,32 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
       insertImageAtCaret(registered.previewUrl, registered.alt);
     },
     [disabled, insertImageAtCaret, onRegisterPendingFile]
+  );
+
+  const handleReplaceImageSelected = useCallback(
+    (file: File | undefined) => {
+      const targetUrl = replacingTargetUrlRef.current;
+      replacingTargetUrlRef.current = null;
+      if (!file || !targetUrl || disabled) return;
+
+      const el = editorRef.current;
+      if (!el) return;
+      const registered = onRegisterPendingFile(file, 'replace', targetUrl);
+      if (!registered) return;
+
+      const blocks = el.querySelectorAll<HTMLElement>('[data-exp-image-block="true"]');
+      let replaced = false;
+      blocks.forEach((wrapper) => {
+        if (!replaced && wrapper.dataset.expImgUrl === targetUrl) {
+          applyImageBlockUpdate(wrapper, registered.previewUrl, registered.alt);
+          replaced = true;
+        }
+      });
+      if (replaced) {
+        syncFromDom();
+      }
+    },
+    [applyImageBlockUpdate, disabled, onRegisterPendingFile, syncFromDom]
   );
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -540,6 +668,18 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
           const file = e.target.files?.[0];
           handleFileInsert(file, 'upload');
           if (fileInputRef.current) fileInputRef.current.value = '';
+        }}
+        className="sr-only"
+      />
+      <input
+        ref={replaceFileInputRef}
+        id="q-explanation-image-replace"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          handleReplaceImageSelected(file);
+          if (replaceFileInputRef.current) replaceFileInputRef.current.value = '';
         }}
         className="sr-only"
       />
@@ -659,4 +799,4 @@ export const ExplanationRichEditor: React.FC<ExplanationRichEditorProps> = ({
       )}
     </div>
   );
-};
+});

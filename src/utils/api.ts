@@ -203,6 +203,22 @@ export const api = {
     );
   },
 
+  deleteHotspotImages(payload: {
+    urls?: string[];
+    paths?: string[];
+    excludeQuestionId?: string;
+  }) {
+    return request<{
+      ok: boolean;
+      deletedCount: number;
+      deletedPaths: string[];
+      skippedCount: number;
+    }>('/api/storage/hotspot-delete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   restoreSession() {
     return request<{
       authenticated: boolean;

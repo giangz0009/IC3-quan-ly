@@ -1510,7 +1510,7 @@ export function extractHotspotStoragePathFromUrl(
 
   const escapedBucket = bucketName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(
-    `/storage/v1/object/(?:public/|authenticated/|sign/)?${escapedBucket}/([^?#]+)`
+    `/storage/v1/(?:object|render/image)/(?:public/|authenticated/|sign/)?${escapedBucket}/([^?#]+)`
   );
   const match = trimmed.match(pattern);
   if (!match || !match[1]) return null;
@@ -1520,6 +1520,167 @@ export function extractHotspotStoragePathFromUrl(
   } catch {
     return match[1].replace(/^\/+/, '') || null;
   }
+}
+
+/**
+ * Chuẩn hóa một chuỗi URL hoặc đường dẫn tương đối thành object key hợp lệ trong bucket Storage.
+ * Chặn traversal (`..`) và chuỗi rỗng.
+ */
+export function normalizeHotspotStoragePath(
+  pathOrUrl: string | null | undefined,
+  bucketName = 'hotspot-images'
+): string | null {
+  if (!pathOrUrl || typeof pathOrUrl !== 'string') return null;
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return null;
+  }
+  const fromUrl = extractHotspotStoragePathFromUrl(trimmed, bucketName);
+  if (fromUrl) {
+    return fromUrl.includes('..') ? null : fromUrl;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
+    return null;
+  }
+  const clean = trimmed.replace(/^\/+/, '').split(/[?#]/)[0].trim();
+  if (!clean || clean.includes('..') || clean.includes('\\')) {
+    return null;
+  }
+  return clean;
+}
+
+/**
+ * Lọc giữ lại chỉ những đường dẫn Storage không còn được bất kỳ câu hỏi khác tham chiếu.
+ */
+export function filterUnreferencedStoragePaths(
+  candidatePaths: string[],
+  otherQuestions: Array<Pick<Question, 'id' | 'payload' | 'explanation'>> = [],
+  excludeQuestionId?: string,
+  bucketName = 'hotspot-images'
+): string[] {
+  const normalizedCandidates = Array.from(
+    new Set(
+      candidatePaths
+        .map((p) => normalizeHotspotStoragePath(p, bucketName))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
+  if (normalizedCandidates.length === 0) return [];
+
+  const referencedByOthers = new Set<string>();
+  for (const q of otherQuestions) {
+    if (excludeQuestionId && q.id === excludeQuestionId) continue;
+    for (const path of extractQuestionStoragePaths(q, bucketName)) {
+      referencedByOthers.add(path);
+    }
+  }
+
+  return normalizedCandidates.filter((p) => !referencedByOthers.has(p));
+}
+
+/**
+ * Tìm danh sách URL ảnh Supabase Storage đã bị xóa khỏi nội dung giải thích khi so sánh trước và sau chỉnh sửa.
+ */
+export function diffRemovedExplanationStorageUrls(
+  prevExplanation: string | null | undefined,
+  nextExplanation: string | null | undefined,
+  bucketName = 'hotspot-images'
+): string[] {
+  const prevUrls = extractExplanationImageUrls(prevExplanation, {
+    allowBlobUrls: true,
+  });
+  if (prevUrls.length === 0) return [];
+
+  const nextPathSet = new Set(
+    extractExplanationImageUrls(nextExplanation, { allowBlobUrls: true })
+      .map((u) => extractHotspotStoragePathFromUrl(u, bucketName))
+      .filter((p): p is string => Boolean(p))
+  );
+
+  const removed: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const url of prevUrls) {
+    const path = extractHotspotStoragePathFromUrl(url, bucketName);
+    if (!path || nextPathSet.has(path) || seenPaths.has(path)) continue;
+    seenPaths.add(path);
+    removed.push(url);
+  }
+  return removed;
+}
+
+/**
+ * Xóa bỏ đúng 1 URL ảnh cụ thể khỏi chuỗi explanation (dùng để đồng bộ DB ngay khi giáo viên xóa ảnh giải thích).
+ */
+export function removeExplanationImageUrl(
+  raw: string | null | undefined,
+  urlToRemove: string
+): string {
+  const cleanTarget = urlToRemove.trim();
+  if (!cleanTarget) return sanitizeExplanationContent(raw);
+  const targetPath = extractHotspotStoragePathFromUrl(cleanTarget);
+  const withPreview = sanitizeExplanationContent(raw, { allowBlobUrls: true });
+  if (!withPreview) return '';
+
+  const lines = withPreview.split('\n');
+  const keptLines: string[] = [];
+  for (const line of lines) {
+    let hadMatch = false;
+    const replacedLine = line.replace(
+      EXPLANATION_IMAGE_TOKEN_REGEX,
+      (full, _rawAlt: string, rawUrl: string) => {
+        const candidate = String(rawUrl || '').trim();
+        const candidatePath = targetPath
+          ? extractHotspotStoragePathFromUrl(candidate)
+          : null;
+        if (
+          candidate === cleanTarget ||
+          (targetPath && candidatePath && candidatePath === targetPath)
+        ) {
+          hadMatch = true;
+          return '';
+        }
+        return full;
+      }
+    );
+    if (hadMatch && !replacedLine.trim()) {
+      continue;
+    }
+    keptLines.push(replacedLine);
+  }
+  return sanitizeExplanationContent(keptLines.join('\n'));
+}
+
+/**
+ * Trả về bản sao payload đã gỡ bỏ `imageUrl` (và `imageAlt` nếu không phải hotspot) để đồng bộ DB khi xóa ảnh.
+ */
+export function buildQuestionPayloadWithoutImage(
+  payload: QuestionPayload
+): QuestionPayload {
+  if (!payload || typeof payload !== 'object') return payload;
+  if ('hotspotTarget' in payload) {
+    const { imageUrl: _dropUrl, ...rest } = payload;
+    return rest as QuestionPayload;
+  }
+  const { imageUrl: _dropUrl, imageAlt: _dropAlt, ...rest } = payload;
+  return rest as QuestionPayload;
+}
+
+/**
+ * Trả về bản sao payload đã cập nhật `imageUrl` (và `imageAlt` tùy chọn) để đồng bộ DB khi thay ảnh mới ngay lập tức.
+ */
+export function buildQuestionPayloadWithImage(
+  payload: QuestionPayload,
+  imageUrl: string,
+  imageAlt?: string
+): QuestionPayload {
+  const cleanUrl = imageUrl.trim();
+  if (!cleanUrl) return buildQuestionPayloadWithoutImage(payload);
+  const cleanAlt = typeof imageAlt === 'string' ? imageAlt.trim() : '';
+  return {
+    ...payload,
+    imageUrl: cleanUrl,
+    ...(cleanAlt ? { imageAlt: cleanAlt } : {}),
+  } as QuestionPayload;
 }
 
 /**
@@ -1613,6 +1774,7 @@ export function collectHotspotStoragePathsToDelete(
       }
     }
   }
+
   return Array.from(toDelete);
 }
 
@@ -1660,6 +1822,8 @@ export interface TeacherPermissions {
   description: string;
   canAccessAllSchools: boolean;
   canManageSchools: boolean;
+  canManageClassesAndStudents: boolean;
+  canViewTeachers: boolean;
   canManageTeachers: boolean;
   canEditQuestionBank: boolean;
   canAssignClassTasks: boolean;
@@ -1675,12 +1839,14 @@ export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, TeacherPermissions> = {
     label: 'Giáo viên Giảng dạy (LV1)',
     shortLabel: 'GV Giảng dạy (LV1)',
     description:
-      'Quản lý lớp & học sinh các trường, xem Ngân hàng câu hỏi (chỉ đọc) và giao bài tập. Không chỉnh sửa Ngân hàng câu hỏi, không tổ chức Thi đấu Realtime.',
+      'Chỉ có quyền xem dữ liệu (Trường/Lớp/Học sinh, Ngân hàng Câu hỏi, Bài tập Lớp và Báo cáo). Không thể thêm, sửa hoặc xóa bất kỳ dữ liệu nào.',
     canAccessAllSchools: true,
     canManageSchools: false,
+    canManageClassesAndStudents: false,
+    canViewTeachers: false,
     canManageTeachers: false,
     canEditQuestionBank: false,
-    canAssignClassTasks: true,
+    canAssignClassTasks: false,
     canHostBattle: false,
     canManageSupabase: false,
   },
@@ -1689,23 +1855,27 @@ export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, TeacherPermissions> = {
     label: 'Giáo viên Chuyên môn (LV2)',
     shortLabel: 'GV Chuyên môn (LV2)',
     description:
-      'Quản lý lớp & học sinh các trường, toàn quyền Ngân hàng câu hỏi & Bộ đề, giao bài tập và tổ chức Thi đấu Realtime.',
+      'Toàn quyền quản trị Trường/Lớp/Học sinh, Ngân hàng câu hỏi & Bộ đề, Giao bài tập, Thi đấu Realtime và cấu hình Supabase. Chỉ xem danh sách Giáo viên (không sửa/xóa).',
     canAccessAllSchools: true,
-    canManageSchools: false,
+    canManageSchools: true,
+    canManageClassesAndStudents: true,
+    canViewTeachers: true,
     canManageTeachers: false,
     canEditQuestionBank: true,
     canAssignClassTasks: true,
     canHostBattle: true,
-    canManageSupabase: false,
+    canManageSupabase: true,
   },
   master: {
     role: 'master',
     label: 'Giáo viên Master',
     shortLabel: 'Giáo viên Master',
     description:
-      'Không giới hạn quyền trên toàn hệ thống: quản trị Trường học, phân quyền Giáo viên, cấu hình Supabase và mọi nghiệp vụ học vụ.',
+      'Có mọi quyền trên toàn hệ thống: quản trị Trường/Lớp/Học sinh, toàn quyền thêm/sửa/xóa và phân quyền Giáo viên, Ngân hàng câu hỏi, Bài tập, Thi đấu Realtime và Supabase.',
     canAccessAllSchools: true,
     canManageSchools: true,
+    canManageClassesAndStudents: true,
+    canViewTeachers: true,
     canManageTeachers: true,
     canEditQuestionBank: true,
     canAssignClassTasks: true,
@@ -1734,16 +1904,19 @@ export function getTeacherPermissionDetails(
   return [
     {
       key: 'schools_classes_students',
-      label: 'Quản lý Lớp học & Học sinh liên trường',
+      label: 'Quản lý Trường, Lớp học & Học sinh',
       description:
-        'Xem tất cả trường học, thêm/xóa lớp học, thêm hoặc nhập CSV học sinh và đặt lại mật khẩu học sinh.',
-      allowed: perms.canAccessAllSchools,
+        perms.canManageSchools && perms.canManageClassesAndStudents
+          ? 'Toàn quyền thêm/sửa/xóa trường học, lớp học, nhập Excel/CSV học sinh và đặt lại mật khẩu.'
+          : 'Chỉ xem — Tài khoản LV1 chỉ được xem danh sách trường, lớp, học sinh và xuất dữ liệu, không thể thêm, sửa hoặc xóa.',
+      allowed: perms.canManageSchools && perms.canManageClassesAndStudents,
     },
     {
       key: 'class_tasks',
-      label: 'Giao Bài tập Lớp & Mở khóa Giải lao',
-      description:
-        'Giao nhiệm vụ theo lớp, thiết lập số lượt tối thiểu, điểm sàn (10đ/câu đúng) và phút giải lao thưởng.',
+      label: 'Giao Bài tập Lớp & Reset Giải lao',
+      description: perms.canAssignClassTasks
+        ? 'Giao nhiệm vụ theo lớp, chỉnh sửa tiêu đề, sắp xếp/xóa nhiệm vụ và reset thời gian giải lao học sinh.'
+        : 'Chỉ xem — Tài khoản LV1 chỉ được xem danh sách nhiệm vụ và lịch sử nộp bài, không thể chỉnh sửa hay reset.',
       allowed: perms.canAssignClassTasks,
     },
     {
@@ -1758,7 +1931,7 @@ export function getTeacherPermissionDetails(
       label: 'Chỉnh sửa Ngân hàng Câu hỏi & Bộ đề',
       description: perms.canEditQuestionBank
         ? 'Toàn quyền thêm, sửa, xóa, sắp xếp 4 tầng (Mô-đun, Nhóm, Phần, Câu hỏi Hotspot) và Bộ đề.'
-        : 'Không được chỉnh sửa — Tài khoản LV1 chỉ có quyền xem Ngân hàng Câu hỏi và Bộ đề.',
+        : 'Chỉ xem — Tài khoản LV1 chỉ có quyền xem Ngân hàng Câu hỏi và Bộ đề.',
       allowed: perms.canEditQuestionBank,
     },
     {
@@ -1770,21 +1943,22 @@ export function getTeacherPermissionDetails(
       allowed: perms.canHostBattle,
     },
     {
-      key: 'manage_schools',
-      label: 'Thêm / Xóa Trường học trong Hệ thống',
-      description: perms.canManageSchools
-        ? 'Tạo trường học mới hoặc xóa trường học và dữ liệu lớp/học sinh trực thuộc.'
-        : 'Chỉ dành cho Giáo viên Master.',
-      allowed: perms.canManageSchools,
+      key: 'manage_supabase',
+      label: 'Kết nối & Đồng bộ CSDL Supabase',
+      description: perms.canManageSupabase
+        ? 'Kiểm tra lược đồ 17 bảng, sao chép SQL và đồng bộ dữ liệu học vụ với Supabase.'
+        : 'Không có quyền — Chỉ dành cho Giáo viên LV2 và Master.',
+      allowed: perms.canManageSupabase,
     },
     {
-      key: 'manage_teachers_supabase',
-      label: 'Quản lý Giáo viên & Cấu hình Supabase',
-      description:
-        perms.canManageTeachers && perms.canManageSupabase
-          ? 'Cấp mới, chỉnh sửa vai trò, khóa/xóa tài khoản giáo viên và cấu hình đồng bộ CSDL Supabase.'
-          : 'Chỉ dành cho Giáo viên Master.',
-      allowed: perms.canManageTeachers && perms.canManageSupabase,
+      key: 'manage_teachers',
+      label: 'Quản lý & Phân quyền Tài khoản Giáo viên',
+      description: perms.canManageTeachers
+        ? 'Cấp mới, chỉnh sửa vai trò, khóa/mở khóa, xóa tài khoản giáo viên và đồng bộ bảng admin_teachers.'
+        : perms.canViewTeachers
+          ? 'Chỉ xem — Tài khoản LV2 chỉ xem được danh sách giáo viên và chi tiết quyền, không thể thêm, sửa hoặc xóa.'
+          : 'Không có quyền — Tài khoản LV1 không xem và không quản lý danh sách giáo viên.',
+      allowed: perms.canManageTeachers,
     },
   ];
 }
@@ -5595,6 +5769,33 @@ export function extractPromptPlainText(
     .replace(/<\/?u>/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Tự động mở rộng trình soạn thảo Giải thích đáp án khi câu hỏi đã có sẵn nội dung giải thích;
+ * giữ thu gọn mặc định khi tạo câu hỏi mới hoặc sửa câu hỏi chưa có giải thích.
+ */
+export function shouldExpandExplanationByDefault(
+  explanation: string | null | undefined
+): boolean {
+  return sanitizeExplanationContent(explanation).length > 0;
+}
+
+/**
+ * Chuẩn hóa trường `tips` (Mẹo ghi nhớ) khi cập nhật câu hỏi:
+ * - Nếu payload có trường `tips` (kể cả chuỗi rỗng `""` hoặc `null`), dùng giá trị đã trim hoặc `undefined` để xóa mẹo cũ.
+ * - Nếu payload không chứa trường `tips` (cập nhật cục bộ ảnh/vùng chọn), giữ nguyên mẹo hiện có.
+ */
+export function resolveUpdatedQuestionTips(
+  body: Record<string, unknown>,
+  existingTips?: string
+): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(body, 'tips')) {
+    return typeof body.tips === 'string' && body.tips.trim()
+      ? body.tips.trim()
+      : undefined;
+  }
+  return existingTips?.trim() || undefined;
 }
 
 

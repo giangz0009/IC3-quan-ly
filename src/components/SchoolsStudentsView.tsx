@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ChevronRight,
   Download,
+  Eye,
   FileSpreadsheet,
   GraduationCap,
   KeyRound,
@@ -386,12 +387,14 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   }
 
   function openCreateSchoolModal() {
+    if (!permissions.canManageSchools) return;
     setEditingSchool(null);
     setSchoolForm({ name: '', district: '' });
     setShowSchoolModal(true);
   }
 
   function openEditSchoolModal(school: School) {
+    if (!permissions.canManageSchools) return;
     setEditingSchool(school);
     setSchoolForm({ name: school.name, district: school.district });
     setShowSchoolModal(true);
@@ -399,6 +402,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleSaveSchool(e: React.FormEvent) {
     e.preventDefault();
+    if (!permissions.canManageSchools) return;
     setBusy(true);
     try {
       if (editingSchool) {
@@ -430,13 +434,14 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   }
 
   function openCreateClassModal() {
-    if (!activeSchool) return;
+    if (!permissions.canManageClassesAndStudents || !activeSchool) return;
     setEditingClass(null);
     setClassForm({ name: '', grade: 'Khối 6' });
     setShowClassModal(true);
   }
 
   function openEditClassModal(cls: SchoolClass) {
+    if (!permissions.canManageClassesAndStudents) return;
     setEditingClass(cls);
     setClassForm({ name: cls.name, grade: cls.grade });
     setShowClassModal(true);
@@ -444,6 +449,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleSaveClass(e: React.FormEvent) {
     e.preventDefault();
+    if (!permissions.canManageClassesAndStudents) return;
     if (!activeSchool && !editingClass) return;
     setBusy(true);
     try {
@@ -479,13 +485,14 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   }
 
   function openCreateStudentModal() {
-    if (!activeClass) return;
+    if (!permissions.canManageClassesAndStudents || !activeClass) return;
     setEditingStudent(null);
     setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
     setShowStudentModal(true);
   }
 
   function openEditStudentModal(student: StudentProfile) {
+    if (!permissions.canManageClassesAndStudents) return;
     const nameParts = resolveStudentNameParts(student);
     setEditingStudent(student);
     setStudentForm({
@@ -499,6 +506,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleSaveStudent(e: React.FormEvent) {
     e.preventDefault();
+    if (!permissions.canManageClassesAndStudents) return;
     if (!activeClass && !editingStudent) return;
     const trimmedLast = studentForm.lastName.trim();
     const trimmedFirst = studentForm.firstName.trim();
@@ -589,6 +597,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   );
 
   function openClassImportModal() {
+    if (!permissions.canManageClassesAndStudents) return;
     setClassImportMode('file');
     setClassExcelWb(null);
     setClassExcelSheet('');
@@ -652,7 +661,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleImportClasses(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeSchool || validNewClassRows.length === 0) return;
+    if (!permissions.canManageClassesAndStudents || !activeSchool || validNewClassRows.length === 0) return;
     setBusy(true);
     try {
       const res = await api.batchImportClasses(activeSchool.id, validNewClassRows);
@@ -743,6 +752,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   ]);
 
   function openStudentImportModal() {
+    if (!permissions.canManageClassesAndStudents) return;
     setStudentImportMode('file');
     setStudentExcelWb(null);
     setStudentExcelSheet('');
@@ -809,7 +819,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleImportStudents(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeClass || parsedStudentImport.rows.length === 0) return;
+    if (!permissions.canManageClassesAndStudents || !activeClass || parsedStudentImport.rows.length === 0) return;
     setBusy(true);
     try {
       const res = await api.batchImportStudents(
@@ -872,6 +882,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   }
 
   async function handleResetPassword(student: StudentProfile) {
+    if (!permissions.canManageClassesAndStudents) return;
     setBusy(true);
     try {
       const updated = await api.resetStudentPassword(student.id);
@@ -887,6 +898,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   }
 
   async function handleToggleBreakReady(student: StudentProfile) {
+    if (!permissions.canManageClassesAndStudents) return;
     setBusy(true);
     try {
       await api.updateStudent(student.id, {
@@ -909,6 +921,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   async function handleExecuteConfirmAction() {
     if (!confirmAction) return;
+    if (confirmAction.type === 'delete_school' && !permissions.canManageSchools) return;
+    if (confirmAction.type !== 'delete_school' && !permissions.canManageClassesAndStudents) return;
     setBusy(true);
     try {
       if (confirmAction.type === 'delete_school') {
@@ -961,8 +975,24 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     }
   }
 
+  const canEditClasses = permissions.canManageClassesAndStudents;
+
   return (
     <div className="space-y-6">
+      {!permissions.canManageSchools && !canEditClasses && (
+        <div
+          role="status"
+          data-testid="schools-readonly-banner"
+          className="px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Chế độ Chỉ xem:</strong> Tài khoản{' '}
+            <strong>{permissions.shortLabel}</strong> chỉ được xem danh sách Trường, Lớp, Học sinh và xuất file Excel/CSV; không thể thêm, sửa, xóa hoặc đặt lại mật khẩu.
+          </span>
+        </div>
+      )}
+
       {/* Top Bar: Hierarchy Overview Metadata + Contextual Primary CTA */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
@@ -983,14 +1013,18 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {permissions.canManageTeachers && onOpenTeachersTab && (
+          {permissions.canViewTeachers && onOpenTeachersTab && (
             <button
               type="button"
               onClick={onOpenTeachersTab}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Quản lý Giáo viên ({db.teachers.length})</span>
+              <span>
+                {permissions.canManageTeachers
+                  ? `Quản lý Giáo viên (${db.teachers.length})`
+                  : `Danh sách Giáo viên (${db.teachers.length})`}
+              </span>
             </button>
           )}
 
@@ -1016,22 +1050,26 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 <span>Xuất DS lớp</span>
               </button>
-              <button
-                type="button"
-                onClick={openClassImportModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Nhập DS lớp</span>
-              </button>
-              <button
-                type="button"
-                onClick={openCreateClassModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span>Thêm Lớp học</span>
-              </button>
+              {canEditClasses && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openClassImportModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Nhập DS lớp</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCreateClassModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    <span>Thêm Lớp học</span>
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -1046,22 +1084,26 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 <span>Xuất DS học sinh</span>
               </button>
-              <button
-                type="button"
-                onClick={openStudentImportModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Nhập DS học sinh</span>
-              </button>
-              <button
-                type="button"
-                onClick={openCreateStudentModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Thêm Học sinh</span>
-              </button>
+              {canEditClasses && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openStudentImportModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Nhập DS học sinh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCreateStudentModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Thêm Học sinh</span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -1350,24 +1392,26 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 Trường {activeSchool.name} hiện chưa có lớp học nào.
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={openCreateClassModal}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                >
-                  <GraduationCap className="w-3.5 h-3.5" />
-                  <span>Thêm Lớp học đầu tiên</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openClassImportModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Nhập DS lớp</span>
-                </button>
-              </div>
+              {canEditClasses && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openCreateClassModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    <span>Thêm Lớp học đầu tiên</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openClassImportModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Nhập DS lớp</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : filteredClasses.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-2">
@@ -1424,30 +1468,34 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
                     <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          aria-label={`Sửa lớp ${cls.name}`}
-                          onClick={() => openEditClassModal(cls)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Sửa</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Xóa lớp ${cls.name}`}
-                          onClick={() =>
-                            setConfirmAction({
-                              type: 'delete_class',
-                              schoolClass: cls,
-                              studentCount: stats.studentCount,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Xóa</span>
-                        </button>
+                        {canEditClasses && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Sửa lớp ${cls.name}`}
+                              onClick={() => openEditClassModal(cls)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Sửa</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Xóa lớp ${cls.name}`}
+                              onClick={() =>
+                                setConfirmAction({
+                                  type: 'delete_class',
+                                  schoolClass: cls,
+                                  studentCount: stats.studentCount,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Xóa</span>
+                            </button>
+                          </>
+                        )}
                       </div>
 
                       <button
@@ -1488,7 +1536,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               </p>
             </div>
 
-            {classStudents.length > 0 && (
+            {canEditClasses && classStudents.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
                 <button
                   type="button"
@@ -1593,30 +1641,36 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 whitespace-nowrap">
-                    <th className="py-3 pl-5 pr-2 w-10">
-                      <input
-                        ref={selectAllCheckboxRef}
-                        type="checkbox"
-                        checked={visibleSelection.allVisibleSelected}
-                        disabled={busy || filteredStudents.length === 0}
-                        onChange={() =>
-                          setSelectedStudentIds((prev) =>
-                            toggleSelectAllVisibleStudents(
-                              pruneSelectedStudentIds(prev, validClassStudentIds),
-                              visibleStudentIds
+                    {canEditClasses && (
+                      <th className="py-3 pl-5 pr-2 w-10">
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={visibleSelection.allVisibleSelected}
+                          disabled={busy || filteredStudents.length === 0}
+                          onChange={() =>
+                            setSelectedStudentIds((prev) =>
+                              toggleSelectAllVisibleStudents(
+                                pruneSelectedStudentIds(prev, validClassStudentIds),
+                                visibleStudentIds
+                              )
                             )
-                          )
-                        }
-                        aria-label="Chọn tất cả học sinh"
-                        className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
-                      />
+                          }
+                          aria-label="Chọn tất cả học sinh"
+                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
+                        />
+                      </th>
+                    )}
+                    <th className={`py-3 ${canEditClasses ? 'pl-2' : 'pl-5'} pr-4 font-medium`}>
+                      Mã HS
                     </th>
-                    <th className="py-3 pl-2 pr-4 font-medium">Mã HS</th>
                     <th className="py-3 pr-4 font-medium">Họ</th>
                     <th className="py-3 pr-4 font-medium">Tên</th>
                     <th className="py-3 pr-4 font-medium">Mật khẩu hiện hành</th>
                     <th className="py-3 pr-4 font-medium">Giải lao demo</th>
-                    <th className="py-3 pl-4 pr-5 text-right font-medium">Thao tác</th>
+                    {canEditClasses && (
+                      <th className="py-3 pl-4 pr-5 text-right font-medium">Thao tác</th>
+                    )}
                   </tr>
                 </thead>
                 {loading ? (
@@ -1624,13 +1678,17 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     rows={6}
                     ariaLabel="Đang tải danh sách học sinh..."
                     columns={[
-                      { variant: 'text', widths: ['w-4'], cellClassName: 'py-2.5 pl-5 pr-2 w-10' },
-                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2.5 pl-2 pr-4' },
+                      ...(canEditClasses
+                        ? [{ variant: 'text' as const, widths: ['w-4'], cellClassName: 'py-2.5 pl-5 pr-2 w-10' }]
+                        : []),
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: `py-2.5 ${canEditClasses ? 'pl-2' : 'pl-5'} pr-4` },
                       { variant: 'text', widths: ['w-28', 'w-32', 'w-24'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'text', widths: ['w-16', 'w-20', 'w-14'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'mono', widths: ['w-24', 'w-32', 'w-28'], cellClassName: 'py-2.5 pr-4' },
                       { variant: 'text', widths: ['w-24', 'w-28'], cellClassName: 'py-2.5 pr-4' },
-                      { variant: 'actions', align: 'right', cellClassName: 'py-2.5 pl-4 pr-5 text-right' },
+                      ...(canEditClasses
+                        ? [{ variant: 'actions' as const, align: 'right' as const, cellClassName: 'py-2.5 pl-4 pr-5 text-right' }]
+                        : []),
                     ]}
                   />
                 ) : (
@@ -1638,7 +1696,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     {filteredStudents.map((st) => {
                       const nameParts = resolveStudentNameParts(st);
                       const defaultPw = normalizeVietnamesePassword(nameParts.fullName);
-                      const isSelected = selectedStudentIdSet.has(st.id);
+                      const isSelected = canEditClasses && selectedStudentIdSet.has(st.id);
                       return (
                         <tr
                           key={st.id}
@@ -1648,27 +1706,29 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                               : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                           }`}
                         >
-                          <td className="py-2.5 pl-5 pr-2 w-10">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              disabled={busy}
-                              onChange={() =>
-                                setSelectedStudentIds((prev) =>
-                                  toggleStudentSelection(
-                                    pruneSelectedStudentIds(
-                                      prev,
-                                      validClassStudentIds
-                                    ),
-                                    st.id
+                          {canEditClasses && (
+                            <td className="py-2.5 pl-5 pr-2 w-10">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                disabled={busy}
+                                onChange={() =>
+                                  setSelectedStudentIds((prev) =>
+                                    toggleStudentSelection(
+                                      pruneSelectedStudentIds(
+                                        prev,
+                                        validClassStudentIds
+                                      ),
+                                      st.id
+                                    )
                                   )
-                                )
-                              }
-                              aria-label={`Chọn học sinh ${nameParts.fullName} (${st.studentCode})`}
-                              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
-                            />
-                          </td>
-                          <td className="py-2.5 pl-2 pr-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                }
+                                aria-label={`Chọn học sinh ${nameParts.fullName} (${st.studentCode})`}
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 accent-blue-600 cursor-pointer disabled:opacity-40 align-middle"
+                              />
+                            </td>
+                          )}
+                          <td className={`py-2.5 ${canEditClasses ? 'pl-2' : 'pl-5'} pr-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap`}>
                             {st.studentCode}
                           </td>
                           <td className="py-2.5 pr-4 font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -1689,59 +1749,73 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                             )}
                           </td>
                           <td className="py-2.5 pr-4 whitespace-nowrap">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleToggleBreakReady(st)}
-                              className={`text-xs font-medium hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap ${
-                                st.alwaysBreakReady
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {st.alwaysBreakReady ? 'Luôn mở khóa' : 'Theo nhiệm vụ'}
-                            </button>
+                            {canEditClasses ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleToggleBreakReady(st)}
+                                className={`text-xs font-medium hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                                  st.alwaysBreakReady
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {st.alwaysBreakReady ? 'Luôn mở khóa' : 'Theo nhiệm vụ'}
+                              </button>
+                            ) : (
+                              <span
+                                className={`text-xs font-medium whitespace-nowrap ${
+                                  st.alwaysBreakReady
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {st.alwaysBreakReady ? 'Luôn mở khóa' : 'Theo nhiệm vụ'}
+                              </span>
+                            )}
                           </td>
-                          <td className="py-2.5 pl-4 pr-5 text-right whitespace-nowrap space-x-3">
-                            <button
-                              type="button"
-                              aria-label={`Sửa học sinh ${nameParts.fullName}`}
-                              onClick={() => openEditStudentModal(st)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Sửa</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleResetPassword(st)}
-                              className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline disabled:opacity-50 cursor-pointer"
-                            >
-                              Reset MK
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              aria-label={`Xóa học sinh ${nameParts.fullName}`}
-                              onClick={() =>
-                                setConfirmAction({
-                                  type: 'delete_student',
-                                  student: st,
-                                })
-                              }
-                              className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
-                            >
-                              Xóa
-                            </button>
-                          </td>
+                          {canEditClasses && (
+                            <td className="py-2.5 pl-4 pr-5 text-right whitespace-nowrap space-x-3">
+                              <button
+                                type="button"
+                                aria-label={`Sửa học sinh ${nameParts.fullName}`}
+                                onClick={() => openEditStudentModal(st)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Sửa</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleResetPassword(st)}
+                                className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline disabled:opacity-50 cursor-pointer"
+                              >
+                                Reset MK
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                aria-label={`Xóa học sinh ${nameParts.fullName}`}
+                                onClick={() =>
+                                  setConfirmAction({
+                                    type: 'delete_student',
+                                    student: st,
+                                  })
+                                }
+                                className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                              >
+                                Xóa
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
                     {filteredStudents.length === 0 && (
                       <tr>
                         <td
-                          colSpan={7}
+                          colSpan={canEditClasses ? 7 : 5}
                           className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400 space-y-3"
                         >
                           <div>
@@ -1751,24 +1825,26 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                           </div>
                           <div className="flex flex-wrap items-center justify-center gap-2">
                             {classStudents.length === 0 ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={openCreateStudentModal}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                                >
-                                  <UserPlus className="w-3.5 h-3.5" />
-                                  <span>Thêm Học sinh</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={openStudentImportModal}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  <Upload className="w-3.5 h-3.5" />
-                                  <span>Nhập DS học sinh</span>
-                                </button>
-                              </>
+                              canEditClasses ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={openCreateStudentModal}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    <span>Thêm Học sinh</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={openStudentImportModal}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span>Nhập DS học sinh</span>
+                                  </button>
+                                </>
+                              ) : null
                             ) : (
                               <button
                                 type="button"
@@ -1794,7 +1870,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Modal: Thêm / Sửa Trường học */}
-      {showSchoolModal && (
+      {permissions.canManageSchools && showSchoolModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1900,7 +1976,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Modal: Thêm / Sửa Lớp học */}
-      {showClassModal && (
+      {canEditClasses && showClassModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2010,7 +2086,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Modal: Thêm / Sửa Học sinh */}
-      {showStudentModal && (
+      {canEditClasses && showStudentModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2171,7 +2247,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Modal: Nhập danh sách Lớp học (Excel / CSV) */}
-      {showClassImportModal && activeSchool && (
+      {canEditClasses && showClassImportModal && activeSchool && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2562,7 +2638,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Modal: Nhập danh sách Học sinh (Excel / CSV) */}
-      {showStudentImportModal && activeClass && (
+      {canEditClasses && showStudentImportModal && activeClass && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2953,7 +3029,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       )}
 
       {/* Confirm Modal Box (Xóa Trường / Lớp / Học sinh / Reset mật khẩu lớp) */}
-      {confirmAction && (
+      {(permissions.canManageSchools || canEditClasses) && confirmAction && (
         <div
           role="dialog"
           aria-modal="true"

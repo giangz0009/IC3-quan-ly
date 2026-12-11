@@ -39,6 +39,7 @@ import {
   rankBattleParticipants,
   resolveBreakStateAtTime,
   resolveStudentNameParts,
+  resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
   sanitizePromptContent,
   selectStudentsForBreakReset,
@@ -83,6 +84,7 @@ import {
   createSubmissionOnSupabase,
   deleteCategoryOnSupabase,
   deleteClassOnSupabase,
+  deleteHotspotImagesOnSupabaseServer,
   deleteModuleOnSupabase,
   deletePartOnSupabase,
   deleteQuestionOnSupabaseServer,
@@ -779,14 +781,16 @@ export function createApp(): express.Express {
     '/api/bootstrap',
     requireAuth,
     asyncHandler(async (req, res) => {
-      const isMaster = req.authTeacher?.role === 'master';
+      const canViewTeachers =
+        req.authTeacher?.role === 'teacher_lv2' ||
+        req.authTeacher?.role === 'master';
       const { client: sbClient } = resolveSupabaseFromRequest(req);
       const localDb = getLocalDb();
 
       if (sbClient) {
         try {
           const remoteDb = await fetchAdminDatabaseFromSupabase(sbClient, {
-            includeTeachers: isMaster,
+            includeTeachers: canViewTeachers,
             seedFallbackTeachers: localDb.teachers,
           });
           const nowMs = Date.now();
@@ -796,7 +800,7 @@ export function createApp(): express.Express {
             breakStates: remoteDb.breakStates.map((b) =>
               resolveBreakStateAtTime(b, nowMs)
             ),
-            teachers: isMaster ? sanitizeTeachers(remoteDb.teachers) : [],
+            teachers: canViewTeachers ? sanitizeTeachers(remoteDb.teachers) : [],
           });
         } catch (err) {
           if (isMissingSchemaError(err)) {
@@ -807,7 +811,7 @@ export function createApp(): express.Express {
               breakStates: localDb.breakStates.map((b) =>
                 resolveBreakStateAtTime(b, nowMs)
               ),
-              teachers: isMaster ? sanitizeTeachers(localDb.teachers) : [],
+              teachers: canViewTeachers ? sanitizeTeachers(localDb.teachers) : [],
             });
           }
           throw err;
@@ -821,7 +825,7 @@ export function createApp(): express.Express {
         breakStates: localDb.breakStates.map((b) =>
           resolveBreakStateAtTime(b, nowMs)
         ),
-        teachers: isMaster ? sanitizeTeachers(localDb.teachers) : [],
+        teachers: canViewTeachers ? sanitizeTeachers(localDb.teachers) : [],
       });
     })
   );
@@ -829,7 +833,7 @@ export function createApp(): express.Express {
   // --- Supabase Diagnostics, Seed & Storage ---
   app.post(
     '/api/supabase/test',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -846,7 +850,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/supabase/sample',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -863,7 +867,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/supabase/seed',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -877,7 +881,9 @@ export function createApp(): express.Express {
       const sourceDb: AdminDatabase = useSample
         ? createHashedSeedDatabase()
         : getLocalDb();
-      const result = await seedDatabaseToSupabase(client, sourceDb);
+      const result = await seedDatabaseToSupabase(client, sourceDb, {
+        skipTeachers: req.authTeacher?.role !== 'master',
+      });
       const report = await testSupabaseConnectionOnServer(client, sourceDb);
       return res.json({ ...result, report });
     })
@@ -909,6 +915,46 @@ export function createApp(): express.Express {
         mimeType,
       });
       return res.json(uploaded);
+    })
+  );
+
+  app.post(
+    '/api/storage/hotspot-delete',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const { client, invalidReason } = resolveSupabaseFromRequest(req);
+      if (!client) {
+        return res.status(400).json({
+          error:
+            invalidReason ||
+            'Chưa cấu hình Supabase để xóa ảnh khỏi Storage.',
+        });
+      }
+      const { urls, paths, excludeQuestionId } = (req.body ?? {}) as {
+        urls?: unknown;
+        paths?: unknown;
+        excludeQuestionId?: unknown;
+      };
+      const cleanUrls = Array.isArray(urls)
+        ? urls.map((u) => String(u ?? '').trim()).filter(Boolean)
+        : [];
+      const cleanPaths = Array.isArray(paths)
+        ? paths.map((p) => String(p ?? '').trim()).filter(Boolean)
+        : [];
+      if (cleanUrls.length === 0 && cleanPaths.length === 0) {
+        return res
+          .status(400)
+          .json({ error: 'Thiếu URL hoặc đường dẫn ảnh cần xóa khỏi Storage.' });
+      }
+      const result = await deleteHotspotImagesOnSupabaseServer(client, {
+        urls: cleanUrls,
+        paths: cleanPaths,
+        excludeQuestionId:
+          typeof excludeQuestionId === 'string'
+            ? excludeQuestionId.trim() || undefined
+            : undefined,
+      });
+      return res.json(result);
     })
   );
 
@@ -1285,10 +1331,10 @@ export function createApp(): express.Express {
     })
   );
 
-  // --- Schools (Master only) ---
+  // --- Schools (LV2 & Master) ---
   app.post(
     '/api/schools',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { name, district } = req.body ?? {};
       if (!name || !district) {
@@ -1319,7 +1365,7 @@ export function createApp(): express.Express {
 
   app.put(
     '/api/schools/:id',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { name, district } = req.body ?? {};
       const { client } = resolveSupabaseFromRequest(req);
@@ -1342,7 +1388,7 @@ export function createApp(): express.Express {
 
   app.delete(
     '/api/schools/:id',
-    requireRoles('master'),
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -1374,10 +1420,10 @@ export function createApp(): express.Express {
     })
   );
 
-  // --- Classes ---
+  // --- Classes (LV2 & Master) ---
   app.post(
     '/api/classes',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { schoolId, name, grade } = req.body ?? {};
       if (!schoolId || !name || !grade) {
@@ -1412,7 +1458,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/classes/batch',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { schoolId, rows } = req.body ?? {};
       if (!schoolId || !Array.isArray(rows) || rows.length === 0) {
@@ -1473,7 +1519,7 @@ export function createApp(): express.Express {
 
   app.put(
     '/api/classes/:id',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { name, grade } = req.body ?? {};
       const { client } = resolveSupabaseFromRequest(req);
@@ -1496,7 +1542,7 @@ export function createApp(): express.Express {
 
   app.delete(
     '/api/classes/:id',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -1524,10 +1570,10 @@ export function createApp(): express.Express {
     })
   );
 
-  // --- Students ---
+  // --- Students (LV2 & Master) ---
   app.post(
     '/api/students',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { classId, lastName, firstName, fullName, studentCode, alwaysBreakReady } =
         req.body ?? {};
@@ -1582,7 +1628,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/students/batch',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { classId, rows } = req.body ?? {};
       if (!classId || !Array.isArray(rows) || rows.length === 0) {
@@ -1657,7 +1703,7 @@ export function createApp(): express.Express {
 
   app.put(
     '/api/students/:id',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { lastName, firstName, fullName, studentCode, alwaysBreakReady } =
         req.body ?? {};
@@ -1718,7 +1764,7 @@ export function createApp(): express.Express {
 
   app.delete(
     '/api/students/:id',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -1737,7 +1783,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/students/:id/reset-password',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -1760,7 +1806,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/classes/:id/reset-passwords',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const rawStudentIds = (req.body as { studentIds?: unknown } | undefined)
         ?.studentIds;
@@ -1815,7 +1861,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/classes/:id/reset-break-times',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const classId = req.params.id;
       const rawStudentIds = (req.body as { studentIds?: unknown } | undefined)
@@ -2530,7 +2576,7 @@ export function createApp(): express.Express {
           q.instruction?.trim() || getDefaultInstructionForQuestionType(q.type),
         payload: q.payload,
         explanation: sanitizeExplanationContent(q.explanation || ''),
-        tips: q.tips?.trim(),
+        tips: q.tips?.trim() || undefined,
         createdAt: now,
         updatedAt: now,
       };
@@ -2646,6 +2692,7 @@ export function createApp(): express.Express {
           typeof req.body.explanation === 'string'
             ? sanitizeExplanationContent(req.body.explanation)
             : sanitizeExplanationContent(existing.explanation),
+        tips: resolveUpdatedQuestionTips(cleanBody, existing.tips),
         createdAt: existing.createdAt,
         updatedAt: new Date().toISOString(),
       };
@@ -2905,10 +2952,10 @@ export function createApp(): express.Express {
     })
   );
 
-  // --- Class Task Configs ---
+  // --- Class Task Configs (LV2 & Master) ---
   app.put(
     '/api/class-tasks/:classId',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { classId } = req.params;
       const body = req.body as Partial<ClassTaskConfig>;
@@ -3001,10 +3048,10 @@ export function createApp(): express.Express {
     })
   );
 
-  // --- Submissions ---
+  // --- Submissions (LV2 & Master) ---
   app.post(
     '/api/submissions',
-    requireAuth,
+    requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
       const { studentId, taskId, correctCount, totalCount, durationSeconds } =
         req.body ?? {};

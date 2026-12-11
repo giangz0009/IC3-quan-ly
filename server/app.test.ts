@@ -10,6 +10,7 @@ import type { SafeTeacher } from '../src/utils/api';
 let server: http.Server;
 let baseUrl = '';
 let masterToken = '';
+let lv2Token = '';
 let lv1Token = '';
 
 const tmpDbDir = path.join(os.tmpdir(), 'ic3_admin_data');
@@ -73,6 +74,17 @@ before(async () => {
   assert(masterLogin.data.token);
   masterToken = masterLogin.data.token;
 
+  const lv2Login = await apiFetch<{ token: string; teacher: SafeTeacher }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: { email: 'chuyenmon.lv2@ic3master.edu.vn', password: 'teacher123' },
+    }
+  );
+  assert.equal(lv2Login.status, 200);
+  assert(lv2Login.data.token);
+  lv2Token = lv2Login.data.token;
+
   const lv1Login = await apiFetch<{ token: string; teacher: SafeTeacher }>(
     '/api/auth/login',
     {
@@ -119,7 +131,7 @@ test('authentication guards reject unauthenticated and invalid logins', async ()
   assert.equal(wrongPw.status, 401);
 });
 
-test('bootstrap scopes teachers to master and strips password hashes', async () => {
+test('bootstrap scopes teachers to lv2/master (no hashes) and enforces LV1 read-only & LV2 view-only teachers', async () => {
   const masterRes = await apiFetch<
     Omit<AdminDatabase, 'teachers'> & {
       teachers: Array<SafeTeacher & { password?: string }>;
@@ -131,31 +143,136 @@ test('bootstrap scopes teachers to master and strips password hashes', async () 
     assert.equal(t.password, undefined);
   }
 
+  const lv2Res = await apiFetch<
+    Omit<AdminDatabase, 'teachers'> & {
+      teachers: Array<SafeTeacher & { password?: string }>;
+    }
+  >('/api/bootstrap', { token: lv2Token });
+  assert.equal(lv2Res.status, 200);
+  assert(lv2Res.data.teachers.length >= 3);
+  for (const t of lv2Res.data.teachers) {
+    assert.equal(t.password, undefined);
+  }
+
   const lv1Res = await apiFetch<AdminDatabase>('/api/bootstrap', {
     token: lv1Token,
   });
   assert.equal(lv1Res.status, 200);
   assert.equal(lv1Res.data.teachers.length, 0);
 
-  const forbiddenSchool = await apiFetch<{ error: string }>('/api/schools', {
+  // LV1 is strictly read-only across all mutation routes
+  const lv1School = await apiFetch<{ error: string }>('/api/schools', {
     method: 'POST',
     token: lv1Token,
     body: { name: 'Forbidden School', district: 'Q1' },
   });
-  assert.equal(forbiddenSchool.status, 403);
+  assert.equal(lv1School.status, 403);
 
-  const forbiddenModule = await apiFetch<{ error: string }>('/api/modules', {
+  const firstClass = lv1Res.data.classes[0];
+  const firstStudent = lv1Res.data.students[0];
+  assert(firstClass && firstStudent);
+
+  const lv1Class = await apiFetch<{ error: string }>('/api/classes', {
+    method: 'POST',
+    token: lv1Token,
+    body: { schoolId: firstClass.schoolId, name: '6Z9', grade: 'Khối 6' },
+  });
+  assert.equal(lv1Class.status, 403);
+
+  const lv1Student = await apiFetch<{ error: string }>('/api/students', {
+    method: 'POST',
+    token: lv1Token,
+    body: { classId: firstClass.id, lastName: 'Nguyễn', firstName: 'Test' },
+  });
+  assert.equal(lv1Student.status, 403);
+
+  const lv1ResetBreak = await apiFetch<{ error: string }>(
+    `/api/classes/${firstClass.id}/reset-break-times`,
+    { method: 'POST', token: lv1Token, body: {} }
+  );
+  assert.equal(lv1ResetBreak.status, 403);
+
+  const lv1Tasks = await apiFetch<{ error: string }>(
+    `/api/class-tasks/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv1Token,
+      body: { assignmentTitle: 'Blocked', teacherName: 'LV1', breakRewardMinutes: 10, tasks: [] },
+    }
+  );
+  assert.equal(lv1Tasks.status, 403);
+
+  const lv1Submit = await apiFetch<{ error: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv1Token,
+    body: { studentId: firstStudent.id, taskId: 't1', correctCount: 1, totalCount: 1 },
+  });
+  assert.equal(lv1Submit.status, 403);
+
+  const lv1Module = await apiFetch<{ error: string }>('/api/modules', {
     method: 'POST',
     token: lv1Token,
     body: { code: 'mod_forbidden', level: 'LV1', title: 'Test' },
   });
-  assert.equal(forbiddenModule.status, 403);
+  assert.equal(lv1Module.status, 403);
+
+  const lv1Supabase = await apiFetch<{ error: string }>('/api/supabase/test', {
+    method: 'POST',
+    token: lv1Token,
+  });
+  assert.equal(lv1Supabase.status, 403);
+
+  const lv1Teacher = await apiFetch<{ error: string }>('/api/teachers', {
+    method: 'POST',
+    token: lv1Token,
+    body: { fullName: 'X', email: 'x@ic3.vn', password: '123', role: 'teacher_lv1' },
+  });
+  assert.equal(lv1Teacher.status, 403);
+
+  // LV2 has full academic/Supabase access, but CANNOT mutate or sync teachers
+  const lv2TeacherCreate = await apiFetch<{ error: string }>('/api/teachers', {
+    method: 'POST',
+    token: lv2Token,
+    body: { fullName: 'X', email: 'x@ic3.vn', password: '123', role: 'teacher_lv1' },
+  });
+  assert.equal(lv2TeacherCreate.status, 403);
+
+  const lv2TeacherUpdate = await apiFetch<{ error: string }>(
+    `/api/teachers/${masterRes.data.teachers[0].userId}`,
+    {
+      method: 'PUT',
+      token: lv2Token,
+      body: { fullName: 'Hack Name' },
+    }
+  );
+  assert.equal(lv2TeacherUpdate.status, 403);
+
+  const lv2TeacherDelete = await apiFetch<{ error: string }>(
+    `/api/teachers/${masterRes.data.teachers[0].userId}`,
+    {
+      method: 'DELETE',
+      token: lv2Token,
+    }
+  );
+  assert.equal(lv2TeacherDelete.status, 403);
+
+  const lv2TeacherSync = await apiFetch<{ error: string }>('/api/teachers/sync-supabase', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2TeacherSync.status, 403);
+
+  const lv2TeacherPull = await apiFetch<{ error: string }>('/api/teachers/pull-supabase', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2TeacherPull.status, 403);
 });
 
-test('SSRF protection blocks private Supabase URLs on test/seed endpoints', async () => {
+test('SSRF protection blocks private Supabase URLs on test/seed endpoints (allowed for LV2 and Master)', async () => {
   const ssrfRes = await apiFetch<{ error?: string }>('/api/supabase/test', {
     method: 'POST',
-    token: masterToken,
+    token: lv2Token,
     headers: {
       'X-Supabase-Url': 'http://127.0.0.1:54321',
       'X-Supabase-Anon-Key': 'fake-anon-key',
@@ -165,10 +282,10 @@ test('SSRF protection blocks private Supabase URLs on test/seed endpoints', asyn
   assert(ssrfRes.data.error);
 });
 
-test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
+test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for LV2 and Master)', async () => {
   const schoolRes = await apiFetch<{ id: string; name: string }>('/api/schools', {
     method: 'POST',
-    token: masterToken,
+    token: lv2Token,
     body: { name: 'THCS Kiểm Thử', district: 'Quận 1' },
   });
   assert.equal(schoolRes.status, 201);
@@ -178,7 +295,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     '/api/classes',
     {
       method: 'POST',
-      token: lv1Token,
+      token: lv2Token,
       body: { schoolId, name: '6A9', grade: 'Khối 6' },
     }
   );
@@ -190,7 +307,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     skipped: string[];
   }>('/api/classes/batch', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       schoolId,
       rows: [
@@ -215,7 +332,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     passwordHash: string;
   }>('/api/students', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       classId,
       lastName: 'Hoàng Đức',
@@ -237,7 +354,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     passwordHash: string;
   }>(`/api/students/${singleStudentRes.data.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       lastName: 'Hoàng Minh',
       firstName: 'Khôi',
@@ -262,7 +379,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     skipped: string[];
   }>('/api/students/batch', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       classId,
       rows: [
@@ -307,7 +424,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     `/api/classes/${classId}/reset-passwords`,
     {
       method: 'POST',
-      token: lv1Token,
+      token: lv2Token,
       body: { studentIds: [] },
     }
   );
@@ -318,7 +435,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     `/api/classes/${classId}/reset-passwords`,
     {
       method: 'POST',
-      token: lv1Token,
+      token: lv2Token,
       body: { studentIds: [s1Id, s2Id] },
     }
   );
@@ -343,7 +460,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
     `/api/classes/${classId}/reset-passwords`,
     {
       method: 'POST',
-      token: lv1Token,
+      token: lv2Token,
       body: {},
     }
   );
@@ -359,7 +476,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete', async () => {
 
   const delSchool = await apiFetch<{ ok: boolean }>(`/api/schools/${schoolId}`, {
     method: 'DELETE',
-    token: masterToken,
+    token: lv2Token,
   });
   assert.equal(delSchool.status, 200);
 
@@ -543,7 +660,7 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: 'Kiểm tra nhanh',
         teacherName: 'Cô Test',
@@ -576,7 +693,7 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     metMinScore: boolean;
   }>('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: firstStudent.id,
       taskId: 'task_test_only',
@@ -1253,7 +1370,7 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
         teacherName: existingConfig?.teacherName || 'GV Test',
@@ -1299,7 +1416,7 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: addWhileEnabledRes.data.assignmentTitle,
         teacherName: addWhileEnabledRes.data.teacherName,
@@ -1334,7 +1451,7 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: addWhileEnabledRes.data.assignmentTitle,
         teacherName: addWhileEnabledRes.data.teacherName,
@@ -1355,7 +1472,7 @@ test('PUT /api/class-tasks/:classId blocks newly added tasks from disabled knowl
   // Cleanup: restore baseTasks & delete test part
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
       teacherName: existingConfig?.teacherName || 'GV Test',
@@ -1469,7 +1586,7 @@ test('PUT /api/class-tasks/:classId supports category-scoped Tổng hợp across
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử Tổng hợp',
         teacherName: existingConfig?.teacherName || 'GV Test',
@@ -1509,7 +1626,7 @@ test('PUT /api/class-tasks/:classId supports category-scoped Tổng hợp across
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: validAggRes.data.assignmentTitle,
         teacherName: validAggRes.data.teacherName,
@@ -1542,7 +1659,7 @@ test('PUT /api/class-tasks/:classId supports category-scoped Tổng hợp across
   // Cleanup created test records
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: existingConfig?.assignmentTitle || 'Đợt kiểm thử',
       teacherName: existingConfig?.teacherName || 'GV Test',
@@ -1766,7 +1883,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: 'Kiểm thử xóa nhiệm vụ',
         teacherName: 'GV Test',
@@ -1781,7 +1898,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
   // Submit attempts on both tasks
   const subKeepRes = await apiFetch<{ id: string }>('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: firstStudent.id,
       taskId: 'task_del_keep',
@@ -1794,7 +1911,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
 
   const subRemoveRes = await apiFetch<{ id: string }>('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: firstStudent.id,
       taskId: 'task_del_remove',
@@ -1810,7 +1927,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
     `/api/class-tasks/${firstClass.id}`,
     {
       method: 'PUT',
-      token: lv1Token,
+      token: lv2Token,
       body: {
         assignmentTitle: 'Kiểm thử xóa nhiệm vụ',
         teacherName: 'GV Test',
@@ -1849,7 +1966,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
   // Restore previous class task config
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
       teacherName: prevConfig?.teacherName || 'GV Test',
@@ -1881,7 +1998,7 @@ test('Break state writes wall-clock expiredAt, avoids resetting expiredAt on dup
 
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: 'Kiểm thử wall-clock break',
       teacherName: 'GV Test',
@@ -1910,7 +2027,7 @@ test('Break state writes wall-clock expiredAt, avoids resetting expiredAt on dup
   // First qualifying submission unlocks break with expiredAt = unlockedAt + 720s
   const sub1 = await apiFetch('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: student.id,
       taskId: 'task_wallclock_break',
@@ -1940,7 +2057,7 @@ test('Break state writes wall-clock expiredAt, avoids resetting expiredAt on dup
   await new Promise((r) => setTimeout(r, 25));
   const sub2 = await apiFetch('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: student.id,
       taskId: 'task_wallclock_break',
@@ -1979,7 +2096,7 @@ test('Break state writes wall-clock expiredAt, avoids resetting expiredAt on dup
   // Restore previous class task config
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
       teacherName: prevConfig?.teacherName || 'GV Test',
@@ -2012,7 +2129,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   // Set up 1 task and unlock break for st1 & st2
   const putRes = await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: 'Kiểm thử Reset Giải lao',
       teacherName: 'GV Test',
@@ -2041,7 +2158,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
 
   const sub1Res = await apiFetch('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: st1.id,
       taskId: 'task_reset_break_test',
@@ -2053,7 +2170,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   assert.equal(sub1Res.status, 201);
   const sub2Res = await apiFetch('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: st2.id,
       taskId: 'task_reset_break_test',
@@ -2074,7 +2191,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   // Invalid empty studentIds array rejected
   const badRes = await apiFetch(
     `/api/classes/${firstClass.id}/reset-break-times`,
-    { method: 'POST', token: lv1Token, body: { studentIds: [] } }
+    { method: 'POST', token: lv2Token, body: { studentIds: [] } }
   );
   assert.equal(badRes.status, 400);
 
@@ -2087,7 +2204,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
       `/api/classes/${firstClass.id}/reset-break-times`,
       {
         method: 'POST',
-        token: lv1Token,
+        token: lv2Token,
         body: { studentIds: [otherClassStudent.id] },
       }
     );
@@ -2101,7 +2218,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
     updatedCount: number;
   }>(`/api/classes/${firstClass.id}/reset-break-times`, {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: { studentIds: [st1.id] },
   });
   assert.equal(resetSt1.status, 200);
@@ -2126,7 +2243,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   // Re-submitting the already completed task must NOT grant break time back to st1
   await apiFetch('/api/submissions', {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       studentId: st1.id,
       taskId: 'task_reset_break_test',
@@ -2150,7 +2267,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
     resetCount: number;
   }>(`/api/classes/${firstClass.id}/reset-break-times`, {
     method: 'POST',
-    token: lv1Token,
+    token: lv2Token,
     body: {},
   });
   assert.equal(resetClass.status, 200);
@@ -2177,7 +2294,7 @@ test('POST /api/classes/:id/reset-break-times enforces auth/validation and reset
   // Restore previous class task config
   await apiFetch(`/api/class-tasks/${firstClass.id}`, {
     method: 'PUT',
-    token: lv1Token,
+    token: lv2Token,
     body: {
       assignmentTitle: prevConfig?.assignmentTitle || 'Đợt kiểm thử',
       teacherName: prevConfig?.teacherName || 'GV Test',
@@ -2240,6 +2357,112 @@ test('22. POST/PUT /api/questions preserves safe bold/italic/underline + images 
   );
   assert.equal(del.status, 200);
 });
+
+test('23. POST /api/storage/hotspot-delete enforces teacher_lv2/master RBAC and Supabase config checks', async () => {
+  const unauth = await apiFetch<{ error: string }>('/api/storage/hotspot-delete', {
+    method: 'POST',
+    body: { urls: ['https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/a.webp'] },
+  });
+  assert.equal(unauth.status, 401);
+
+  const forbidden = await apiFetch<{ error: string }>('/api/storage/hotspot-delete', {
+    method: 'POST',
+    token: lv1Token,
+    body: { urls: ['https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/a.webp'] },
+  });
+  assert.equal(forbidden.status, 403);
+
+  const noSupabase = await apiFetch<{ error: string }>('/api/storage/hotspot-delete', {
+    method: 'POST',
+    token: masterToken,
+    body: { urls: ['https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/a.webp'] },
+  });
+  assert.equal(noSupabase.status, 400);
+  assert.match(noSupabase.data.error, /Supabase/i);
+});
+
+test('24. PUT /api/questions/:id updates, preserves on partial patch, and clears question tips', async () => {
+  const created = await apiFetch<{ id: string; tips?: string }>('/api/questions', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      type: 'single',
+      prompt: 'Câu hỏi kiểm tra cập nhật Mẹo ghi nhớ?',
+      payload: {
+        options: [
+          { id: 'a', text: 'A' },
+          { id: 'b', text: 'B' },
+        ],
+        correctOptionId: 'a',
+      },
+      explanation: '',
+      tips: '  Mẹo ban đầu  ',
+    },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.tips, 'Mẹo ban đầu');
+
+  // 1. Update tips to a new value
+  const updated = await apiFetch<{ id: string; tips?: string }>(
+    `/api/questions/${created.data.id}`,
+    {
+      method: 'PUT',
+      token: masterToken,
+      body: {
+        tips: '  Mẹo đã chỉnh sửa  ',
+      },
+    }
+  );
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.tips, 'Mẹo đã chỉnh sửa');
+
+  // 2. Partial update without tips preserves existing tips
+  const partial = await apiFetch<{ id: string; tips?: string }>(
+    `/api/questions/${created.data.id}`,
+    {
+      method: 'PUT',
+      token: masterToken,
+      body: {
+        explanation: 'Cập nhật giải thích',
+      },
+    }
+  );
+  assert.equal(partial.status, 200);
+  assert.equal(partial.data.tips, 'Mẹo đã chỉnh sửa');
+
+  // 3. Clearing tips with empty string removes tips cleanly
+  const cleared = await apiFetch<{ id: string; tips?: string }>(
+    `/api/questions/${created.data.id}`,
+    {
+      method: 'PUT',
+      token: masterToken,
+      body: {
+        tips: '   ',
+      },
+    }
+  );
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.tips, undefined);
+
+  const boot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(boot.status, 200);
+  const reloaded = boot.data.questions.find((q) => q.id === created.data.id);
+  assert.ok(reloaded);
+  assert.equal(reloaded.tips, undefined);
+
+  const del = await apiFetch<{ ok: boolean }>(`/api/questions/${created.data.id}`, {
+    method: 'DELETE',
+    token: masterToken,
+  });
+  assert.equal(del.status, 200);
+});
+
 
 
 

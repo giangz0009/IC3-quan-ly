@@ -319,7 +319,7 @@ export default function App() {
 
   const permissions = getTeacherPermissions(teacher.role);
   const visibleNavItems = NAV_ITEMS.filter((item) => {
-    if (item.id === 'teachers') return permissions.canManageTeachers;
+    if (item.id === 'teachers') return permissions.canViewTeachers;
     if (item.id === 'battle') return permissions.canHostBattle;
     if (item.id === 'supabase') return permissions.canManageSupabase;
     return true;
@@ -630,13 +630,13 @@ export default function App() {
                   onRefresh={refreshData}
                   onNotify={notify}
                   onOpenTeachersTab={
-                    permissions.canManageTeachers
+                    permissions.canViewTeachers
                       ? () => setActiveTab('teachers')
                       : undefined
                   }
                 />
               )}
-              {effectiveTab === 'teachers' && permissions.canManageTeachers && (
+              {effectiveTab === 'teachers' && permissions.canViewTeachers && (
                 <TeacherManagementView
                   db={db}
                   currentTeacher={teacher}
@@ -688,6 +688,7 @@ export default function App() {
               {effectiveTab === 'supabase' && permissions.canManageSupabase && (
                 <SupabaseView
                   db={db}
+                  canManageTeachers={permissions.canManageTeachers}
                   loading={isFetchingData}
                   onRefresh={refreshData}
                   onNotify={notify}

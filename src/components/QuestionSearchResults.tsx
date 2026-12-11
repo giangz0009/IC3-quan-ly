@@ -339,7 +339,21 @@ export const QuestionSearchResults: React.FC<QuestionSearchResultsProps> = ({
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     Giải thích đáp án
                   </div>
-                  <ExplanationContent content={q.explanation} compact />
+                  <ExplanationContent content={q.explanation} compact collapsible />
+                </div>
+              )}
+
+              {q.tips?.trim() && (
+                <div
+                  data-testid={`question-search-tips-${q.id}`}
+                  className="rounded-lg border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 space-y-1"
+                >
+                  <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    Mẹo ghi nhớ
+                  </div>
+                  <div className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                    {q.tips.trim()}
+                  </div>
                 </div>
               )}
             </article>
