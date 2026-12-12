@@ -19,7 +19,7 @@
 
 ## 2. Mô tả Nghiệp vụ & Giao diện
 
-Tab **Thi đấu Realtime** là phòng điều khiển cho phép giáo viên thuộc nhóm **GV Chuyên môn (`teacher_lv2`)** và **Giáo viên Master (`master`)** tổ chức giải đấu tốc độ cho **bất kỳ lớp nào trên tất cả các trường** trong hệ thống *(tài khoản **GV Giảng dạy `teacher_lv1`** không thấy tab này và bị chặn `403` trên toàn bộ API `/api/battle-*`)*:
+Tab **Thi đấu Realtime** là phòng điều khiển chỉ dành cho **Giáo viên Master (`master`)** tổ chức giải đấu tốc độ cho **bất kỳ lớp nào trên tất cả các trường** trong hệ thống *(tài khoản **GV Giảng dạy `teacher_lv1`** và **GV Chuyên môn `teacher_lv2`** không thấy tab này và bị chặn `403` trên toàn bộ API `/api/battle-*`)*:
 
 ### 2.1. Công tắc Tổng & Cấu hình Luật (`ClassBattleConfig`)
 - **Nút Thi đấu Học sinh (ĐANG BẬT / ĐANG KHÓA):** Lưu nhanh cờ `isEnabled` để mở hoặc khóa nút vào đấu trường bên ứng dụng học sinh.
@@ -46,7 +46,7 @@ Tab **Thi đấu Realtime** là phòng điều khiển cho phép giáo viên thu
 
 ## 3. Quy tắc & Ràng buộc Xử lý
 
-1. **Phân quyền tổ chức (`requireRoles('teacher_lv2', 'master')`):** Tài khoản `teacher_lv1` bị ẩn tab trên giao diện và bị chặn `403 Forbidden` ở mọi route `/api/battle-configs/:classId` và `/api/battle-rooms*`.
+1. **Phân quyền tổ chức (`requireRoles('master')`):** Tài khoản `teacher_lv1` và `teacher_lv2` bị ẩn tab trên giao diện và bị chặn `403 Forbidden` ở mọi route `/api/battle-configs/:classId` và `/api/battle-rooms*`.
 2. **Quy tắc xếp hạng (`rankBattleParticipants`):**
    - Sắp xếp theo: `score` giảm dần → `durationSeconds` tăng dần → `correctCount` giảm dần.
    - Các học sinh có `rank <= topRewardCount` được gán `rewardedBreakMinutes = config.breakRewardMinutes`, các hạng sau nhận `0`.
@@ -70,5 +70,6 @@ Tab **Thi đấu Realtime** là phòng điều khiển cho phép giáo viên thu
 - **2026-12-02:** Cập nhật cách tính điểm trong phòng thi đấu (`calculateIC3Score`) sang `số câu đúng × 10` (mỗi câu đúng 10 điểm).
 - **2026-11-24 / 2026-11-23:** Chuyển toàn bộ cấu hình giải đấu và điều phối phòng đấu sang lưu trực tiếp trên 4 bảng Supabase qua `server/app.ts` + `server/supabaseStore.ts`.
 - **2026-11-21 (Modal Box Cấu hình Thi đấu):** Chuyển form *Cấu hình Luật & Bộ đề Thi đấu* sang Modal Box qua nút **Chỉnh sửa Cấu hình**, hiển thị thẻ tóm tắt thông số trận đấu trên giao diện chính.
-- **2026-11-21:** Mở phạm vi tổ chức Thi đấu cho mọi lớp trên tất cả các trường; giới hạn quyền tổ chức cho **GV Chuyên môn (LV2)** và **Giáo viên Master** (chặn LV1 cả UI lẫn API).
+- **2026-12-12:** Giới hạn quyền tổ chức Thi đấu Realtime chỉ còn dành cho **Giáo viên Master (`master`)**; ẩn tab và chặn `403` đối với cả `teacher_lv1` và `teacher_lv2`.
+- **2026-11-21:** Mở phạm vi tổ chức Thi đấu cho mọi lớp trên tất cả các trường.
 - **2026-11-20:** Rà soát và tài liệu hóa toàn bộ vòng đời phòng thi đấu, luật Combo/Khiên/Debuff và giới hạn đồng bộ Realtime hiện tại.

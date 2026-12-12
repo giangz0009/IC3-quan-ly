@@ -233,7 +233,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       GV Chuyên môn (LV2)
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Toàn quyền học vụ, Thi đấu & Supabase · Chỉ xem Giáo viên
+                      Toàn quyền học vụ (Trường, Đề, Bài tập) · Chỉ xem Giáo viên
                     </div>
                   </div>
                   <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">

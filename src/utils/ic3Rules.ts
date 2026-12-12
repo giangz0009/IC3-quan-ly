@@ -1494,6 +1494,46 @@ export function shouldUploadQuestionImageOnSave(input: {
   return true;
 }
 
+export interface QuestionImageRemovePlan {
+  clearDraftOnly: boolean;
+  storageUrlsToDelete: string[];
+  shouldSyncDb: boolean;
+}
+
+/**
+ * Xác định hành động khi giáo viên bấm "Xóa ảnh" trên ảnh minh họa / ảnh Hotspot:
+ * - Nếu chỉ mới có bản nháp cục bộ (chưa có URL đã lưu): chỉ gỡ bản nháp, không đụng Storage hay DB.
+ * - Nếu đã có ảnh lưu trên Supabase Storage: trả về danh sách URL cần xóa khỏi Storage và đồng bộ DB.
+ */
+export function resolveQuestionImageRemovePlan(input: {
+  savedImageUrl?: string | null;
+  hasPendingDraft: boolean;
+  hasStorageBackend: boolean;
+  persistedQuestionId?: string | null;
+}): QuestionImageRemovePlan {
+  const cleanSavedUrl = (input.savedImageUrl || '').trim();
+  if (!cleanSavedUrl) {
+    return {
+      clearDraftOnly: input.hasPendingDraft,
+      storageUrlsToDelete: [],
+      shouldSyncDb: false,
+    };
+  }
+  const hasStoragePath = Boolean(extractHotspotStoragePathFromUrl(cleanSavedUrl));
+  if (!hasStoragePath || !input.hasStorageBackend) {
+    return {
+      clearDraftOnly: false,
+      storageUrlsToDelete: [],
+      shouldSyncDb: false,
+    };
+  }
+  return {
+    clearDraftOnly: false,
+    storageUrlsToDelete: [cleanSavedUrl],
+    shouldSyncDb: Boolean(input.persistedQuestionId),
+  };
+}
+
 /**
  * Tách đường dẫn file trong Supabase Storage bucket từ URL công khai (hoặc signed URL).
  * Trả về null nếu URL là Data URL, Blob URL, rỗng hoặc không thuộc bucket chỉ định.
@@ -1855,7 +1895,7 @@ export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, TeacherPermissions> = {
     label: 'Giáo viên Chuyên môn (LV2)',
     shortLabel: 'GV Chuyên môn (LV2)',
     description:
-      'Toàn quyền quản trị Trường/Lớp/Học sinh, Ngân hàng câu hỏi & Bộ đề, Giao bài tập, Thi đấu Realtime và cấu hình Supabase. Chỉ xem danh sách Giáo viên (không sửa/xóa).',
+      'Toàn quyền quản trị Trường/Lớp/Học sinh, Ngân hàng câu hỏi & Bộ đề, Giao bài tập lớp và Báo cáo. Chỉ xem danh sách Giáo viên; không có quyền Thi đấu Realtime và Kết nối Supabase.',
     canAccessAllSchools: true,
     canManageSchools: true,
     canManageClassesAndStudents: true,
@@ -1863,8 +1903,8 @@ export const ADMIN_ROLE_PERMISSIONS: Record<AdminRole, TeacherPermissions> = {
     canManageTeachers: false,
     canEditQuestionBank: true,
     canAssignClassTasks: true,
-    canHostBattle: true,
-    canManageSupabase: true,
+    canHostBattle: false,
+    canManageSupabase: false,
   },
   master: {
     role: 'master',
@@ -1939,7 +1979,7 @@ export function getTeacherPermissionDetails(
       label: 'Tổ chức & Điều phối Thi đấu Realtime',
       description: perms.canHostBattle
         ? 'Bật chế độ thi đấu theo lớp, cấu hình thẻ kỹ năng và điều khiển phòng thi đấu trực tiếp.'
-        : 'Không có quyền — Tài khoản LV1 không thể mở hoặc điều khiển phòng Thi đấu Realtime.',
+        : 'Không có quyền — Chỉ dành cho Giáo viên Master; tài khoản LV1 và LV2 không thể mở hoặc điều khiển phòng Thi đấu Realtime.',
       allowed: perms.canHostBattle,
     },
     {
@@ -1947,7 +1987,7 @@ export function getTeacherPermissionDetails(
       label: 'Kết nối & Đồng bộ CSDL Supabase',
       description: perms.canManageSupabase
         ? 'Kiểm tra lược đồ 17 bảng, sao chép SQL và đồng bộ dữ liệu học vụ với Supabase.'
-        : 'Không có quyền — Chỉ dành cho Giáo viên LV2 và Master.',
+        : 'Không có quyền — Chỉ dành cho Giáo viên Master; tài khoản LV1 và LV2 không thể kết nối hoặc đồng bộ Supabase.',
       allowed: perms.canManageSupabase,
     },
     {
@@ -5360,6 +5400,11 @@ export type ExplanationBlock =
       lines: ExplanationInlineSegment[][];
     }
   | {
+      type: 'list';
+      ordered: boolean;
+      items: ExplanationInlineSegment[][];
+    }
+  | {
       type: 'image';
       alt: string;
       url: string;
@@ -5412,6 +5457,7 @@ function sanitizeExplanationAlt(alt: string): string {
 /**
  * Chuẩn hóa & lọc an toàn nội dung giải thích:
  * - Chỉ giữ lại 3 thẻ định dạng chữ: <b>...</b>, <i>...</i>, <u>...</u> (quy đổi từ <strong>, <em>, <ins>)
+ * - Chỉ giữ lại thẻ danh sách đầu dòng <ul>/<ol>/<li> (không giữ thuộc tính)
  * - Chỉ giữ lại token ảnh ![alt](url) có URL hợp lệ
  * - Loại bỏ thẻ HTML/script nguy hiểm, giữ nguyên ký tự so sánh như "a < b"
  */
@@ -5425,11 +5471,11 @@ export function sanitizeExplanationContent(
   // Loại bỏ hoàn toàn khối script / style nếu có
   text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
 
-  // Quy đổi <br> và thẻ đóng dòng cơ bản thành xuống dòng
+  // Quy đổi <br> và thẻ đóng đoạn cơ bản thành xuống dòng (giữ lại </li> cho danh sách)
   text = text.replace(/<br\s*\/?>/gi, '\n');
-  text = text.replace(/<\/(?:div|p|li)>/gi, '\n');
+  text = text.replace(/<\/(?:div|p)>/gi, '\n');
 
-  // Chuẩn hóa chỉ 3 thẻ cho phép <b>, <i>, <u>; loại bỏ mọi thẻ HTML khác nhưng giữ dấu < toán học
+  // Chuẩn hóa các thẻ cho phép <b>, <i>, <u>, <ul>, <ol>, <li>; loại bỏ mọi thẻ HTML khác nhưng giữ dấu < toán học
   text = text.replace(
     /<(\/?)([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>/g,
     (_full, slash: string, rawTag: string) => {
@@ -5438,9 +5484,24 @@ export function sanitizeExplanationContent(
       if (tag === 'b' || tag === 'strong') return `<${close}b>`;
       if (tag === 'i' || tag === 'em') return `<${close}i>`;
       if (tag === 'u' || tag === 'ins') return `<${close}u>`;
+      if (tag === 'ul') return `<${close}ul>`;
+      if (tag === 'ol') return `<${close}ol>`;
+      if (tag === 'li') return `<${close}li>`;
       return '';
     }
   );
+
+  // Dọn các mục danh sách rỗng và khoảng trắng thừa giữa <ul>/<ol>/<li>
+  text = text.replace(/<li>([\s\S]*?)<\/li>/gi, (_full, inner: string) => {
+    const cleanInner = inner.replace(/^\s+|\s+$/g, '').replace(/\n+/g, ' ');
+    const plain = cleanInner.replace(/<\/?(?:b|i|u)>/g, '').trim();
+    return plain ? `<li>${cleanInner}</li>` : '';
+  });
+  text = text
+    .replace(/<(ul|ol)>\s+/gi, '<$1>')
+    .replace(/\s+<\/(ul|ol)>/gi, '</$1>')
+    .replace(/<\/li>\s+<li/gi, '</li><li')
+    .replace(/<(ul|ol)>\s*<\/\1>/gi, '');
 
   // Kiểm tra URL của mọi ảnh ![alt](url)
   text = text.replace(
@@ -5615,7 +5676,7 @@ export function replaceExplanationImageUrls(
 }
 
 /**
- * Phân tích chuỗi explanation thành các khối văn bản (từng dòng + inline segments) và khối hình ảnh.
+ * Phân tích chuỗi explanation thành các khối văn bản (từng dòng + inline segments), khối danh sách (<ul>/<ol>) và khối hình ảnh.
  */
 export function parseExplanationBlocks(
   raw: string | null | undefined,
@@ -5629,16 +5690,49 @@ export function parseExplanationBlocks(
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  const pushTextChunk = (chunk: string) => {
-    const trimmed = chunk.replace(/^\n+|\n+$/g, '');
+  const pushPlainTextPart = (part: string) => {
+    const trimmed = part.replace(/^\n+|\n+$/g, '');
     if (!trimmed) return;
     const lines = trimmed.split('\n').map((l) => parseExplanationInlineSegments(l));
     blocks.push({ type: 'text', lines });
   };
 
+  const pushTextAndListChunk = (chunk: string) => {
+    const listRegex = /(<(ul|ol)>[\s\S]*?<\/\2>)/gi;
+    let cursor = 0;
+    let listMatch: RegExpExecArray | null;
+
+    while ((listMatch = listRegex.exec(chunk)) !== null) {
+      if (listMatch.index > cursor) {
+        pushPlainTextPart(chunk.slice(cursor, listMatch.index));
+      }
+      const listHtml = listMatch[1];
+      const ordered = listMatch[2].toLowerCase() === 'ol';
+      const items: ExplanationInlineSegment[][] = [];
+      const itemRegex = /<li>([\s\S]*?)<\/li>/gi;
+      let itemMatch: RegExpExecArray | null;
+      while ((itemMatch = itemRegex.exec(listHtml)) !== null) {
+        const segs = parseExplanationInlineSegments(
+          itemMatch[1].replace(/\n+/g, ' ').trim()
+        );
+        if (segs.length > 0) {
+          items.push(segs);
+        }
+      }
+      if (items.length > 0) {
+        blocks.push({ type: 'list', ordered, items });
+      }
+      cursor = listMatch.index + listMatch[0].length;
+    }
+
+    if (cursor < chunk.length) {
+      pushPlainTextPart(chunk.slice(cursor));
+    }
+  };
+
   while ((match = regex.exec(clean)) !== null) {
     if (match.index > lastIndex) {
-      pushTextChunk(clean.slice(lastIndex, match.index));
+      pushTextAndListChunk(clean.slice(lastIndex, match.index));
     }
     const url = match[2].trim();
     if (isSafeExplanationImageUrl(url, options)) {
@@ -5652,21 +5746,55 @@ export function parseExplanationBlocks(
   }
 
   if (lastIndex < clean.length) {
-    pushTextChunk(clean.slice(lastIndex));
+    pushTextAndListChunk(clean.slice(lastIndex));
   }
 
   return blocks;
 }
 
 /**
- * Trích xuất văn bản thuần từ nội dung giải thích (bỏ thẻ <b>/<i>/<u> và mã ảnh).
+ * Trích xuất văn bản thuần từ nội dung giải thích (bỏ thẻ <b>/<i>/<u>, giữ gạch đầu dòng/số thứ tự danh sách và bỏ mã ảnh).
  */
 export function extractExplanationPlainText(raw: string | null | undefined): string {
   const clean = sanitizeExplanationContent(raw);
   if (!clean) return '';
-  return clean
-    .replace(EXPLANATION_IMAGE_TOKEN_REGEX, '')
-    .replace(/<\/?(?:b|i|u)>/g, '')
+  const withoutImages = clean.replace(EXPLANATION_IMAGE_TOKEN_REGEX, '');
+  const listRegex = /<(ul|ol)>([\s\S]*?)<\/\1>/gi;
+  let result = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = listRegex.exec(withoutImages)) !== null) {
+    result += withoutImages.slice(lastIndex, match.index);
+
+    const isOrdered = match[1].toLowerCase() === 'ol';
+    const items: string[] = [];
+    const itemRegex = /<li>([\s\S]*?)<\/li>/gi;
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRegex.exec(match[2])) !== null) {
+      const text = itemMatch[1].replace(/<\/?(?:b|i|u)>/g, '').trim();
+      if (text) {
+        items.push(isOrdered ? `${items.length + 1}. ${text}` : `• ${text}`);
+      }
+    }
+
+    if (items.length > 0) {
+      if (result && !result.endsWith('\n')) {
+        result += '\n';
+      }
+      result += items.join('\n');
+      const nextChar = withoutImages[match.index + match[0].length];
+      if (nextChar && nextChar !== '\n') {
+        result += '\n';
+      }
+    }
+
+    lastIndex = match.index + match[0].length;
+  }
+
+  result += withoutImages.slice(lastIndex);
+  return result
+    .replace(/<\/?(?:b|i|u|ul|ol|li)>/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -5797,6 +5925,745 @@ export function resolveUpdatedQuestionTips(
   }
   return existingTips?.trim() || undefined;
 }
+
+const CLIPBOARD_VOID_TAGS = new Set([
+  'br',
+  'hr',
+  'img',
+  'meta',
+  'link',
+  'input',
+  'wbr',
+  'col',
+  'area',
+  'base',
+  'embed',
+  'param',
+  'source',
+  'track',
+]);
+
+const CLIPBOARD_LINE_BLOCK_TAGS = new Set([
+  'p',
+  'div',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'tr',
+  'blockquote',
+  'pre',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'aside',
+]);
+
+const CLIPBOARD_BOLD_TAGS = new Set([
+  'b',
+  'strong',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'th',
+]);
+
+const CLIPBOARD_ITALIC_TAGS = new Set(['i', 'em', 'cite', 'var', 'dfn']);
+const CLIPBOARD_UNDERLINE_TAGS = new Set(['u', 'ins']);
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: '\u00A0',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  ndash: '–',
+  mdash: '—',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  bull: '•',
+  hellip: '…',
+};
+
+function decodeClipboardHtmlEntities(input: string): string {
+  return input.replace(
+    /&([a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);/g,
+    (full, entity: string) => {
+      if (entity.startsWith('#x') || entity.startsWith('#X')) {
+        const code = Number.parseInt(entity.slice(2), 16);
+        if (!Number.isNaN(code) && code > 0 && code <= 0x10ffff) {
+          return String.fromCodePoint(code);
+        }
+        return full;
+      }
+      if (entity.startsWith('#')) {
+        const code = Number.parseInt(entity.slice(1), 10);
+        if (!Number.isNaN(code) && code > 0 && code <= 0x10ffff) {
+          return String.fromCodePoint(code);
+        }
+        return full;
+      }
+      const mapped = NAMED_HTML_ENTITIES[entity.toLowerCase()];
+      return mapped !== undefined ? mapped : full;
+    }
+  );
+}
+
+function parseStyleFormatOverrides(attrs: string): {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+} {
+  if (!attrs) return {};
+  const styleMatch = attrs.match(
+    /(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+  );
+  if (!styleMatch) return {};
+  const rawStyle = decodeClipboardHtmlEntities(
+    styleMatch[1] ?? styleMatch[2] ?? ''
+  );
+  if (!rawStyle) return {};
+
+  const result: { bold?: boolean; italic?: boolean; underline?: boolean } = {};
+
+  const weightMatch = rawStyle.match(/(?:^|;)\s*font-weight\s*:\s*([^;]+)/i);
+  if (weightMatch) {
+    const val = weightMatch[1]
+      .replace(/!important/gi, '')
+      .trim()
+      .toLowerCase();
+    if (
+      val === 'bold' ||
+      val === 'bolder' ||
+      (/^\d+$/.test(val) && Number(val) >= 600)
+    ) {
+      result.bold = true;
+    } else if (
+      val === 'normal' ||
+      val === 'lighter' ||
+      (/^\d+$/.test(val) && Number(val) < 600)
+    ) {
+      result.bold = false;
+    }
+  }
+
+  const italicMatch = rawStyle.match(/(?:^|;)\s*font-style\s*:\s*([^;]+)/i);
+  if (italicMatch) {
+    const val = italicMatch[1]
+      .replace(/!important/gi, '')
+      .trim()
+      .toLowerCase();
+    if (/^(?:italic|oblique)\b/.test(val)) {
+      result.italic = true;
+    } else if (/^normal\b/.test(val)) {
+      result.italic = false;
+    }
+  }
+
+  const decoMatch = rawStyle.match(
+    /(?:^|;)\s*text-decoration(?:-line)?\s*:\s*([^;]+)/i
+  );
+  if (decoMatch) {
+    const val = decoMatch[1]
+      .replace(/!important/gi, '')
+      .trim()
+      .toLowerCase();
+    if (/\bunderline\b/.test(val)) {
+      result.underline = true;
+    } else if (/^(?:none|initial|unset|revert)\b/.test(val)) {
+      result.underline = false;
+    }
+  }
+
+  return result;
+}
+
+function wrapInlineExplanationSegment(seg: ExplanationInlineSegment): string {
+  if (!seg.text) return '';
+  let out = seg.text;
+  if (seg.underline) out = `<u>${out}</u>`;
+  if (seg.italic) out = `<i>${out}</i>`;
+  if (seg.bold) out = `<b>${out}</b>`;
+  return out;
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeWordListParagraphs(html: string): string {
+  const converted = html.replace(
+    /<p\b([^>]*)>([\s\S]*?)<\/p>/gi,
+    (full, attrs: string, inner: string) => {
+      const isMsoList = /MsoListParagraph|mso-list\s*:/i.test(attrs);
+      const supportMatch =
+        /<!--\s*\[if\s+!supportLists\]\s*-->([\s\S]*?)<!--\s*\[endif\]\s*-->/i.exec(
+          inner
+        );
+      if (!isMsoList || !supportMatch) {
+        return full;
+      }
+      const rawMarker = decodeClipboardHtmlEntities(
+        supportMatch[1].replace(/<[^>]+>/g, '')
+      )
+        .replace(/\u00A0/g, ' ')
+        .trim();
+      const isOrdered = /^(?:\d+|[a-zA-Z]|[ivxlcdm]+)[.)]$/i.test(rawMarker);
+      const body = inner
+        .replace(
+          /<!--\s*\[if\s+!supportLists\]\s*-->[\s\S]*?<!--\s*\[endif\]\s*-->/gi,
+          ''
+        )
+        .trim();
+      return `<li data-word-list="${isOrdered ? 'ol' : 'ul'}">${body}</li>`;
+    }
+  );
+
+  // Gom các <li data-word-list="ul|ol"> liên tiếp vào <ul> hoặc <ol>
+  return converted.replace(
+    /(?:<li data-word-list="(ul|ol)">[\s\S]*?<\/li>\s*)+/gi,
+    (group) => {
+      const tagMatch = /<li data-word-list="(ul|ol)">/i.exec(group);
+      const listTag = tagMatch?.[1]?.toLowerCase() === 'ol' ? 'ol' : 'ul';
+      const cleanedItems = group.replace(/ data-word-list="(?:ul|ol)"/gi, '');
+      return `<${listTag}>${cleanedItems}</${listTag}>`;
+    }
+  );
+}
+
+function finalizeFormattedSegmentsLine(
+  rawLine: ExplanationInlineSegment[]
+): ExplanationInlineSegment[] {
+  const cleaned = rawLine
+    .map((seg, idx) => {
+      if (!/^ +$/.test(seg.text)) return { ...seg };
+      const left = idx > 0 ? rawLine[idx - 1] : null;
+      const right = idx < rawLine.length - 1 ? rawLine[idx + 1] : null;
+      const sameBothSides =
+        left &&
+        right &&
+        left.bold === seg.bold &&
+        right.bold === seg.bold &&
+        left.italic === seg.italic &&
+        right.italic === seg.italic &&
+        left.underline === seg.underline &&
+        right.underline === seg.underline;
+      return sameBothSides
+        ? { ...seg }
+        : { text: seg.text, bold: false, italic: false, underline: false };
+    })
+    .filter((seg) => seg.text.length > 0);
+
+  while (cleaned.length > 0) {
+    cleaned[0].text = cleaned[0].text.replace(/^ +/, '');
+    if (!cleaned[0].text) cleaned.shift();
+    else break;
+  }
+  while (cleaned.length > 0) {
+    const last = cleaned[cleaned.length - 1];
+    last.text = last.text.replace(/ +$/, '');
+    if (!last.text) cleaned.pop();
+    else break;
+  }
+
+  const merged: ExplanationInlineSegment[] = [];
+  for (const seg of cleaned) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.bold === seg.bold &&
+      prev.italic === seg.italic &&
+      prev.underline === seg.underline
+    ) {
+      prev.text += seg.text;
+    } else {
+      merged.push(seg);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Chuyển đổi HTML từ Clipboard (Word, Google Docs, trình duyệt, v.v.) thành định dạng giải thích an toàn:
+ * giữ nguyên in đậm (<b>), in nghiêng (<i>), gạch dưới (<u>), danh sách đầu dòng (<ul>/<ol>) và ngắt dòng;
+ * loại bỏ CSS rác, script và thẻ nguy hiểm.
+ */
+export function convertClipboardHtmlToExplanation(
+  rawHtml: string | null | undefined
+): string {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+
+  let html = rawHtml.replace(/\r\n?/g, '\n');
+
+  const startFragMatch = /<!--\s*StartFragment\s*-->/i.exec(html);
+  const endFragMatch = /<!--\s*EndFragment\s*-->/i.exec(html);
+  if (
+    startFragMatch &&
+    endFragMatch &&
+    endFragMatch.index > startFragMatch.index + startFragMatch[0].length
+  ) {
+    html = html.slice(
+      startFragMatch.index + startFragMatch[0].length,
+      endFragMatch.index
+    );
+  }
+
+  // Chuyển đổi danh sách MsoListParagraph của Microsoft Word trước khi xóa HTML comments
+  html = normalizeWordListParagraphs(html);
+
+  // Loại bỏ hoàn toàn head, style, script, xml, svg và comment Word
+  html = html.replace(
+    /<(head|style|script|noscript|template|svg|xml|title|object|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    ''
+  );
+  html = html.replace(/<!--[\s\S]*?-->/g, '');
+  html = html.replace(/<!\[if[\s\S]*?<!\[endif\]>/gi, '');
+  html = html.replace(/<!DOCTYPE[^>]*>/gi, '');
+
+  type Token =
+    | { kind: 'newline' }
+    | { kind: 'list_item'; ordered: boolean }
+    | { kind: 'list_end' }
+    | {
+        kind: 'text';
+        text: string;
+        bold: boolean;
+        italic: boolean;
+        underline: boolean;
+      };
+
+  interface StackFrame {
+    tag: string;
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
+    isBlock: boolean;
+    isPre: boolean;
+    isListContainer: boolean;
+    isListItem: boolean;
+  }
+
+  const tokens: Token[] = [];
+  const stack: StackFrame[] = [];
+  const listTypeStack: Array<'ul' | 'ol'> = [];
+  let listItemDepth = 0;
+
+  const getCurrentFrame = () =>
+    stack[stack.length - 1] ?? {
+      tag: 'root',
+      bold: false,
+      italic: false,
+      underline: false,
+      isBlock: false,
+      isPre: false,
+      isListContainer: false,
+      isListItem: false,
+    };
+
+  const pushTextChunk = (rawChunk: string) => {
+    if (!rawChunk) return;
+    if (listTypeStack.length > 0 && listItemDepth === 0) {
+      // Bỏ qua khoảng trắng/thụt dòng giữa <ul> và <li> hoặc </li> và <li>
+      if (/^[ \t\n]+$/.test(rawChunk)) return;
+    }
+    const frame = getCurrentFrame();
+    if (!frame.isPre) {
+      if (/^[ \t\n]+$/.test(rawChunk)) {
+        const prev = tokens[tokens.length - 1];
+        if (
+          rawChunk.includes('\n') &&
+          (!prev || prev.kind === 'newline' || prev.kind === 'list_item' || prev.kind === 'list_end')
+        ) {
+          return;
+        }
+        if (prev && prev.kind === 'text' && prev.text.endsWith(' ')) {
+          return;
+        }
+        if (!prev || prev.kind === 'newline' || prev.kind === 'list_item' || prev.kind === 'list_end') {
+          return;
+        }
+        tokens.push({
+          kind: 'text',
+          text: ' ',
+          bold: frame.bold,
+          italic: frame.italic,
+          underline: frame.underline,
+        });
+        return;
+      }
+
+      const collapsed = rawChunk.replace(/[ \t\n]+/g, ' ');
+      const decoded = decodeClipboardHtmlEntities(collapsed).replace(
+        /\u00A0/g,
+        ' '
+      );
+      const prev = tokens[tokens.length - 1];
+      let finalStr = decoded;
+      if (!prev || prev.kind === 'newline' || prev.kind === 'list_item' || prev.kind === 'list_end') {
+        finalStr = finalStr.replace(/^ +/, '');
+        if (!finalStr && decoded.includes(' ') && listItemDepth === 0) {
+          // Giữ lại khoảng trắng đơn của đoạn trống như <p>&nbsp;</p> để bảo toàn dòng trống
+          finalStr = ' ';
+        }
+      }
+      if (!finalStr) return;
+      tokens.push({
+        kind: 'text',
+        text: finalStr,
+        bold: frame.bold,
+        italic: frame.italic,
+        underline: frame.underline,
+      });
+      return;
+    }
+
+    const decodedPre = decodeClipboardHtmlEntities(rawChunk).replace(
+      /\u00A0/g,
+      ' '
+    );
+    const parts = decodedPre.split('\n');
+    parts.forEach((part, idx) => {
+      if (idx > 0 && listItemDepth === 0) tokens.push({ kind: 'newline' });
+      else if (idx > 0) {
+        tokens.push({
+          kind: 'text',
+          text: ' ',
+          bold: false,
+          italic: false,
+          underline: false,
+        });
+      }
+      if (part) {
+        tokens.push({
+          kind: 'text',
+          text: part,
+          bold: frame.bold,
+          italic: frame.italic,
+          underline: frame.underline,
+        });
+      }
+    });
+  };
+
+  const tagRegex =
+    /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?)\s*(\/?)>/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tagRegex.exec(html)) !== null) {
+    if (match.index > lastIdx) {
+      pushTextChunk(html.slice(lastIdx, match.index));
+    }
+
+    const isClose = match[1] === '/';
+    const tag = match[2].toLowerCase();
+    const attrs = match[3] || '';
+    const isSelfClosing = match[4] === '/';
+
+    if (isClose) {
+      let foundIdx = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag === tag) {
+          foundIdx = i;
+          break;
+        }
+      }
+      if (foundIdx !== -1) {
+        const popped = stack.splice(foundIdx);
+        for (let pIdx = popped.length - 1; pIdx >= 0; pIdx -= 1) {
+          const frame = popped[pIdx];
+          if (frame.isListItem) {
+            listItemDepth = Math.max(0, listItemDepth - 1);
+          } else if (frame.isListContainer) {
+            listTypeStack.pop();
+            if (listTypeStack.length === 0) {
+              const prev = tokens[tokens.length - 1];
+              if (prev && prev.kind !== 'list_end' && prev.kind !== 'newline') {
+                tokens.push({ kind: 'list_end' });
+              }
+            }
+          } else if (frame.isBlock && listItemDepth === 0) {
+            const prev = tokens[tokens.length - 1];
+            if (prev && prev.kind !== 'newline' && prev.kind !== 'list_end') {
+              tokens.push({ kind: 'newline' });
+            }
+          }
+        }
+      }
+    } else if (CLIPBOARD_VOID_TAGS.has(tag)) {
+      if (tag === 'br' || tag === 'hr') {
+        if (listItemDepth === 0) {
+          tokens.push({ kind: 'newline' });
+        } else {
+          const prev = tokens[tokens.length - 1];
+          if (prev && prev.kind === 'text' && !/\s$/.test(prev.text)) {
+            tokens.push({
+              kind: 'text',
+              text: ' ',
+              bold: false,
+              italic: false,
+              underline: false,
+            });
+          }
+        }
+      }
+    } else if (!isSelfClosing) {
+      const parent = getCurrentFrame();
+      const styleOverrides = parseStyleFormatOverrides(attrs);
+      const nextBold =
+        styleOverrides.bold !== undefined
+          ? styleOverrides.bold
+          : parent.bold || CLIPBOARD_BOLD_TAGS.has(tag);
+      const nextItalic =
+        styleOverrides.italic !== undefined
+          ? styleOverrides.italic
+          : parent.italic || CLIPBOARD_ITALIC_TAGS.has(tag);
+      const nextUnderline =
+        styleOverrides.underline !== undefined
+          ? styleOverrides.underline
+          : parent.underline || CLIPBOARD_UNDERLINE_TAGS.has(tag);
+      const isListContainer = tag === 'ul' || tag === 'ol';
+      const isListItem = tag === 'li';
+      const isBlock =
+        !isListItem &&
+        !isListContainer &&
+        CLIPBOARD_LINE_BLOCK_TAGS.has(tag);
+      const isPre = parent.isPre || tag === 'pre';
+
+      if (isListContainer) {
+        if (listTypeStack.length === 0) {
+          const prev = tokens[tokens.length - 1];
+          if (prev && prev.kind !== 'newline' && prev.kind !== 'list_end') {
+            tokens.push({ kind: 'newline' });
+          }
+        }
+        listTypeStack.push(tag === 'ol' ? 'ol' : 'ul');
+      } else if (isListItem) {
+        const ordered = listTypeStack[listTypeStack.length - 1] === 'ol';
+        tokens.push({ kind: 'list_item', ordered });
+        listItemDepth += 1;
+      } else if (isBlock) {
+        if (listItemDepth === 0) {
+          const prev = tokens[tokens.length - 1];
+          if (prev && prev.kind !== 'newline' && prev.kind !== 'list_end') {
+            tokens.push({ kind: 'newline' });
+          }
+        } else {
+          // Đoạn <p>/<div> bên trong <li>: ngăn các đoạn dính chữ vào nhau mà không tách khỏi <li>
+          const prev = tokens[tokens.length - 1];
+          if (prev && prev.kind === 'text' && !/\s$/.test(prev.text)) {
+            tokens.push({
+              kind: 'text',
+              text: ' ',
+              bold: false,
+              italic: false,
+              underline: false,
+            });
+          }
+        }
+      } else if (tag === 'td' || tag === 'th') {
+        const prev = tokens[tokens.length - 1];
+        if (
+          prev &&
+          prev.kind === 'text' &&
+          !/\s$/.test(prev.text)
+        ) {
+          tokens.push({
+            kind: 'text',
+            text: ' ',
+            bold: false,
+            italic: false,
+            underline: false,
+          });
+        }
+      }
+
+      stack.push({
+        tag,
+        bold: nextBold,
+        italic: nextItalic,
+        underline: nextUnderline,
+        isBlock,
+        isPre,
+        isListContainer,
+        isListItem,
+      });
+    }
+
+    lastIdx = match.index + match[0].length;
+  }
+
+  if (lastIdx < html.length) {
+    pushTextChunk(html.slice(lastIdx));
+  }
+
+  // Biến đổi tokens thành các dòng văn bản và cụm danh sách (<ul> / <ol>)
+  type OutBlock =
+    | { kind: 'line'; segments: ExplanationInlineSegment[] }
+    | { kind: 'list_item'; ordered: boolean; segments: ExplanationInlineSegment[] };
+
+  const outBlocks: OutBlock[] = [];
+  let currentSegments: ExplanationInlineSegment[] | null = null;
+  let currentListOrdered: boolean | null = null;
+
+  const ensureLineTarget = () => {
+    if (!currentSegments) {
+      currentSegments = [];
+      currentListOrdered = null;
+      outBlocks.push({ kind: 'line', segments: currentSegments });
+    }
+  };
+
+  for (const tok of tokens) {
+    if (tok.kind === 'newline') {
+      if (!currentSegments) {
+        outBlocks.push({ kind: 'line', segments: [] });
+      } else {
+        currentSegments = null;
+        currentListOrdered = null;
+      }
+      continue;
+    }
+    if (tok.kind === 'list_end') {
+      currentSegments = null;
+      currentListOrdered = null;
+      continue;
+    }
+    if (tok.kind === 'list_item') {
+      currentSegments = [];
+      currentListOrdered = tok.ordered;
+      outBlocks.push({
+        kind: 'list_item',
+        ordered: tok.ordered,
+        segments: currentSegments,
+      });
+      continue;
+    }
+
+    if (!currentSegments) {
+      if (currentListOrdered !== null) {
+        currentSegments = [];
+        outBlocks.push({
+          kind: 'list_item',
+          ordered: currentListOrdered,
+          segments: currentSegments,
+        });
+      } else {
+        ensureLineTarget();
+      }
+    }
+
+    const target = currentSegments!;
+    const prev = target[target.length - 1];
+    if (
+      prev &&
+      prev.bold === tok.bold &&
+      prev.italic === tok.italic &&
+      prev.underline === tok.underline
+    ) {
+      prev.text += tok.text;
+    } else {
+      target.push({
+        text: tok.text,
+        bold: tok.bold,
+        italic: tok.italic,
+        underline: tok.underline,
+      });
+    }
+  }
+
+  // Gom các list_item liên tiếp cùng kiểu thành <ul>/<ol>
+  const outputLines: string[] = [];
+  let idx = 0;
+  while (idx < outBlocks.length) {
+    const blk = outBlocks[idx];
+    if (blk.kind === 'line') {
+      const cleaned = finalizeFormattedSegmentsLine(blk.segments);
+      outputLines.push(
+        cleaned.map((seg) => wrapInlineExplanationSegment(seg)).join('')
+      );
+      idx += 1;
+      continue;
+    }
+
+    const ordered = blk.ordered;
+    const itemHtmls: string[] = [];
+    while (
+      idx < outBlocks.length &&
+      outBlocks[idx].kind === 'list_item' &&
+      (outBlocks[idx] as Extract<OutBlock, { kind: 'list_item' }>).ordered === ordered
+    ) {
+      const itemBlk = outBlocks[idx] as Extract<OutBlock, { kind: 'list_item' }>;
+      const cleaned = finalizeFormattedSegmentsLine(itemBlk.segments);
+      const itemStr = cleaned
+        .map((seg) => wrapInlineExplanationSegment(seg))
+        .join('');
+      if (itemStr) {
+        itemHtmls.push(`<li>${itemStr}</li>`);
+      }
+      idx += 1;
+    }
+    if (itemHtmls.length > 0) {
+      const listTag = ordered ? 'ol' : 'ul';
+      outputLines.push(`<${listTag}>${itemHtmls.join('')}</${listTag}>`);
+    }
+  }
+
+  return sanitizeExplanationContent(outputLines.join('\n'));
+}
+
+/**
+ * Tạo chuỗi HTML an toàn (chỉ gồm <b>, <i>, <u>, <ul>, <ol>, <li>, <br> và văn bản đã escape) để chèn vào contentEditable khi dán.
+ */
+export function buildExplanationInsertHtml(
+  richText: string | null | undefined
+): string {
+  const blocks = parseExplanationBlocks(richText);
+  if (blocks.length === 0) return '';
+
+  const renderSegments = (segs: ExplanationInlineSegment[]) =>
+    segs
+      .map((seg) =>
+        wrapInlineExplanationSegment({
+          ...seg,
+          text: escapeHtmlText(seg.text),
+        })
+      )
+      .join('');
+
+  let html = '';
+  blocks.forEach((block, bIdx) => {
+    const prevBlock = bIdx > 0 ? blocks[bIdx - 1] : null;
+    if (block.type === 'text') {
+      if (prevBlock && prevBlock.type === 'text') {
+        html += '<br>';
+      }
+      html += block.lines.map((line) => renderSegments(line)).join('<br>');
+    } else if (block.type === 'list') {
+      const tag = block.ordered ? 'ol' : 'ul';
+      html += `<${tag}>${block.items
+        .map((itemSegs) => `<li>${renderSegments(itemSegs)}</li>`)
+        .join('')}</${tag}>`;
+    }
+  });
+  return html;
+}
+
 
 
 

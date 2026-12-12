@@ -208,7 +208,7 @@ app.use((req, _res, next) => {
 
 ### 4.5. Giao bài tập, Nộp bài & Thi đấu Realtime
 - **Bài tập & Nộp bài:** `PUT /api/class-tasks/:classId` *(Auth — kiểm tra `findInactiveTaskPartError()` chặn thêm mới hoặc chuyển sang Mô-đun/Nhóm/Phần kiến thức đang tạm tắt; `minScore >= 0` không giới hạn trần 1000; xóa các nhiệm vụ bị loại bỏ và dọn cascade `submissions` gắn với nhiệm vụ đã xóa trên cả Local JSON & Supabase)*, `POST /api/submissions` *(Auth)* — tự tính điểm theo công thức `correctCount * 10` (`calculateIC3Score`), đánh giá `metMinScore`, ghi **1 lần** `unlockedAt` + `expiredAt` vào `student_break_states` khi chuyển sang đạt 100% (`computeBreakUnlockState`).
-- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `POST /api/battle-rooms/:roomId/join`, `start`, `simulate-step`, `finish`, `reset` *(`teacher_lv2`, `master`)* — tính combo, khiên (`+2`), 4 debuff (`blur`, `frost`, `reverse`, `shake`), xếp hạng `rankBattleParticipants()` và cộng phút giải lao vào mốc `expiredAt` thực tế cho Top X khi kết thúc (`computeBattleBreakRewardState`).
+- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `POST /api/battle-rooms/:roomId/join`, `start`, `simulate-step`, `finish`, `reset` *(Master)* — tính combo, khiên (`+2`), 4 debuff (`blur`, `frost`, `reverse`, `shake`), xếp hạng `rankBattleParticipants()` và cộng phút giải lao vào mốc `expiredAt` thực tế cho Top X khi kết thúc (`computeBattleBreakRewardState`).
 
 ---
 

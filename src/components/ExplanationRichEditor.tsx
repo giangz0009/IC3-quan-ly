@@ -6,11 +6,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Bold, ImagePlus, Italic, Underline } from 'lucide-react';
+import { Bold, ImagePlus, Italic, List, ListOrdered, Underline } from 'lucide-react';
 import {
+  buildExplanationInsertHtml,
+  convertClipboardHtmlToExplanation,
   extractImageFileFromClipboardData,
   isSafeExplanationImageUrl,
   parseExplanationBlocks,
+  parseExplanationInlineSegments,
   sanitizeExplanationContent,
   type ExplanationInlineSegment,
 } from '../utils/ic3Rules';
@@ -122,6 +125,46 @@ function serializeElementToExplanation(root: HTMLElement): string {
     const nextUnderline =
       underline || tag === 'u' || tag === 'ins' || styleUnderline;
 
+    if (tag === 'ul' || tag === 'ol') {
+      let itemsHtml = '';
+      for (let i = 0; i < el.childNodes.length; i += 1) {
+        const child = el.childNodes[i];
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const childTag = (child as HTMLElement).tagName.toLowerCase();
+          if (childTag === 'li') {
+            let liInner = '';
+            for (let j = 0; j < child.childNodes.length; j += 1) {
+              liInner += serializeNode(
+                child.childNodes[j],
+                nextBold,
+                nextItalic,
+                nextUnderline
+              );
+            }
+            const cleanLi = liInner
+              .replace(/^\s+|\s+$/g, '')
+              .replace(/\n+/g, ' ');
+            const plain = cleanLi.replace(/<\/?(?:b|i|u)>/g, '').trim();
+            if (plain) {
+              itemsHtml += `<li>${cleanLi}</li>`;
+            }
+          } else {
+            const nested = serializeNode(
+              child,
+              nextBold,
+              nextItalic,
+              nextUnderline
+            );
+            const nestedItems = nested.match(/<li>[\s\S]*?<\/li>/gi);
+            if (nestedItems) {
+              itemsHtml += nestedItems.join('');
+            }
+          }
+        }
+      }
+      return itemsHtml ? `\n<${tag}>${itemsHtml}</${tag}>\n` : '';
+    }
+
     const isBlock = tag === 'div' || tag === 'p' || tag === 'li';
     let inner = '';
     for (let i = 0; i < el.childNodes.length; i += 1) {
@@ -145,7 +188,9 @@ function serializeElementToExplanation(root: HTMLElement): string {
     const child = root.childNodes[i];
     const isBlock =
       child.nodeType === Node.ELEMENT_NODE &&
-      ['div', 'p', 'li'].includes((child as HTMLElement).tagName.toLowerCase());
+      ['div', 'p', 'li', 'ul', 'ol'].includes(
+        (child as HTMLElement).tagName.toLowerCase()
+      );
     if (isBlock && raw.length > 0 && !raw.endsWith('\n')) {
       raw += '\n';
     }
@@ -192,6 +237,8 @@ export const ExplanationRichEditor = forwardRef<
     bold: false,
     italic: false,
     underline: false,
+    unorderedList: false,
+    orderedList: false,
   });
 
   const syncFromDom = useCallback(() => {
@@ -200,7 +247,8 @@ export const ExplanationRichEditor = forwardRef<
     const serialized = serializeElementToExplanation(el);
     lastSerializedRef.current = serialized;
     setIsEmpty(
-      parseExplanationBlocks(serialized, { allowBlobUrls: true }).length === 0
+      parseExplanationBlocks(serialized, { allowBlobUrls: true }).length === 0 &&
+        !el.querySelector('ul, ol')
     );
     onChange(serialized);
   }, [onChange]);
@@ -374,6 +422,20 @@ export const ExplanationRichEditor = forwardRef<
           el.appendChild(buildImageBlockElement(block.url, block.alt));
           return;
         }
+        if (block.type === 'list') {
+          const listEl = document.createElement(block.ordered ? 'ol' : 'ul');
+          block.items.forEach((itemSegs) => {
+            const li = document.createElement('li');
+            if (itemSegs.length === 0) {
+              li.appendChild(document.createElement('br'));
+            } else {
+              itemSegs.forEach((seg) => li.appendChild(createInlineSegmentNode(seg)));
+            }
+            listEl.appendChild(li);
+          });
+          el.appendChild(listEl);
+          return;
+        }
         for (const line of block.lines) {
           const lineDiv = document.createElement('div');
           if (line.length === 0) {
@@ -408,7 +470,8 @@ export const ExplanationRichEditor = forwardRef<
       hydrateFromValue(cleanIncoming);
       lastSerializedRef.current = cleanIncoming;
       setIsEmpty(
-        parseExplanationBlocks(cleanIncoming, { allowBlobUrls: true }).length === 0
+        parseExplanationBlocks(cleanIncoming, { allowBlobUrls: true }).length === 0 &&
+          !el.querySelector('ul, ol')
       );
     }
   }, [value, hydrateFromValue]);
@@ -418,7 +481,13 @@ export const ExplanationRichEditor = forwardRef<
     if (!el || typeof document === 'undefined') return;
     const sel = document.getSelection();
     if (!sel || !sel.anchorNode || !el.contains(sel.anchorNode)) {
-      setActiveFormats({ bold: false, italic: false, underline: false });
+      setActiveFormats({
+        bold: false,
+        italic: false,
+        underline: false,
+        unorderedList: false,
+        orderedList: false,
+      });
       return;
     }
     try {
@@ -426,6 +495,8 @@ export const ExplanationRichEditor = forwardRef<
         bold: document.queryCommandState('bold'),
         italic: document.queryCommandState('italic'),
         underline: document.queryCommandState('underline'),
+        unorderedList: document.queryCommandState('insertUnorderedList'),
+        orderedList: document.queryCommandState('insertOrderedList'),
       });
     } catch {
       // Bỏ qua nếu trình duyệt không hỗ trợ
@@ -438,11 +509,26 @@ export const ExplanationRichEditor = forwardRef<
     return () => document.removeEventListener('selectionchange', handleSelChange);
   }, [refreshFormatState]);
 
-  const applyFormatCommand = (command: 'bold' | 'italic' | 'underline') => {
+  const applyFormatCommand = (
+    command:
+      | 'bold'
+      | 'italic'
+      | 'underline'
+      | 'insertUnorderedList'
+      | 'insertOrderedList'
+  ) => {
     if (disabled) return;
     const el = editorRef.current;
     if (!el) return;
     el.focus();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
     try {
       document.execCommand(command, false);
     } catch {
@@ -489,7 +575,7 @@ export const ExplanationRichEditor = forwardRef<
         const elem = n as HTMLElement;
         return (
           elem.dataset.expImageBlock === 'true' ||
-          ['div', 'p', 'li'].includes(elem.tagName.toLowerCase())
+          ['div', 'p', 'li', 'ul', 'ol'].includes(elem.tagName.toLowerCase())
         );
       };
 
@@ -525,7 +611,8 @@ export const ExplanationRichEditor = forwardRef<
         el.appendChild(focusLine);
       } else if (
         topNode.nodeType === Node.ELEMENT_NODE &&
-        (topNode as HTMLElement).dataset.expImageBlock === 'true'
+        ((topNode as HTMLElement).dataset.expImageBlock === 'true' ||
+          ['ul', 'ol'].includes((topNode as HTMLElement).tagName.toLowerCase()))
       ) {
         topNode.parentNode?.insertBefore(imgBlock, topNode.nextSibling);
         focusLine = makeEditableLine();
@@ -603,15 +690,87 @@ export const ExplanationRichEditor = forwardRef<
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (disabled) return;
+    const rawHtml = e.clipboardData.getData('text/html');
+    const plainText = e.clipboardData.getData('text/plain');
+    const richFromHtml = rawHtml
+      ? convertClipboardHtmlToExplanation(rawHtml)
+      : '';
     const imageFile = extractImageFileFromClipboardData(e.clipboardData);
-    if (imageFile) {
+
+    // Ưu tiên dán ảnh khi clipboard thực sự là ảnh (tránh biến ảnh xem trước của Word/Excel thành file ảnh khi người dùng đang copy chữ)
+    if (imageFile && !richFromHtml && !plainText.trim()) {
       e.preventDefault();
       e.stopPropagation();
       handleFileInsert(imageFile, 'paste');
       return;
     }
 
-    const plainText = e.clipboardData.getData('text/plain');
+    const insertHtml = richFromHtml
+      ? buildExplanationInsertHtml(richFromHtml)
+      : '';
+
+    if (insertHtml) {
+      e.preventDefault();
+      e.stopPropagation();
+      let inserted = false;
+      try {
+        inserted = document.execCommand('insertHTML', false, insertHtml);
+      } catch {
+        inserted = false;
+      }
+      if (!inserted) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const frag = document.createDocumentFragment();
+          const blocks = parseExplanationBlocks(richFromHtml);
+          let lastInserted: Node | null = null;
+          blocks.forEach((blk, bIdx) => {
+            if (blk.type === 'text') {
+              if (bIdx > 0 && blocks[bIdx - 1].type === 'text') {
+                const br = document.createElement('br');
+                frag.appendChild(br);
+                lastInserted = br;
+              }
+              blk.lines.forEach((line, lIdx) => {
+                if (lIdx > 0) {
+                  const br = document.createElement('br');
+                  frag.appendChild(br);
+                  lastInserted = br;
+                }
+                line.forEach((seg) => {
+                  const node = createInlineSegmentNode(seg);
+                  frag.appendChild(node);
+                  lastInserted = node;
+                });
+              });
+            } else if (blk.type === 'list') {
+              const listEl = document.createElement(blk.ordered ? 'ol' : 'ul');
+              blk.items.forEach((itemSegs) => {
+                const li = document.createElement('li');
+                itemSegs.forEach((seg) => li.appendChild(createInlineSegmentNode(seg)));
+                listEl.appendChild(li);
+              });
+              frag.appendChild(listEl);
+              lastInserted = listEl;
+            }
+          });
+          range.insertNode(frag);
+          if (lastInserted) {
+            const after = document.createRange();
+            after.setStartAfter(lastInserted);
+            after.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(after);
+          }
+        }
+      }
+      syncFromDom();
+      refreshFormatState();
+      return;
+    }
+
     if (plainText) {
       e.preventDefault();
       e.stopPropagation();
@@ -750,6 +909,44 @@ export const ExplanationRichEditor = forwardRef<
             type="button"
             disabled={disabled}
             onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormatCommand('insertUnorderedList')}
+            aria-label="Danh sách đầu dòng"
+            aria-pressed={activeFormats.unorderedList}
+            title="Danh sách chấm đầu dòng"
+            data-testid="explanation-ul-btn"
+            className={`p-1.5 rounded text-xs transition-colors cursor-pointer disabled:opacity-50 ${
+              activeFormats.unorderedList
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormatCommand('insertOrderedList')}
+            aria-label="Danh sách đánh số"
+            aria-pressed={activeFormats.orderedList}
+            title="Danh sách đánh số (1, 2, 3)"
+            data-testid="explanation-ol-btn"
+            className={`p-1.5 rounded text-xs transition-colors cursor-pointer disabled:opacity-50 ${
+              activeFormats.orderedList
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+          </button>
+          <span
+            aria-hidden="true"
+            className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700"
+          />
+          <button
+            type="button"
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => fileInputRef.current?.click()}
             data-testid="explanation-add-image-btn"
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
@@ -760,7 +957,7 @@ export const ExplanationRichEditor = forwardRef<
         </div>
 
         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-          Ctrl+B/I/U · Ctrl+V dán ảnh trực tiếp rồi Enter viết tiếp như Word
+          Ctrl+B/I/U · Ctrl+V dán chữ giữ định dạng/danh sách hoặc dán ảnh
         </span>
       </div>
 
@@ -768,7 +965,7 @@ export const ExplanationRichEditor = forwardRef<
       <div className="relative">
         {isEmpty && (
           <div className="pointer-events-none absolute inset-x-3 top-2.5 text-sm text-slate-400 dark:text-slate-500 select-none">
-            Nhập giải thích đáp án — bôi đen để In đậm/Nghiêng/Gạch dưới, dán ảnh (Ctrl + V) ngay tại vị trí con trỏ rồi xuống dòng viết tiếp...
+            Nhập giải thích đáp án — bôi đen để In đậm/Nghiêng/Gạch dưới, tạo danh sách đầu dòng, dán ảnh (Ctrl + V) tại con trỏ...
           </div>
         )}
         <div
@@ -788,7 +985,7 @@ export const ExplanationRichEditor = forwardRef<
           onMouseUp={refreshFormatState}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          className="min-h-[128px] max-h-80 overflow-y-auto px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none break-words"
+          className="min-h-[128px] max-h-80 overflow-y-auto px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 leading-relaxed focus:outline-none break-words [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ul]:space-y-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_ol]:space-y-0.5"
         />
       </div>
 

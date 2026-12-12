@@ -833,7 +833,7 @@ export function createApp(): express.Express {
   // --- Supabase Diagnostics, Seed & Storage ---
   app.post(
     '/api/supabase/test',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -850,7 +850,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/supabase/sample',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -867,7 +867,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/supabase/seed',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client, invalidReason } = resolveSupabaseFromRequest(req);
       if (!client) {
@@ -881,9 +881,7 @@ export function createApp(): express.Express {
       const sourceDb: AdminDatabase = useSample
         ? createHashedSeedDatabase()
         : getLocalDb();
-      const result = await seedDatabaseToSupabase(client, sourceDb, {
-        skipTeachers: req.authTeacher?.role !== 'master',
-      });
+      const result = await seedDatabaseToSupabase(client, sourceDb);
       const report = await testSupabaseConnectionOnServer(client, sourceDb);
       return res.json({ ...result, report });
     })
@@ -3149,7 +3147,7 @@ export function createApp(): express.Express {
   // --- Battle Configs & Rooms ---
   app.put(
     '/api/battle-configs/:classId',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { classId } = req.params;
       const body = req.body as Partial<ClassBattleConfig>;
@@ -3211,7 +3209,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { classId } = req.body ?? {};
       const { client } = resolveSupabaseFromRequest(req);
@@ -3280,7 +3278,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms/:roomId/join',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { studentId } = req.body ?? {};
       const { client } = resolveSupabaseFromRequest(req);
@@ -3339,7 +3337,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms/:roomId/start',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -3375,7 +3373,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms/:roomId/simulate-step',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -3522,7 +3520,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms/:roomId/finish',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
@@ -3582,7 +3580,7 @@ export function createApp(): express.Express {
 
   app.post(
     '/api/battle-rooms/:roomId/reset',
-    requireRoles('teacher_lv2', 'master'),
+    requireRoles('master'),
     asyncHandler(async (req, res) => {
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {

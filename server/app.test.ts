@@ -229,7 +229,7 @@ test('bootstrap scopes teachers to lv2/master (no hashes) and enforces LV1 read-
   });
   assert.equal(lv1Teacher.status, 403);
 
-  // LV2 has full academic/Supabase access, but CANNOT mutate or sync teachers
+  // LV2 has academic CRUD & view-only teachers, but CANNOT manage teachers, Supabase, or Realtime Battle
   const lv2TeacherCreate = await apiFetch<{ error: string }>('/api/teachers', {
     method: 'POST',
     token: lv2Token,
@@ -267,12 +267,78 @@ test('bootstrap scopes teachers to lv2/master (no hashes) and enforces LV1 read-
     token: lv2Token,
   });
   assert.equal(lv2TeacherPull.status, 403);
-});
 
-test('SSRF protection blocks private Supabase URLs on test/seed endpoints (allowed for LV2 and Master)', async () => {
-  const ssrfRes = await apiFetch<{ error?: string }>('/api/supabase/test', {
+  const lv2SupabaseTest = await apiFetch<{ error: string }>('/api/supabase/test', {
     method: 'POST',
     token: lv2Token,
+  });
+  assert.equal(lv2SupabaseTest.status, 403);
+
+  const lv2SupabaseSample = await apiFetch<{ error: string }>('/api/supabase/sample', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2SupabaseSample.status, 403);
+
+  const lv2SupabaseSeed = await apiFetch<{ error: string }>('/api/supabase/seed', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2SupabaseSeed.status, 403);
+
+  const lv2BattleCfg = await apiFetch<{ error: string }>(
+    `/api/battle-configs/${firstClass.id}`,
+    {
+      method: 'PUT',
+      token: lv2Token,
+      body: { isEnabled: true, title: 'Blocked', questionSetId: 'qs1' },
+    }
+  );
+  assert.equal(lv2BattleCfg.status, 403);
+
+  const lv2BattleCreate = await apiFetch<{ error: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: lv2Token,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(lv2BattleCreate.status, 403);
+
+  const lv2BattleJoin = await apiFetch<{ error: string }>('/api/battle-rooms/room-1/join', {
+    method: 'POST',
+    token: lv2Token,
+    body: { studentId: firstStudent.id },
+  });
+  assert.equal(lv2BattleJoin.status, 403);
+
+  const lv2BattleStart = await apiFetch<{ error: string }>('/api/battle-rooms/room-1/start', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2BattleStart.status, 403);
+
+  const lv2BattleSim = await apiFetch<{ error: string }>(
+    '/api/battle-rooms/room-1/simulate-step',
+    { method: 'POST', token: lv2Token }
+  );
+  assert.equal(lv2BattleSim.status, 403);
+
+  const lv2BattleFinish = await apiFetch<{ error: string }>('/api/battle-rooms/room-1/finish', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2BattleFinish.status, 403);
+
+  const lv2BattleReset = await apiFetch<{ error: string }>('/api/battle-rooms/room-1/reset', {
+    method: 'POST',
+    token: lv2Token,
+  });
+  assert.equal(lv2BattleReset.status, 403);
+});
+
+test('SSRF protection blocks private Supabase URLs on test/seed endpoints (Master only)', async () => {
+  const ssrfRes = await apiFetch<{ error?: string }>('/api/supabase/test', {
+    method: 'POST',
+    token: masterToken,
     headers: {
       'X-Supabase-Url': 'http://127.0.0.1:54321',
       'X-Supabase-Anon-Key': 'fake-anon-key',

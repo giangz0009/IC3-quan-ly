@@ -140,6 +140,24 @@ export const ExplanationContent: React.FC<ExplanationContentProps> = ({
               );
             }
 
+            if (block.type === 'list') {
+              const ListTag = block.ordered ? 'ol' : 'ul';
+              return (
+                <ListTag
+                  key={`list-${bIdx}`}
+                  className={`${block.ordered ? 'list-decimal' : 'list-disc'} pl-5 space-y-0.5 ${
+                    compact ? 'text-xs' : 'text-xs sm:text-sm'
+                  } text-slate-700 dark:text-slate-200 leading-relaxed`}
+                >
+                  {block.items.map((itemSegs, iIdx) => (
+                    <li key={iIdx}>
+                      {itemSegs.map((seg, sIdx) => renderInlineSegment(seg, sIdx))}
+                    </li>
+                  ))}
+                </ListTag>
+              );
+            }
+
             return (
               <div
                 key={`txt-${bIdx}`}

@@ -45,6 +45,7 @@ import {
   normalizeHotspotTargets,
   removeExplanationImageUrl,
   replaceExplanationImageUrls,
+  resolveQuestionImageRemovePlan,
   sanitizeExplanationContent,
   sanitizePromptContent,
   shouldExpandExplanationByDefault,
@@ -579,80 +580,46 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setPendingIllustFile(file);
     setPendingIllustPreviewUrl(previewUrl);
 
-    if (!hasStorageBackend()) {
+    if (hasStorageBackend()) {
       setIllustUploadNote(
-        `Đã ${actionVerb} xem trước. Bấm "Lưu Câu hỏi" để đính kèm ảnh vào câu hỏi.`
+        oldUrl
+          ? 'Đã lưu bản nháp ảnh minh họa mới. Chỉ khi bấm "Lưu Câu hỏi" ảnh mới mới được tải lên Supabase Storage và thay thế ảnh cũ.'
+          : 'Đã lưu bản nháp ảnh minh họa. Ảnh chưa lưu vào dữ liệu — chỉ khi bấm "Lưu Câu hỏi" mới tải lên Supabase Storage và lưu vào cơ sở dữ liệu.'
       );
-      return;
-    }
-
-    setUploadingHotspotImage(true);
-    setSyncingStorageAction(true);
-    setIllustUploadNote(
-      oldUrl
-        ? 'Đang tải ảnh minh họa mới lên Storage và xóa ảnh cũ...'
-        : 'Đang tải ảnh minh họa lên Supabase Storage...'
-    );
-    try {
-      const uploaded = await uploadImageToStorageNow(file, 'question');
-      setPendingIllustFile(null);
-      setPendingIllustPreviewUrl('');
-      setSavedIllustImageUrl(uploaded.url);
-
-      let deletedOld = false;
-      if (oldUrl && extractHotspotStoragePathFromUrl(oldUrl) && oldUrl !== uploaded.url) {
-        deletedOld = await deleteStorageUrlsNow(
-          [oldUrl],
-          persistedQuestionRef.current?.id
-        );
-      }
-
-      if (
-        uploaded.isStorageUrl &&
-        persistedQuestionRef.current &&
-        persistedQuestionRef.current.type !== 'hotspot'
-      ) {
-        await syncPersistedPayloadImage(uploaded.url, resolvedAlt);
-      }
-
+    } else {
       setIllustUploadNote(
-        uploaded.isStorageUrl
-          ? deletedOld
-            ? 'Đã xóa ảnh cũ và tải ảnh minh họa mới lên Supabase Storage.'
-            : 'Đã tải ảnh minh họa lên Supabase Storage.'
-          : `Đã ${actionVerb} và nén gọn cục bộ.`
+        `Đã ${actionVerb} bản nháp xem trước. Bấm "Lưu Câu hỏi" để lưu ảnh vào câu hỏi.`
       );
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải ảnh minh họa mới lên Supabase Storage.'
-      );
-    } finally {
-      setUploadingHotspotImage(false);
-      setSyncingStorageAction(false);
     }
   }
 
   async function handleRemoveIllustImage() {
     const oldUrl = savedIllustImageUrl.trim();
+    const plan = resolveQuestionImageRemovePlan({
+      savedImageUrl: oldUrl,
+      hasPendingDraft: Boolean(pendingIllustFile || pendingIllustPreviewUrl),
+      hasStorageBackend: hasStorageBackend(),
+      persistedQuestionId: persistedQuestionRef.current?.id,
+    });
+
     setPendingIllustFile(null);
     setPendingIllustPreviewUrl('');
     setSavedIllustImageUrl('');
     setIllustImageAlt('');
     setIllustUploadNote(null);
 
-    if (!oldUrl || !extractHotspotStoragePathFromUrl(oldUrl) || !hasStorageBackend()) {
+    if (plan.clearDraftOnly || plan.storageUrlsToDelete.length === 0) {
       return;
     }
 
     setSyncingStorageAction(true);
     try {
       const deleted = await deleteStorageUrlsNow(
-        [oldUrl],
+        plan.storageUrlsToDelete,
         persistedQuestionRef.current?.id
       );
       if (
+        plan.shouldSyncDb &&
         persistedQuestionRef.current &&
         persistedQuestionRef.current.type !== 'hotspot'
       ) {
@@ -715,63 +682,28 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setActiveHotspotIndex(0);
     setHotspotDrawMode('add_new');
 
-    if (!hasStorageBackend()) {
+    if (hasStorageBackend()) {
       setHotspotUploadNote(
-        `Đã ${actionVerb} xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
+        oldUrl
+          ? 'Đã lưu bản nháp ảnh mới. Hãy chọn vùng đáp án đúng — khi bấm "Lưu Câu hỏi", ảnh mới sẽ được tải lên Supabase Storage và thay thế ảnh cũ.'
+          : 'Đã lưu bản nháp ảnh. Hãy chọn vùng đáp án đúng trên hình — ảnh sẽ được tải lên Supabase Storage và lưu vào cơ sở dữ liệu khi bấm "Lưu Câu hỏi".'
       );
-      return;
-    }
-
-    setUploadingHotspotImage(true);
-    setSyncingStorageAction(true);
-    setHotspotUploadNote(
-      oldUrl
-        ? 'Đang tải ảnh mới lên Storage và xóa ảnh cũ...'
-        : 'Đang tải ảnh lên Supabase Storage...'
-    );
-    try {
-      const uploaded = await uploadImageToStorageNow(file, 'question');
-      setPendingHotspotFile(null);
-      setPendingHotspotPreviewUrl('');
-      setSavedHotspotImageUrl(uploaded.url);
-
-      let deletedOld = false;
-      if (oldUrl && extractHotspotStoragePathFromUrl(oldUrl) && oldUrl !== uploaded.url) {
-        deletedOld = await deleteStorageUrlsNow(
-          [oldUrl],
-          persistedQuestionRef.current?.id
-        );
-      }
-
-      if (
-        uploaded.isStorageUrl &&
-        persistedQuestionRef.current &&
-        persistedQuestionRef.current.type === 'hotspot'
-      ) {
-        await syncPersistedPayloadImage(uploaded.url, resolvedAlt);
-      }
-
+    } else {
       setHotspotUploadNote(
-        uploaded.isStorageUrl
-          ? deletedOld
-            ? 'Đã xóa ảnh cũ và tải ảnh mới lên Supabase Storage. Hãy chọn vùng đáp án đúng trên hình.'
-            : 'Đã tải ảnh lên Supabase Storage. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".'
-          : `Đã ${actionVerb} xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
+        `Đã ${actionVerb} bản nháp xem trước. Hãy nhấp vào điểm đúng trên hình rồi bấm "Lưu Câu hỏi".`
       );
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải ảnh Hotspot mới lên Supabase Storage.'
-      );
-    } finally {
-      setUploadingHotspotImage(false);
-      setSyncingStorageAction(false);
     }
   }
 
   async function handleRemoveHotspotImage() {
     const oldUrl = savedHotspotImageUrl.trim();
+    const plan = resolveQuestionImageRemovePlan({
+      savedImageUrl: oldUrl,
+      hasPendingDraft: Boolean(pendingHotspotFile || pendingHotspotPreviewUrl),
+      hasStorageBackend: hasStorageBackend(),
+      persistedQuestionId: persistedQuestionRef.current?.id,
+    });
+
     setPendingHotspotFile(null);
     setPendingHotspotPreviewUrl('');
     setSavedHotspotImageUrl('');
@@ -781,17 +713,18 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setHotspotDrawMode('add_new');
     setHotspotUploadNote(null);
 
-    if (!oldUrl || !extractHotspotStoragePathFromUrl(oldUrl) || !hasStorageBackend()) {
+    if (plan.clearDraftOnly || plan.storageUrlsToDelete.length === 0) {
       return;
     }
 
     setSyncingStorageAction(true);
     try {
       const deleted = await deleteStorageUrlsNow(
-        [oldUrl],
+        plan.storageUrlsToDelete,
         persistedQuestionRef.current?.id
       );
       if (
+        plan.shouldSyncDb &&
         persistedQuestionRef.current &&
         persistedQuestionRef.current.type === 'hotspot'
       ) {
@@ -1116,45 +1049,31 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
       if (activePendingFile) {
         setUploadingHotspotImage(true);
         try {
-          let resolvedImageUrl = '';
-          const browserReady = isSupabaseConfigured();
           const canUploadStorage = shouldUploadQuestionImageOnSave({
             questionType: type,
             hasPendingFile: Boolean(activePendingFile),
-            supabaseConfigured: browserReady || serverEnvReady,
+            supabaseConfigured: isSupabaseConfigured() || serverEnvReadyRef.current,
             promptValid: Boolean(extractPromptPlainText(prompt)),
             hotspotImageReady: Boolean(displayedHotspotImageUrl || hotspotType),
             hotspotTargetReady: hasHotspotTarget,
           });
-          if (canUploadStorage && browserReady) {
-            const uploaded = await uploadHotspotImageToSupabase(activePendingFile);
-            if (uploaded.ok && uploaded.url) {
-              resolvedImageUrl = uploaded.url;
-            } else {
-              resolvedImageUrl = await fileToCompressedDataUrl(activePendingFile);
-            }
-          } else if (canUploadStorage && serverEnvReady) {
-            const compressed = await fileToCompressedDataUrl(activePendingFile);
-            try {
-              const uploaded = await api.uploadHotspotImage({
-                base64DataUrl: compressed,
-                fileName: activePendingFile.name,
-                mimeType: activePendingFile.type || 'image/webp',
-              });
-              resolvedImageUrl = uploaded.ok && uploaded.url ? uploaded.url : compressed;
-            } catch {
-              resolvedImageUrl = compressed;
-            }
+          let resolvedImageUrl = '';
+          if (canUploadStorage) {
+            const uploaded = await uploadImageToStorageNow(
+              activePendingFile,
+              'question'
+            );
+            resolvedImageUrl = uploaded.url;
           } else {
             resolvedImageUrl = await fileToCompressedDataUrl(activePendingFile);
           }
-          finalPayload = {
-            ...basePayload,
-            imageUrl: resolvedImageUrl,
-            ...(type !== 'hotspot' && illustImageAlt.trim()
-              ? { imageAlt: illustImageAlt.trim() }
-              : {}),
-          } as QuestionPayload;
+          finalPayload = buildQuestionPayloadWithImage(
+            basePayload,
+            resolvedImageUrl,
+            type === 'hotspot'
+              ? imageAlt.trim() || 'Ảnh câu hỏi chọn điểm trên hình'
+              : illustImageAlt.trim() || undefined
+          );
         } finally {
           setUploadingHotspotImage(false);
         }
@@ -2306,7 +2225,10 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               </div>
 
               {illustUploadNote && (
-                <div className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/40 text-xs text-blue-800 dark:text-blue-200">
+                <div
+                  data-testid="illust-upload-note"
+                  className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/40 text-xs text-blue-800 dark:text-blue-200"
+                >
                   {illustUploadNote}
                 </div>
               )}
@@ -2315,6 +2237,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                   <div className="md:col-span-7">
                     <img
+                      data-testid="illust-preview-img"
                       src={displayedIllustImageUrl}
                       alt={illustImageAlt.trim() || extractPromptPlainText(prompt) || 'Hình ảnh minh họa câu hỏi'}
                       referrerPolicy="no-referrer"

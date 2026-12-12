@@ -121,6 +121,9 @@
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-12 (Giữ nguyên định dạng B/I/U khi dán & Danh sách đầu dòng trong Giải thích đáp án):**
+  - Bổ sung `convertClipboardHtmlToExplanation()` và `buildExplanationInsertHtml()` (`ic3Rules.ts`) cùng nâng cấp `handlePaste()` trong `ExplanationRichEditor.tsx` để giữ chuẩn xác `<b>`, `<i>`, `<u>`, danh sách đầu dòng (`<ul>`/`<ol>`) và ngắt dòng khi dán từ Word (`MsoListParagraph`), Google Docs, ChatGPT hoặc trang web.
+  - Bổ sung 2 nút thanh công cụ **Danh sách chấm đầu dòng** (`explanation-ul-btn`) và **Danh sách đánh số** (`explanation-ol-btn`) trong `ExplanationRichEditor.tsx`, mở rộng `sanitizeExplanationContent()`, `parseExplanationBlocks()`, `extractExplanationPlainText()` và hiển thị khối danh sách chuẩn trong `ExplanationContent.tsx`.
 - **2026-12-11 (Cập nhật / xóa Mẹo ghi nhớ & giữ ảnh dán giải thích dạng nháp đến lúc bấm Lưu):**
   - Sửa `QuestionEditorModal.tsx`, `resolveUpdatedQuestionTips()` (`ic3Rules.ts`), `server/app.ts` và `server/supabaseStore.ts` để khi giáo viên sửa hoặc xóa trống trường `Mẹo ghi nhớ (tùy chọn)`, dữ liệu luôn được cập nhật/xóa chính xác trên cả local & Supabase, đồng thời hiển thị thẻ `Mẹo ghi nhớ` trực tiếp trên thẻ câu hỏi (`QuestionBankView.tsx`, `QuestionSearchResults.tsx`).
   - Tinh chỉnh luồng ảnh trong `ExplanationRichEditor.tsx` & `QuestionEditorModal.tsx`: khi giáo viên **dán hoặc thêm ảnh mới vào phần giải thích**, ảnh giữ ở dạng xem trước cục bộ (`blob:`) và **chỉ nén/tải lên Supabase Storage khi bấm `Lưu Câu hỏi`**; khi giáo viên **xóa (hoặc đổi thay thế) một ảnh đã lưu trên Storage**, ảnh cũ vẫn bị xóa ngay lập tức khỏi bucket `hotspot-images` và đồng bộ bản ghi câu hỏi.

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAdminTeachersSupabasePayload,
+  buildExplanationInsertHtml,
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
@@ -19,6 +20,7 @@ import {
   computeBattleBreakRewardState,
   computeBreakUnlockState,
   computeResetBreakState,
+  convertClipboardHtmlToExplanation,
   diffRemovedExplanationStorageUrls,
   evaluateTaskCompletion,
   extractExplanationImageUrls,
@@ -101,6 +103,7 @@ import {
   removeExplanationImageUrl,
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
+  resolveQuestionImageRemovePlan,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   resolveToastVariant,
@@ -959,8 +962,8 @@ test('normalizeAdminRole and getTeacherPermissions enforce 3 cross-school tiers'
   assert.equal(lv2.canManageTeachers, false);
   assert.equal(lv2.canEditQuestionBank, true);
   assert.equal(lv2.canAssignClassTasks, true);
-  assert.equal(lv2.canHostBattle, true);
-  assert.equal(lv2.canManageSupabase, true);
+  assert.equal(lv2.canHostBattle, false);
+  assert.equal(lv2.canManageSupabase, false);
 
   const master = getTeacherPermissions('master');
   assert.equal(master.canAccessAllSchools, true);
@@ -1046,8 +1049,10 @@ test('getTeacherPermissionDetails returns accurate 7-item permission breakdown p
   assert.equal(lv1.length, 7);
   assert.equal(lv1.filter((p) => p.allowed).length, 1);
   assert.equal(lv1.find((p) => p.key === 'reports_csv')?.allowed, true);
-  assert.equal(lv2.filter((p) => p.allowed).length, 6);
+  assert.equal(lv2.filter((p) => p.allowed).length, 4);
   assert.equal(lv2.find((p) => p.key === 'manage_teachers')?.allowed, false);
+  assert.equal(lv2.find((p) => p.key === 'realtime_battle')?.allowed, false);
+  assert.equal(lv2.find((p) => p.key === 'manage_supabase')?.allowed, false);
   assert.equal(master.filter((p) => p.allowed).length, 7);
 });
 
@@ -4052,6 +4057,163 @@ test('resolveUpdatedQuestionTips updates, trims, clears, and preserves tips accu
     'Mẹo cũ'
   );
 });
+
+test('convertClipboardHtmlToExplanation and buildExplanationInsertHtml preserve bold, italic, underline from Google Docs, Word, and web while stripping unsafe HTML', () => {
+  // 1. Google Docs wrapper (<b style="font-weight:normal;">) must NOT make all text bold
+  const googleDocsHtml =
+    '<b style="font-weight:normal;" id="docs-internal-guid-123">' +
+    '<p dir="ltr" style="line-height:1.38;">' +
+    '<span style="font-weight:700;color:#111;">Phím tắt Ctrl + C</span>' +
+    '<span style="font-weight:400;"> dùng để </span>' +
+    '<span style="font-style:italic;text-decoration:underline;">sao chép</span>' +
+    '<span style="font-weight:400;"> nội dung.</span>' +
+    '</p></b>';
+  assert.equal(
+    convertClipboardHtmlToExplanation(googleDocsHtml),
+    '<b>Phím tắt Ctrl + C</b> dùng để <i><u>sao chép</u></i> nội dung.'
+  );
+
+  // 2. Microsoft Word StartFragment/EndFragment, MsoNormal, comments, and mso-bidi-font-weight
+  const wordHtml =
+    '<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><style>p.MsoNormal{margin:0;}</style></head><body>' +
+    '<!--StartFragment-->' +
+    '<p class="MsoNormal"><strong>Bước 1:</strong> Chọn <span style="mso-bidi-font-weight:normal">tệp</span> rồi nhấn <u><i><b>F2</b></i></u>.<o:p></o:p></p>' +
+    '<p class="MsoNormal">&nbsp;</p>' +
+    '<p class="MsoNormal"><em>Bước 2:</em> Nhập tên mới với 5 &lt; 10.</p>' +
+    '<!--EndFragment--></body></html>';
+  assert.equal(
+    convertClipboardHtmlToExplanation(wordHtml),
+    '<b>Bước 1:</b> Chọn tệp rồi nhấn <b><i><u>F2</u></i></b>.\n\n<i>Bước 2:</i> Nhập tên mới với 5 < 10.'
+  );
+
+  // 3. Web/ChatGPT HTML with lists, inline styles, and XSS stripping
+  const webHtml =
+    '<div onclick="alert(1)"><script>alert(1)</script>' +
+    '<p><b>Lưu ý:</b> Dòng <span style="text-decoration-line: underline; font-weight: 600">quan trọng</span>.</p>' +
+    '<ul>\n  <li>Mục <em>một</em></li>\n  <li>Mục <ins>hai</ins></li>\n</ul>' +
+    '</div>';
+  const convertedWeb = convertClipboardHtmlToExplanation(webHtml);
+  assert.equal(
+    convertedWeb,
+    '<b>Lưu ý:</b> Dòng <b><u>quan trọng</u></b>.\n<ul><li>Mục <i>một</i></li><li>Mục <u>hai</u></li></ul>'
+  );
+
+  // 4. Standalone copied image HTML yields empty rich text so clipboard image paste still triggers
+  assert.equal(
+    convertClipboardHtmlToExplanation('<img src="https://example.com/a.png" alt="Screenshot">'),
+    ''
+  );
+
+  // 5. Safe HTML builder escapes special characters and keeps only <b>/<i>/<u>/<ul>/<ol>/<li>/<br>
+  assert.equal(
+    buildExplanationInsertHtml('<b>5 < 10</b> & <i><u>chú ý</u></i>\n<ul><li>Ý <b>đầu</b></li><li>Ý 2</li></ul>'),
+    '<b>5 &lt; 10</b> &amp; <i><u>chú ý</u></i><ul><li>Ý <b>đầu</b></li><li>Ý 2</li></ul>'
+  );
+});
+
+test('explanation list helpers support unordered (ul) and ordered (ol) lists across sanitize, Word/Docs paste, block parsing, and plain text extraction', () => {
+  // 1. Sanitizer normalizes list tags, strips attributes & empty items, keeps valid formatting
+  const dirtyList =
+    '<b>Tổng kết:</b>\n' +
+    '<ul class="abc" onclick="alert(1)">\n  <li><strong>Bước 1:</strong> Chọn <em>File</em></li>\n  <li>   </li>\n  <li><u>Lưu lại</u></li>\n</ul>\n' +
+    '<ol style="color:red"><li>Mục 1</li><li>Mục 2</li></ol>';
+  const cleanList = sanitizeExplanationContent(dirtyList);
+  assert.equal(
+    cleanList,
+    '<b>Tổng kết:</b>\n<ul><li><b>Bước 1:</b> Chọn <i>File</i></li><li><u>Lưu lại</u></li></ul>\n<ol><li>Mục 1</li><li>Mục 2</li></ol>'
+  );
+
+  // 2. Block parser returns interleaved text + unordered list + ordered list blocks
+  const blocks = parseExplanationBlocks(cleanList);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].type, 'text');
+  assert.equal(blocks[1].type, 'list');
+  if (blocks[1].type === 'list') {
+    assert.equal(blocks[1].ordered, false);
+    assert.equal(blocks[1].items.length, 2);
+    assert.deepEqual(blocks[1].items[0], [
+      { text: 'Bước 1:', bold: true, italic: false, underline: false },
+      { text: ' Chọn ', bold: false, italic: false, underline: false },
+      { text: 'File', bold: false, italic: true, underline: false },
+    ]);
+  }
+  assert.equal(blocks[2].type, 'list');
+  if (blocks[2].type === 'list') {
+    assert.equal(blocks[2].ordered, true);
+    assert.equal(blocks[2].items.length, 2);
+  }
+
+  // 3. Plain text extractor formats bullets and numbers cleanly for search & CSV export
+  assert.equal(
+    extractExplanationPlainText(cleanList),
+    'Tổng kết:\n• Bước 1: Chọn File\n• Lưu lại\n1. Mục 1\n2. Mục 2'
+  );
+
+  // 4. Microsoft Word MsoListParagraph & Google Docs <ol><li><p>...</p></li></ol> convert to clean lists
+  const wordBulletAndNumberHtml =
+    '<!--StartFragment-->' +
+    '<p class="MsoListParagraphCxSpFirst" style="mso-list:l0 level1 lfo1"><!--[if !supportLists]--><span>·<span>&nbsp;&nbsp;</span></span><!--[endif]--><b>Ý thứ nhất</b></p>' +
+    '<p class="MsoListParagraphCxSpLast" style="mso-list:l0 level1 lfo1"><!--[if !supportLists]--><span>·<span>&nbsp;&nbsp;</span></span><!--[endif]--><i>Ý thứ hai</i></p>' +
+    '<ol><li><p>Bước <u>một</u></p></li><li><p>Bước hai</p></li></ol>' +
+    '<!--EndFragment-->';
+  assert.equal(
+    convertClipboardHtmlToExplanation(wordBulletAndNumberHtml),
+    '<ul><li><b>Ý thứ nhất</b></li><li><i>Ý thứ hai</i></li></ul>\n<ol><li>Bước <u>một</u></li><li>Bước hai</li></ol>'
+  );
+});
+
+test('resolveQuestionImageRemovePlan distinguishes draft-only illustration removal from persisted Supabase Storage deletion', () => {
+  const storageUrl =
+    'https://abc.supabase.co/storage/v1/object/public/hotspot-images/questions/illust-saved.webp';
+
+  // 1. Draft-only image on a new or imageless question -> clears draft only, no Storage/DB calls
+  assert.deepEqual(
+    resolveQuestionImageRemovePlan({
+      savedImageUrl: '',
+      hasPendingDraft: true,
+      hasStorageBackend: true,
+      persistedQuestionId: 'q_1',
+    }),
+    {
+      clearDraftOnly: true,
+      storageUrlsToDelete: [],
+      shouldSyncDb: false,
+    }
+  );
+
+  // 2. Removing an already-persisted Storage image while editing -> deletes from Storage and syncs DB
+  assert.deepEqual(
+    resolveQuestionImageRemovePlan({
+      savedImageUrl: storageUrl,
+      hasPendingDraft: false,
+      hasStorageBackend: true,
+      persistedQuestionId: 'q_1',
+    }),
+    {
+      clearDraftOnly: false,
+      storageUrlsToDelete: [storageUrl],
+      shouldSyncDb: true,
+    }
+  );
+
+  // 3. Removing a local data URL image -> never calls Storage delete or immediate DB sync
+  assert.deepEqual(
+    resolveQuestionImageRemovePlan({
+      savedImageUrl: 'data:image/webp;base64,AAA',
+      hasPendingDraft: false,
+      hasStorageBackend: true,
+      persistedQuestionId: 'q_1',
+    }),
+    {
+      clearDraftOnly: false,
+      storageUrlsToDelete: [],
+      shouldSyncDb: false,
+    }
+  );
+});
+
+
+
 
 
 
