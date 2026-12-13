@@ -654,6 +654,25 @@ export const api = {
     });
   },
 
+  deleteSubmission(id: string) {
+    return request<{ ok: boolean }>(
+      `/api/submissions/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  batchDeleteSubmissions(ids: string[]) {
+    return request<{ ok: boolean; deletedCount: number }>(
+      '/api/submissions/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }
+    );
+  },
+
   resetClassBreakTimes(classId: string, studentIds?: string[]) {
     return request<{
       ok: boolean;

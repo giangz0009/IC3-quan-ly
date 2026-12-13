@@ -67,9 +67,25 @@ export function joinStudentFullName(
     .replace(/\s+/g, ' ');
 }
 
+function dedupeRepeatedStudentPhrase(value: string): string {
+  const normalized = value.trim().replace(/\s+/g, ' ');
+  if (!normalized) return '';
+  const words = normalized.split(' ');
+  if (words.length >= 4 && words.length % 2 === 0) {
+    const half = words.length / 2;
+    const firstHalf = words.slice(0, half).join(' ');
+    const secondHalf = words.slice(half).join(' ');
+    if (firstHalf.toLowerCase() === secondHalf.toLowerCase()) {
+      return firstHalf;
+    }
+  }
+  return normalized;
+}
+
 /**
  * Chuẩn hóa đồng bộ bộ 3 trường lastName, firstName, fullName cho học sinh
- * (ưu tiên lastName/firstName nếu được cung cấp, tự tách từ fullName nếu dữ liệu cũ chỉ có fullName).
+ * (ưu tiên lastName/firstName nếu được cung cấp, tự tách từ fullName nếu dữ liệu cũ chỉ có fullName,
+ * đồng thời chống lặp tên khi cả Họ và Tên đều chứa nguyên họ tên đầy đủ).
  */
 export function resolveStudentNameParts(input: {
   lastName?: unknown;
@@ -78,16 +94,47 @@ export function resolveStudentNameParts(input: {
 }): { lastName: string; firstName: string; fullName: string } {
   const rawLast =
     typeof input.lastName === 'string'
-      ? input.lastName.trim().replace(/\s+/g, ' ')
+      ? dedupeRepeatedStudentPhrase(input.lastName)
       : '';
   const rawFirst =
     typeof input.firstName === 'string'
-      ? input.firstName.trim().replace(/\s+/g, ' ')
+      ? dedupeRepeatedStudentPhrase(input.firstName)
       : '';
   const rawFull =
     typeof input.fullName === 'string'
-      ? input.fullName.trim().replace(/\s+/g, ' ')
+      ? dedupeRepeatedStudentPhrase(input.fullName)
       : '';
+
+  if (rawLast && rawFirst) {
+    const lowerLast = rawLast.toLowerCase();
+    const lowerFirst = rawFirst.toLowerCase();
+    const lowerFull = rawFull.toLowerCase();
+
+    if (
+      (lowerLast === lowerFirst &&
+        (rawLast.includes(' ') || (lowerFull && lowerFull === lowerLast))) ||
+      (lowerFirst.startsWith(`${lowerLast} `) &&
+        (!lowerFull || lowerFull === lowerFirst)) ||
+      (lowerLast.endsWith(` ${lowerFirst}`) &&
+        Boolean(lowerFull) &&
+        lowerFull === lowerLast)
+    ) {
+      const source =
+        lowerFirst.startsWith(`${lowerLast} `) ? rawFirst : rawLast;
+      const split = splitVietnameseFullName(source);
+      return {
+        lastName: split.lastName,
+        firstName: split.firstName,
+        fullName: source,
+      };
+    }
+
+    return {
+      lastName: rawLast,
+      firstName: rawFirst,
+      fullName: joinStudentFullName(rawLast, rawFirst),
+    };
+  }
 
   if (rawLast || rawFirst) {
     return {
@@ -1007,6 +1054,77 @@ export function formatDuration(seconds: number): string {
   const secs = Math.max(0, Math.round(seconds % 60));
   if (mins === 0) return `${secs}s`;
   return `${mins}p ${String(secs).padStart(2, '0')}s`;
+}
+
+/**
+ * Định dạng mốc thời gian nộp bài do máy chủ ghi nhận sang dd/MM/yyyy HH:mm.
+ */
+export function formatSubmissionDateTime(
+  iso: string | null | undefined,
+  timeZone?: string
+): string {
+  if (typeof iso !== 'string' || !iso.trim()) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      ...(timeZone ? { timeZone } : {}),
+    }).formatToParts(new Date(ms));
+    const partMap = new Map(parts.map((p) => [p.type, p.value]));
+    const day = partMap.get('day');
+    const month = partMap.get('month');
+    const year = partMap.get('year');
+    const hour = partMap.get('hour');
+    const minute = partMap.get('minute');
+    if (day && month && year && hour && minute) {
+      return `${day}/${month}/${year} ${hour === '24' ? '00' : hour}:${minute}`;
+    }
+  } catch {
+    // Fallback below if an invalid timeZone is provided
+  }
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Trích xuất khóa ngày YYYY-MM-DD từ ISO timestamp theo múi giờ cục bộ (hoặc timeZone chỉ định).
+ */
+export function getSubmissionDateKey(
+  iso: string | null | undefined,
+  timeZone?: string
+): string {
+  if (typeof iso !== 'string' || !iso.trim()) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(timeZone ? { timeZone } : {}),
+    }).formatToParts(new Date(ms));
+    const partMap = new Map(parts.map((p) => [p.type, p.value]));
+    const year = partMap.get('year');
+    const month = partMap.get('month');
+    const day = partMap.get('day');
+    if (year && month && day) {
+      return `${year}-${month}-${day}`;
+    }
+  } catch {
+    // Fallback below if invalid timeZone
+  }
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 /**
@@ -4815,6 +4933,14 @@ export function findInactiveTaskPartError(
 
 export type SubmissionStatusFilter = 'all' | 'pass' | 'fail';
 
+export type BestTaskSubmissionStatusFilter =
+  | 'all'
+  | 'pass'
+  | 'fail'
+  | 'unattempted';
+
+export type SubmissionViewMode = 'attempts' | 'best_per_task';
+
 export type SubmissionSortBy =
   | 'newest'
   | 'name_asc'
@@ -4880,6 +5006,9 @@ export interface ClassTaskSubmissionFilterOptions {
   studentId?: string;
   searchQuery?: string;
   sortBy?: SubmissionSortBy;
+  dateFrom?: string;
+  dateTo?: string;
+  timeZone?: string;
 }
 
 export interface ClassTaskSubmissionSummary {
@@ -4894,9 +5023,14 @@ export interface ClassTaskSubmissionSummary {
   avgDurationSeconds: number;
 }
 
+function normalizeIsoDateFilterKey(raw: string | undefined): string {
+  const val = (raw ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(val) ? val : '';
+}
+
 /**
  * Lọc và sắp xếp danh sách lịch sử nộp bài theo lớp đang chọn, trạng thái đạt điểm sàn,
- * nhiệm vụ, học sinh và từ khóa tìm kiếm.
+ * nhiệm vụ, học sinh, khoảng ngày nộp và từ khóa tìm kiếm.
  */
 export function filterClassTaskSubmissions(
   submissions: AdminTaskStatRecord[],
@@ -4910,6 +5044,11 @@ export function filterClassTaskSubmissions(
     options.studentId && options.studentId !== 'all' ? options.studentId : '';
   const query = (options.searchQuery ?? '').trim().toLowerCase();
   const sortBy = options.sortBy ?? 'newest';
+  let dateFrom = normalizeIsoDateFilterKey(options.dateFrom);
+  let dateTo = normalizeIsoDateFilterKey(options.dateTo);
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    [dateFrom, dateTo] = [dateTo, dateFrom];
+  }
 
   return submissions
     .filter((s) => {
@@ -4918,6 +5057,12 @@ export function filterClassTaskSubmissions(
       if (statusFilter === 'fail' && s.metMinScore) return false;
       if (taskId && s.taskId !== taskId) return false;
       if (studentId && s.studentId !== studentId) return false;
+      if (dateFrom || dateTo) {
+        const subDate = getSubmissionDateKey(s.completedAt, options.timeZone);
+        if (!subDate) return false;
+        if (dateFrom && subDate < dateFrom) return false;
+        if (dateTo && subDate > dateTo) return false;
+      }
       if (query) {
         const hay =
           `${s.studentName} ${s.studentCode} ${s.taskTitle}`.toLowerCase();
@@ -4944,6 +5089,179 @@ export function filterClassTaskSubmissions(
       }
       return (b.completedAt || '').localeCompare(a.completedAt || '');
     });
+}
+
+export interface ClassSubmissionExportDetailRow {
+  studentId: string;
+  studentCode: string;
+  lastName: string;
+  firstName: string;
+  fullName: string;
+  className: string;
+  hasSubmitted: boolean;
+  taskId: string;
+  taskTitle: string;
+  taskStatusLabel: string;
+  attemptLabel: string;
+  correctTotalLabel: string;
+  score: number | '';
+  minScore: number | '';
+  durationLabel: string;
+  durationSeconds: number | '';
+  completedAtFormatted: string;
+  resultLabel: string;
+}
+
+export interface ClassSubmissionExportStudentSummaryRow {
+  studentId: string;
+  studentCode: string;
+  lastName: string;
+  firstName: string;
+  fullName: string;
+  className: string;
+  submissionCount: number;
+  passCount: number;
+  bestScore: number | '';
+  avgScore: number | '';
+  latestSubmittedAt: string;
+  statusLabel: string;
+}
+
+/**
+ * Chuẩn bị dữ liệu xuất Excel lịch sử nộp bài dựa theo danh sách học sinh của lớp:
+ * mọi học sinh thuộc phạm vi lớp đều được đưa vào (kể cả học sinh chưa làm bài lần nào).
+ */
+export function buildClassSubmissionExportRows(params: {
+  students: StudentProfile[];
+  submissions: AdminTaskStatRecord[];
+  activeTaskIds: Iterable<string>;
+  className: string;
+  selectedStudentId?: string;
+  timeZone?: string;
+}): {
+  detailRows: ClassSubmissionExportDetailRow[];
+  summaryRows: ClassSubmissionExportStudentSummaryRow[];
+} {
+  const activeTaskIdSet = new Set(params.activeTaskIds);
+  const sortedRoster = sortStudentsVietnameseAlpha(params.students);
+  const selectedId =
+    params.selectedStudentId && params.selectedStudentId !== 'all'
+      ? params.selectedStudentId
+      : '';
+  const targetStudents = selectedId
+    ? sortedRoster.filter((st) => st.id === selectedId)
+    : sortedRoster;
+
+  const subsByStudent = new Map<string, AdminTaskStatRecord[]>();
+  for (const sub of params.submissions) {
+    const arr = subsByStudent.get(sub.studentId);
+    if (arr) {
+      arr.push(sub);
+    } else {
+      subsByStudent.set(sub.studentId, [sub]);
+    }
+  }
+
+  const detailRows: ClassSubmissionExportDetailRow[] = [];
+  const summaryRows: ClassSubmissionExportStudentSummaryRow[] = [];
+
+  for (const st of targetStudents) {
+    const parts = resolveStudentNameParts(st);
+    const list = subsByStudent.get(st.id) ?? [];
+
+    if (list.length === 0) {
+      detailRows.push({
+        studentId: st.id,
+        studentCode: st.studentCode,
+        lastName: parts.lastName,
+        firstName: parts.firstName,
+        fullName: parts.fullName,
+        className: params.className,
+        hasSubmitted: false,
+        taskId: '',
+        taskTitle: '—',
+        taskStatusLabel: '—',
+        attemptLabel: '0',
+        correctTotalLabel: '—',
+        score: '',
+        minScore: '',
+        durationLabel: '—',
+        durationSeconds: '',
+        completedAtFormatted: '—',
+        resultLabel: 'Chưa làm bài',
+      });
+      summaryRows.push({
+        studentId: st.id,
+        studentCode: st.studentCode,
+        lastName: parts.lastName,
+        firstName: parts.firstName,
+        fullName: parts.fullName,
+        className: params.className,
+        submissionCount: 0,
+        passCount: 0,
+        bestScore: '',
+        avgScore: '',
+        latestSubmittedAt: '—',
+        statusLabel: 'Chưa làm bài',
+      });
+      continue;
+    }
+
+    let passCount = 0;
+    let totalScore = 0;
+    let bestScore = -Infinity;
+    let latestIso = '';
+
+    for (const sub of list) {
+      if (sub.metMinScore) passCount += 1;
+      totalScore += sub.score;
+      if (sub.score > bestScore) bestScore = sub.score;
+      if ((sub.completedAt || '') > latestIso) {
+        latestIso = sub.completedAt || '';
+      }
+
+      detailRows.push({
+        studentId: st.id,
+        studentCode: st.studentCode,
+        lastName: parts.lastName,
+        firstName: parts.firstName,
+        fullName: parts.fullName,
+        className: params.className,
+        hasSubmitted: true,
+        taskId: sub.taskId,
+        taskTitle: sub.taskTitle || sub.taskId,
+        taskStatusLabel: activeTaskIdSet.has(sub.taskId) ? 'Đang giao' : 'Đã xóa',
+        attemptLabel: `${sub.attemptNumber}/${sub.requiredAttempts}`,
+        correctTotalLabel: `${sub.correctCount}/${sub.totalCount}`,
+        score: sub.score,
+        minScore: sub.minScore,
+        durationLabel: formatDuration(sub.durationSeconds),
+        durationSeconds: sub.durationSeconds,
+        completedAtFormatted: formatSubmissionDateTime(
+          sub.completedAt,
+          params.timeZone
+        ),
+        resultLabel: sub.metMinScore ? 'Đạt' : 'Chưa đạt',
+      });
+    }
+
+    summaryRows.push({
+      studentId: st.id,
+      studentCode: st.studentCode,
+      lastName: parts.lastName,
+      firstName: parts.firstName,
+      fullName: parts.fullName,
+      className: params.className,
+      submissionCount: list.length,
+      passCount,
+      bestScore,
+      avgScore: Math.round(totalScore / list.length),
+      latestSubmittedAt: formatSubmissionDateTime(latestIso, params.timeZone),
+      statusLabel: passCount > 0 ? 'Đã có lượt đạt' : 'Chưa đạt điểm sàn',
+    });
+  }
+
+  return { detailRows, summaryRows };
 }
 
 /**
@@ -5020,6 +5338,314 @@ export function getSubmissionTaskFilterOptions(
     }
   }
   return result;
+}
+
+export interface StudentTaskBestSubmissionRow {
+  key: string;
+  studentId: string;
+  studentName: string;
+  lastName: string;
+  firstName: string;
+  studentCode: string;
+  classId: string;
+  taskId: string;
+  taskTitle: string;
+  isDeletedTask: boolean;
+  hasSubmitted: boolean;
+  attemptCount: number;
+  status: 'pass' | 'fail' | 'unattempted';
+  bestSubmission: AdminTaskStatRecord | null;
+  score: number | null;
+  correctCount: number | null;
+  totalCount: number | null;
+  durationSeconds: number | null;
+  completedAt: string | null;
+  minScore: number | null;
+  requiredAttempts: number | null;
+  metMinScore: boolean;
+}
+
+export interface StudentTaskBestSubmissionSummary {
+  totalRows: number;
+  submittedCount: number;
+  unattemptedCount: number;
+  passCount: number;
+  failCount: number;
+  passRate: number;
+  avgBestScore: number;
+  maxBestScore: number;
+  avgDurationSeconds: number;
+}
+
+function compareBestAttemptCandidate(
+  a: AdminTaskStatRecord,
+  b: AdminTaskStatRecord
+): number {
+  if (b.score !== a.score) return b.score - a.score;
+  if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;
+  if (a.metMinScore !== b.metMinScore) return a.metMinScore ? -1 : 1;
+  if (a.durationSeconds !== b.durationSeconds) {
+    return a.durationSeconds - b.durationSeconds;
+  }
+  return (b.completedAt || '').localeCompare(a.completedAt || '');
+}
+
+/**
+ * Tổng hợp điểm cao nhất mà mỗi học sinh đạt được theo từng nhiệm vụ cụ thể.
+ * Những học sinh chưa làm nhiệm vụ đó lần nào vẫn được liệt kê với trạng thái "Chưa làm".
+ */
+export function buildStudentTaskBestSubmissions(params: {
+  classId: string;
+  students: StudentProfile[];
+  tasks: ClassTaskItem[];
+  submissions: AdminTaskStatRecord[];
+  statusFilter?: BestTaskSubmissionStatusFilter;
+  taskId?: string;
+  studentId?: string;
+  searchQuery?: string;
+  sortBy?: SubmissionSortBy;
+  dateFrom?: string;
+  dateTo?: string;
+  timeZone?: string;
+}): StudentTaskBestSubmissionRow[] {
+  if (!params.classId) return [];
+
+  const taskIdFilter =
+    params.taskId && params.taskId !== 'all' ? params.taskId : '';
+  const studentIdFilter =
+    params.studentId && params.studentId !== 'all' ? params.studentId : '';
+  const statusFilter = params.statusFilter ?? 'all';
+  const query = (params.searchQuery ?? '').trim().toLowerCase();
+  const sortBy = params.sortBy ?? 'newest';
+
+  let dateFrom = normalizeIsoDateFilterKey(params.dateFrom);
+  let dateTo = normalizeIsoDateFilterKey(params.dateTo);
+  if (dateFrom && dateTo && dateFrom > dateTo) {
+    [dateFrom, dateTo] = [dateTo, dateFrom];
+  }
+
+  const allTaskOptions = getSubmissionTaskFilterOptions(
+    params.tasks,
+    params.submissions,
+    params.classId
+  );
+  const targetTasks = taskIdFilter
+    ? allTaskOptions.filter((t) => t.id === taskIdFilter)
+    : allTaskOptions;
+
+  const activeTaskMap = new Map(params.tasks.map((t) => [t.id, t]));
+  const sortedStudents = sortStudentsVietnameseAlpha(params.students);
+  const targetStudents = studentIdFilter
+    ? sortedStudents.filter((s) => s.id === studentIdFilter)
+    : sortedStudents;
+
+  const grouped = new Map<string, AdminTaskStatRecord[]>();
+  for (const s of params.submissions) {
+    if (s.classId !== params.classId) continue;
+    if (taskIdFilter && s.taskId !== taskIdFilter) continue;
+    if (studentIdFilter && s.studentId !== studentIdFilter) continue;
+    if (dateFrom || dateTo) {
+      const subDate = getSubmissionDateKey(s.completedAt, params.timeZone);
+      if (!subDate) continue;
+      if (dateFrom && subDate < dateFrom) continue;
+      if (dateTo && subDate > dateTo) continue;
+    }
+    const key = `${s.taskId}::${s.studentId}`;
+    const arr = grouped.get(key);
+    if (arr) {
+      arr.push(s);
+    } else {
+      grouped.set(key, [s]);
+    }
+  }
+
+  const rows: StudentTaskBestSubmissionRow[] = [];
+  for (const taskOpt of targetTasks) {
+    const activeTask = activeTaskMap.get(taskOpt.id);
+    const isDeletedTask = !activeTask;
+
+    for (const st of targetStudents) {
+      const parts = resolveStudentNameParts(st);
+      const key = `${taskOpt.id}::${st.id}`;
+      const list = grouped.get(key) ?? [];
+
+      if (list.length > 0) {
+        const best = [...list].sort(compareBestAttemptCandidate)[0];
+        const status: StudentTaskBestSubmissionRow['status'] = best.metMinScore
+          ? 'pass'
+          : 'fail';
+        rows.push({
+          key,
+          studentId: st.id,
+          studentName: parts.fullName,
+          lastName: parts.lastName,
+          firstName: parts.firstName,
+          studentCode: st.studentCode,
+          classId: params.classId,
+          taskId: taskOpt.id,
+          taskTitle: taskOpt.title || best.taskTitle || taskOpt.id,
+          isDeletedTask,
+          hasSubmitted: true,
+          attemptCount: list.length,
+          status,
+          bestSubmission: best,
+          score: best.score,
+          correctCount: best.correctCount,
+          totalCount: best.totalCount,
+          durationSeconds: best.durationSeconds,
+          completedAt: best.completedAt,
+          minScore: best.minScore,
+          requiredAttempts: best.requiredAttempts,
+          metMinScore: best.metMinScore,
+        });
+      } else {
+        rows.push({
+          key,
+          studentId: st.id,
+          studentName: parts.fullName,
+          lastName: parts.lastName,
+          firstName: parts.firstName,
+          studentCode: st.studentCode,
+          classId: params.classId,
+          taskId: taskOpt.id,
+          taskTitle: taskOpt.title || taskOpt.id,
+          isDeletedTask,
+          hasSubmitted: false,
+          attemptCount: 0,
+          status: 'unattempted',
+          bestSubmission: null,
+          score: null,
+          correctCount: null,
+          totalCount: null,
+          durationSeconds: null,
+          completedAt: null,
+          minScore: activeTask?.minScore ?? null,
+          requiredAttempts: activeTask?.requiredAttempts ?? null,
+          metMinScore: false,
+        });
+      }
+    }
+  }
+
+  const filtered = rows.filter((r) => {
+    if (statusFilter === 'pass' && r.status !== 'pass') return false;
+    if (statusFilter === 'fail' && r.status !== 'fail') return false;
+    if (statusFilter === 'unattempted' && r.status !== 'unattempted') return false;
+    if (query) {
+      const statusHint = r.hasSubmitted ? '' : 'chưa làm';
+      const hay =
+        `${r.studentName} ${r.studentCode} ${r.taskTitle} ${statusHint}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  const taskOrderMap = new Map(
+    targetTasks.map((t, index) => [t.id, index])
+  );
+
+  return filtered.sort((a, b) => {
+    if (sortBy === 'name_asc' || sortBy === 'name_desc') {
+      const cmp = compareVietnameseStudentNames(a, b);
+      if (cmp !== 0) return sortBy === 'name_asc' ? cmp : -cmp;
+      return (taskOrderMap.get(a.taskId) ?? 0) - (taskOrderMap.get(b.taskId) ?? 0);
+    }
+
+    if (a.hasSubmitted !== b.hasSubmitted) {
+      return a.hasSubmitted ? -1 : 1;
+    }
+
+    if (!a.hasSubmitted && !b.hasSubmitted) {
+      const taskDiff =
+        (taskOrderMap.get(a.taskId) ?? 0) - (taskOrderMap.get(b.taskId) ?? 0);
+      if (taskDiff !== 0) return taskDiff;
+      return compareVietnameseStudentNames(a, b);
+    }
+
+    if (sortBy === 'score_desc') {
+      if ((b.score ?? 0) !== (a.score ?? 0)) {
+        return (b.score ?? 0) - (a.score ?? 0);
+      }
+      if ((a.durationSeconds ?? 0) !== (b.durationSeconds ?? 0)) {
+        return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
+      }
+    } else if (sortBy === 'score_asc') {
+      if ((a.score ?? 0) !== (b.score ?? 0)) {
+        return (a.score ?? 0) - (b.score ?? 0);
+      }
+      if ((a.durationSeconds ?? 0) !== (b.durationSeconds ?? 0)) {
+        return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
+      }
+    } else if (sortBy === 'duration_asc') {
+      if ((a.durationSeconds ?? 0) !== (b.durationSeconds ?? 0)) {
+        return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
+      }
+      if ((b.score ?? 0) !== (a.score ?? 0)) {
+        return (b.score ?? 0) - (a.score ?? 0);
+      }
+    }
+
+    const timeCmp = (b.completedAt || '').localeCompare(a.completedAt || '');
+    if (timeCmp !== 0) return timeCmp;
+    return compareVietnameseStudentNames(a, b);
+  });
+}
+
+/**
+ * Thống kê nhanh cho chế độ Điểm cao nhất theo nhiệm vụ (tính cả sĩ số/cặp chưa làm).
+ */
+export function summarizeStudentTaskBestSubmissions(
+  rows: StudentTaskBestSubmissionRow[]
+): StudentTaskBestSubmissionSummary {
+  const totalRows = rows.length;
+  if (totalRows === 0) {
+    return {
+      totalRows: 0,
+      submittedCount: 0,
+      unattemptedCount: 0,
+      passCount: 0,
+      failCount: 0,
+      passRate: 0,
+      avgBestScore: 0,
+      maxBestScore: 0,
+      avgDurationSeconds: 0,
+    };
+  }
+
+  let submittedCount = 0;
+  let unattemptedCount = 0;
+  let passCount = 0;
+  let failCount = 0;
+  let totalScore = 0;
+  let totalDuration = 0;
+  let maxBestScore = 0;
+
+  for (const r of rows) {
+    if (!r.hasSubmitted) {
+      unattemptedCount += 1;
+      continue;
+    }
+    submittedCount += 1;
+    if (r.status === 'pass') passCount += 1;
+    else failCount += 1;
+    const score = r.score ?? 0;
+    totalScore += score;
+    totalDuration += r.durationSeconds ?? 0;
+    if (score > maxBestScore) maxBestScore = score;
+  }
+
+  return {
+    totalRows,
+    submittedCount,
+    unattemptedCount,
+    passCount,
+    failCount,
+    passRate: totalRows > 0 ? Math.round((passCount / totalRows) * 100) : 0,
+    avgBestScore: submittedCount > 0 ? Math.round(totalScore / submittedCount) : 0,
+    maxBestScore,
+    avgDurationSeconds:
+      submittedCount > 0 ? Math.round(totalDuration / submittedCount) : 0,
+  };
 }
 
 /**
@@ -6664,7 +7290,99 @@ export function buildExplanationInsertHtml(
   return html;
 }
 
+/**
+ * Định dạng ngày (mặc định là ngày hiện tại theo múi giờ cục bộ hoặc timeZone chỉ định) sang dd/MM/yyyy để gắn vào tên nhiệm vụ tự động.
+ */
+export function formatTaskTitleDate(
+  dateInput?: Date | string | number,
+  timeZone?: string
+): string {
+  let target: Date;
+  if (dateInput instanceof Date) {
+    target = Number.isFinite(dateInput.getTime()) ? dateInput : new Date();
+  } else if (typeof dateInput === 'number') {
+    const parsed = new Date(dateInput);
+    target = Number.isFinite(parsed.getTime()) ? parsed : new Date();
+  } else if (typeof dateInput === 'string' && dateInput.trim()) {
+    const parsed = new Date(dateInput);
+    target = Number.isFinite(parsed.getTime()) ? parsed : new Date();
+  } else {
+    target = new Date();
+  }
 
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      ...(timeZone ? { timeZone } : {}),
+    }).formatToParts(target);
+    const partMap = new Map(parts.map((p) => [p.type, p.value]));
+    const day = partMap.get('day');
+    const month = partMap.get('month');
+    const year = partMap.get('year');
+    if (day && month && year) {
+      return `${day}/${month}/${year}`;
+    }
+  } catch {
+    // Fallback below if an invalid timeZone is provided
+  }
 
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(target.getDate())}/${pad(target.getMonth() + 1)}/${target.getFullYear()}`;
+}
 
+/**
+ * Tự động gắn thêm ngày tháng năm (dd/MM/yyyy) vào cuối tên nhiệm vụ được tạo tự động.
+ */
+export function buildAutoTaskTitle(
+  baseTitle: string,
+  dateInput?: Date | string | number,
+  timeZone?: string
+): string {
+  const cleanBase = baseTitle.trim();
+  if (!cleanBase) return '';
+  const dateLabel = formatTaskTitleDate(dateInput, timeZone);
+  if (!dateLabel) return cleanBase;
+  if (cleanBase.endsWith(dateLabel) || cleanBase.endsWith(`(${dateLabel})`)) {
+    return cleanBase;
+  }
+  return `${cleanBase} — ${dateLabel}`;
+}
 
+/**
+ * Chuẩn hóa danh sách ID lượt nộp bài cần xóa (loại bỏ giá trị rỗng, trùng lặp, phần tử không phải chuỗi).
+ */
+export function normalizeSubmissionDeleteIds(rawIds: unknown): string[] {
+  if (!Array.isArray(rawIds)) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawIds) {
+    if (typeof item !== 'string' && typeof item !== 'number') continue;
+    const trimmed = String(item).trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  return unique;
+}
+
+/**
+ * Xóa các bản ghi lịch sử nộp bài có ID nằm trong danh sách chỉ định.
+ */
+export function removeSubmissionsByIds<T extends { id: string }>(
+  submissions: T[],
+  idsToRemove: Iterable<string>
+): { remaining: T[]; deletedCount: number } {
+  const idSet = new Set(
+    Array.from(idsToRemove, (id) => String(id).trim()).filter(Boolean)
+  );
+  if (idSet.size === 0) {
+    return { remaining: submissions, deletedCount: 0 };
+  }
+  const remaining = submissions.filter((s) => !idSet.has(s.id));
+  return {
+    remaining,
+    deletedCount: submissions.length - remaining.length,
+  };
+}

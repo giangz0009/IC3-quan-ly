@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAdminTeachersSupabasePayload,
+  buildAutoTaskTitle,
+  buildClassSubmissionExportRows,
   buildExplanationInsertHtml,
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
   buildQuestionPayloadWithImage,
+  buildStudentTaskBestSubmissions,
   buildQuestionPayloadWithoutImage,
   buildRandomQuestionSetPayload,
   buildReorderedPartUpdates,
@@ -44,8 +47,10 @@ import {
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
   formatStudentsToCsv,
+  formatSubmissionDateTime,
   formatSubmissionsToCsv,
   formatSupabaseLoadingStatus,
+  formatTaskTitleDate,
   generateNextStudentCode,
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
@@ -62,6 +67,7 @@ import {
   getObsoleteQuestionStoragePathsOnUpdate,
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
+  getSubmissionDateKey,
   getSubmissionTaskFilterOptions,
   getTeacherPermissionDetails,
   getTeacherPermissions,
@@ -85,6 +91,7 @@ import {
   normalizeHotspotStoragePath,
   normalizeHotspotTargets,
   normalizeSchoolClassGrade,
+  normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   parseClassesCsv,
@@ -101,6 +108,7 @@ import {
   rankBattleParticipants,
   removeClassTaskAtIndex,
   removeExplanationImageUrl,
+  removeSubmissionsByIds,
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
   resolveQuestionImageRemovePlan,
@@ -121,6 +129,7 @@ import {
   suggestDefaultMinScore,
   summarizeClassStudentStats,
   summarizeClassTaskSubmissions,
+  summarizeStudentTaskBestSubmissions,
   summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
   summarizeKnowledgePartReadiness,
@@ -138,6 +147,7 @@ import type {
   ClassTaskItem,
   Question,
   StudentBreakState,
+  StudentProfile,
 } from '../types/ic3';
 
 test('normalizeVietnamesePassword handles Đ/đ, accents, and spaces accurately', () => {
@@ -2442,6 +2452,48 @@ test('splitVietnameseFullName, joinStudentFullName, and resolveStudentNameParts 
     firstName: 'Phúc',
     fullName: 'Lê Hoàng Phúc',
   });
+
+  // Deduplicates when both lastName and firstName contain the full name or overlap
+  assert.deepEqual(
+    resolveStudentNameParts({
+      lastName: 'Nguyễn Văn An',
+      firstName: 'Nguyễn Văn An',
+      fullName: 'Nguyễn Văn An',
+    }),
+    { lastName: 'Nguyễn Văn', firstName: 'An', fullName: 'Nguyễn Văn An' }
+  );
+  assert.deepEqual(
+    resolveStudentNameParts({
+      lastName: 'Nguyễn Văn An',
+      firstName: 'An',
+      fullName: 'Nguyễn Văn An',
+    }),
+    { lastName: 'Nguyễn Văn', firstName: 'An', fullName: 'Nguyễn Văn An' }
+  );
+  assert.deepEqual(
+    resolveStudentNameParts({
+      lastName: 'Nguyễn Văn',
+      firstName: 'Nguyễn Văn An',
+    }),
+    { lastName: 'Nguyễn Văn', firstName: 'An', fullName: 'Nguyễn Văn An' }
+  );
+  assert.deepEqual(
+    resolveStudentNameParts({
+      lastName: 'Nguyễn Văn An Nguyễn Văn An',
+      firstName: 'Nguyễn Văn An Nguyễn Văn An',
+      fullName: 'Nguyễn Văn An Nguyễn Văn An',
+    }),
+    { lastName: 'Nguyễn Văn', firstName: 'An', fullName: 'Nguyễn Văn An' }
+  );
+  // Preserves legitimate 2-word repeating surname+given name like Lê Lê
+  assert.deepEqual(
+    resolveStudentNameParts({
+      lastName: 'Lê',
+      firstName: 'Lê',
+      fullName: 'Lê Lê',
+    }),
+    { lastName: 'Lê', firstName: 'Lê', fullName: 'Lê Lê' }
+  );
 });
 
 test('student selection helpers toggle individual rows, select/deselect visible students, compute indeterminate state, and prune stale IDs', () => {
@@ -4212,13 +4264,520 @@ test('resolveQuestionImageRemovePlan distinguishes draft-only illustration remov
   );
 });
 
+test('formatSubmissionDateTime formats server ISO timestamps cleanly in dd/MM/yyyy HH:mm and handles invalid input', () => {
+  assert.equal(formatSubmissionDateTime(null), '—');
+  assert.equal(formatSubmissionDateTime(undefined), '—');
+  assert.equal(formatSubmissionDateTime(''), '—');
+  assert.equal(formatSubmissionDateTime('not-a-date'), '—');
+  assert.equal(
+    formatSubmissionDateTime('2026-12-13T02:05:30.000Z', 'Asia/Ho_Chi_Minh'),
+    '13/12/2026 09:05'
+  );
+  assert.equal(
+    formatSubmissionDateTime('2026-12-13T17:00:00.000Z', 'Asia/Ho_Chi_Minh'),
+    '14/12/2026 00:00'
+  );
+});
 
+test('getSubmissionDateKey and filterClassTaskSubmissions filter by dateFrom/dateTo accurately including timezone boundaries', () => {
+  assert.equal(
+    getSubmissionDateKey('2026-12-13T17:05:00.000Z', 'Asia/Ho_Chi_Minh'),
+    '2026-12-14'
+  );
+  assert.equal(getSubmissionDateKey('invalid-date'), '');
 
+  const subs: AdminTaskStatRecord[] = [
+    {
+      id: 's1',
+      studentId: 'st1',
+      studentName: 'Nguyễn An',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 80,
+      correctCount: 8,
+      totalCount: 10,
+      durationSeconds: 100,
+      completedAt: '2026-12-10T03:00:00.000Z', // 10:00 VN on 2026-12-10
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 60,
+      metMinScore: true,
+    },
+    {
+      id: 's2',
+      studentId: 'st2',
+      studentName: 'Trần Bình',
+      studentCode: '6A1-02',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 90,
+      correctCount: 9,
+      totalCount: 10,
+      durationSeconds: 90,
+      completedAt: '2026-12-12T17:30:00.000Z', // 00:30 VN on 2026-12-13
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 60,
+      metMinScore: true,
+    },
+    {
+      id: 's3',
+      studentId: 'st1',
+      studentName: 'Nguyễn An',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't1',
+      taskTitle: 'GM1',
+      score: 100,
+      correctCount: 10,
+      totalCount: 10,
+      durationSeconds: 80,
+      completedAt: '2026-12-14T08:00:00.000Z', // 15:00 VN on 2026-12-14
+      attemptNumber: 2,
+      requiredAttempts: 1,
+      minScore: 60,
+      metMinScore: true,
+    },
+  ];
 
+  // Single day filter
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all', {
+      dateFrom: '2026-12-13',
+      dateTo: '2026-12-13',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).map((s) => s.id),
+    ['s2']
+  );
 
+  // Range filter (also handles reversed inputs gracefully)
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all', {
+      dateFrom: '2026-12-13',
+      dateTo: '2026-12-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).map((s) => s.id),
+    ['s2', 's1']
+  );
 
+  // Open-ended dateFrom
+  assert.deepEqual(
+    filterClassTaskSubmissions(subs, 'c1', 'all', {
+      dateFrom: '2026-12-13',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).map((s) => s.id),
+    ['s3', 's2']
+  );
+});
 
+test('buildClassSubmissionExportRows includes every class student alphabetically even with zero submissions', () => {
+  const students: StudentProfile[] = [
+    {
+      id: 'st_thu',
+      classId: 'c1',
+      lastName: 'Trần Minh',
+      firstName: 'Thư',
+      fullName: 'Trần Minh Thư',
+      studentCode: '6A1-02',
+      passwordHash: 'tranminhthu',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+    {
+      id: 'st_an',
+      classId: 'c1',
+      lastName: 'Nguyễn Văn',
+      firstName: 'An',
+      fullName: 'Nguyễn Văn An',
+      studentCode: '6A1-01',
+      passwordHash: 'nguyenvanan',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+    {
+      id: 'st_phuc',
+      classId: 'c1',
+      lastName: 'Lê Hoàng',
+      firstName: 'Phúc',
+      fullName: 'Lê Hoàng Phúc',
+      studentCode: '6A1-03',
+      passwordHash: 'lehoangphuc',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+  ];
+  const submissions: AdminTaskStatRecord[] = [
+    {
+      id: 'sub_1',
+      studentId: 'st_thu',
+      studentName: 'Trần Minh Thư',
+      studentCode: '6A1-02',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 't_deleted',
+      taskTitle: 'Nhiệm vụ cũ',
+      score: 90,
+      correctCount: 9,
+      totalCount: 10,
+      durationSeconds: 75,
+      completedAt: '2026-12-13T03:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 60,
+      metMinScore: true,
+    },
+  ];
 
+  const { detailRows, summaryRows } = buildClassSubmissionExportRows({
+    students,
+    submissions,
+    activeTaskIds: ['t_active'],
+    className: '6A1',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
 
+  // Sorted Vietnamese A->Z: An, Phúc (both 0 submissions), Thư (1 submission on deleted task)
+  assert.deepEqual(
+    detailRows.map((r) => [r.fullName, r.hasSubmitted, r.resultLabel, r.taskStatusLabel]),
+    [
+      ['Nguyễn Văn An', false, 'Chưa làm bài', '—'],
+      ['Lê Hoàng Phúc', false, 'Chưa làm bài', '—'],
+      ['Trần Minh Thư', true, 'Đạt', 'Đã xóa'],
+    ]
+  );
+  assert.deepEqual(
+    summaryRows.map((r) => [r.fullName, r.submissionCount, r.bestScore, r.statusLabel]),
+    [
+      ['Nguyễn Văn An', 0, '', 'Chưa làm bài'],
+      ['Lê Hoàng Phúc', 0, '', 'Chưa làm bài'],
+      ['Trần Minh Thư', 1, 90, 'Đã có lượt đạt'],
+    ]
+  );
+});
 
+test('buildStudentTaskBestSubmissions selects highest score per student per task and retains unattempted students as Chưa làm', () => {
+  const students: StudentProfile[] = [
+    {
+      id: 'st_huy',
+      classId: 'c1',
+      lastName: 'Đỗ Gia',
+      firstName: 'Huy',
+      fullName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      passwordHash: 'dogiahuy',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+    {
+      id: 'st_thu',
+      classId: 'c1',
+      lastName: 'Trần Minh',
+      firstName: 'Thư',
+      fullName: 'Trần Minh Thư',
+      studentCode: '6A1-02',
+      passwordHash: 'tranminhthu',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+    {
+      id: 'st_phuc',
+      classId: 'c1',
+      lastName: 'Lê Hoàng',
+      firstName: 'Phúc',
+      fullName: 'Lê Hoàng Phúc',
+      studentCode: '6A1-03',
+      passwordHash: 'lehoangphuc',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+  ];
+
+  const tasks: ClassTaskItem[] = [
+    {
+      id: 'task_gm1',
+      classId: 'c1',
+      orderIndex: 1,
+      title: 'Máy tính cơ bản GM1',
+      description: '',
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      moduleFilter: 'all',
+      quizMode: 'practice',
+      questionIds: ['q1', 'q2', 'q3', 'q4', 'q5'],
+      estimatedMinutes: 10,
+      requiredAttempts: 1,
+      minScore: 40,
+    },
+  ];
+
+  const submissions: AdminTaskStatRecord[] = [
+    // Huy attempted GM1 three times: fail 20 -> pass 50 (fastest tie) -> pass 40 -> pass 50 (slower)
+    {
+      id: 'sub_h1',
+      studentId: 'st_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 'task_gm1',
+      taskTitle: 'Máy tính cơ bản GM1',
+      score: 20,
+      correctCount: 2,
+      totalCount: 5,
+      durationSeconds: 120,
+      completedAt: '2026-12-10T02:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: false,
+    },
+    {
+      id: 'sub_h2',
+      studentId: 'st_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 'task_gm1',
+      taskTitle: 'Máy tính cơ bản GM1',
+      score: 50,
+      correctCount: 5,
+      totalCount: 5,
+      durationSeconds: 65,
+      completedAt: '2026-12-11T02:00:00.000Z',
+      attemptNumber: 2,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: true,
+    },
+    {
+      id: 'sub_h3',
+      studentId: 'st_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 'task_gm1',
+      taskTitle: 'Máy tính cơ bản GM1',
+      score: 50,
+      correctCount: 5,
+      totalCount: 5,
+      durationSeconds: 90,
+      completedAt: '2026-12-12T02:00:00.000Z',
+      attemptNumber: 3,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: true,
+    },
+    // Thư attempted GM1 once and failed
+    {
+      id: 'sub_t1',
+      studentId: 'st_thu',
+      studentName: 'Trần Minh Thư',
+      studentCode: '6A1-02',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 'task_gm1',
+      taskTitle: 'Máy tính cơ bản GM1',
+      score: 30,
+      correctCount: 3,
+      totalCount: 5,
+      durationSeconds: 100,
+      completedAt: '2026-12-11T03:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 40,
+      metMinScore: false,
+    },
+    // Historical submission on a deleted task by Huy
+    {
+      id: 'sub_old',
+      studentId: 'st_huy',
+      studentName: 'Đỗ Gia Huy',
+      studentCode: '6A1-01',
+      schoolId: 'sch1',
+      classId: 'c1',
+      taskId: 'task_deleted',
+      taskTitle: 'Nhiệm vụ đã xóa',
+      score: 80,
+      correctCount: 8,
+      totalCount: 10,
+      durationSeconds: 85,
+      completedAt: '2026-12-09T02:00:00.000Z',
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 60,
+      metMinScore: true,
+    },
+  ];
+
+  // Specific active task GM1: 3 students -> Huy (50, 3 attempts), Thư (30, 1 attempt), Phúc (unattempted)
+  const gm1Rows = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students,
+    tasks,
+    submissions,
+    taskId: 'task_gm1',
+    sortBy: 'score_desc',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+  assert.deepEqual(
+    gm1Rows.map((r) => [
+      r.studentName,
+      r.attemptCount,
+      r.score,
+      r.durationSeconds,
+      r.status,
+      r.bestSubmission?.id ?? null,
+    ]),
+    [
+      ['Đỗ Gia Huy', 3, 50, 65, 'pass', 'sub_h2'],
+      ['Trần Minh Thư', 1, 30, 100, 'fail', 'sub_t1'],
+      ['Lê Hoàng Phúc', 0, null, null, 'unattempted', null],
+    ]
+  );
+
+  // Status filter applied AFTER selecting best score: Huy is excluded from 'fail' despite attempt #1 having score 20
+  const failOnly = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students,
+    tasks,
+    submissions,
+    taskId: 'task_gm1',
+    statusFilter: 'fail',
+  });
+  assert.deepEqual(
+    failOnly.map((r) => r.studentName),
+    ['Trần Minh Thư']
+  );
+
+  // Status filter 'unattempted' & search by 'chưa làm'
+  const unattemptedOnly = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students,
+    tasks,
+    submissions,
+    taskId: 'task_gm1',
+    statusFilter: 'unattempted',
+  });
+  assert.deepEqual(
+    unattemptedOnly.map((r) => [r.studentName, r.status, r.minScore]),
+    [['Lê Hoàng Phúc', 'unattempted', 40]]
+  );
+  assert.equal(
+    buildStudentTaskBestSubmissions({
+      classId: 'c1',
+      students,
+      tasks,
+      submissions,
+      taskId: 'task_gm1',
+      searchQuery: 'chưa làm',
+    }).length,
+    1
+  );
+
+  // Date filter applied BEFORE picking best score: only submissions on 2026-12-10 -> Huy's best is score 20 (fail), Thư & Phúc unattempted
+  const dateFiltered = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students,
+    tasks,
+    submissions,
+    taskId: 'task_gm1',
+    dateFrom: '2026-12-10',
+    dateTo: '2026-12-10',
+    timeZone: 'Asia/Ho_Chi_Minh',
+    sortBy: 'name_asc',
+  });
+  assert.deepEqual(
+    dateFiltered.map((r) => [r.studentName, r.score, r.status]),
+    [
+      ['Đỗ Gia Huy', 20, 'fail'],
+      ['Lê Hoàng Phúc', null, 'unattempted'],
+      ['Trần Minh Thư', null, 'unattempted'],
+    ]
+  );
+
+  // All tasks (active GM1 + deleted task): 2 tasks x 3 students = 6 rows, deleted task marked properly
+  const allRows = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students,
+    tasks,
+    submissions,
+  });
+  assert.equal(allRows.length, 6);
+  const deletedTaskRows = allRows.filter((r) => r.taskId === 'task_deleted');
+  assert.equal(deletedTaskRows.length, 3);
+  assert.equal(deletedTaskRows.every((r) => r.isDeletedTask), true);
+
+  // Summary calculation
+  const summary = summarizeStudentTaskBestSubmissions(gm1Rows);
+  assert.deepEqual(summary, {
+    totalRows: 3,
+    submittedCount: 2,
+    unattemptedCount: 1,
+    passCount: 1,
+    failCount: 1,
+    passRate: 33,
+    avgBestScore: 40,
+    maxBestScore: 50,
+    avgDurationSeconds: 83,
+  });
+});
+
+test('formatTaskTitleDate and buildAutoTaskTitle append dd/MM/yyyy cleanly without duplicating', () => {
+  assert.equal(
+    formatTaskTitleDate('2026-12-13T18:30:00.000Z', 'Asia/Ho_Chi_Minh'),
+    '14/12/2026'
+  );
+  assert.equal(
+    formatTaskTitleDate('2026-12-13T10:00:00.000Z', 'Asia/Ho_Chi_Minh'),
+    '13/12/2026'
+  );
+  assert.equal(
+    buildAutoTaskTitle(
+      'LV1 — Phần cứng, Bộ nhớ & Thiết bị ngoại vi (GM1)',
+      '2026-12-13T10:00:00.000Z',
+      'Asia/Ho_Chi_Minh'
+    ),
+    'LV1 — Phần cứng, Bộ nhớ & Thiết bị ngoại vi (GM1) — 13/12/2026'
+  );
+  assert.equal(
+    buildAutoTaskTitle(
+      'LV1 — GMetrix Nền tảng Phần cứng & Hệ điều hành — 13/12/2026',
+      '2026-12-13T10:00:00.000Z',
+      'Asia/Ho_Chi_Minh'
+    ),
+    'LV1 — GMetrix Nền tảng Phần cứng & Hệ điều hành — 13/12/2026'
+  );
+  assert.equal(buildAutoTaskTitle('   ', '2026-12-13T10:00:00.000Z'), '');
+});
+
+test('normalizeSubmissionDeleteIds and removeSubmissionsByIds sanitize and remove submission records cleanly', () => {
+  assert.deepEqual(
+    normalizeSubmissionDeleteIds([' sub_1 ', '', null, 'sub_2', 'sub_1', 123]),
+    ['sub_1', 'sub_2', '123']
+  );
+  assert.deepEqual(normalizeSubmissionDeleteIds('sub_1'), []);
+
+  const items = [{ id: 'sub_1' }, { id: 'sub_2' }, { id: 'sub_3' }];
+  const res = removeSubmissionsByIds(items, ['sub_1', 'sub_3', 'missing']);
+  assert.equal(res.deletedCount, 2);
+  assert.deepEqual(
+    res.remaining.map((r) => r.id),
+    ['sub_2']
+  );
+});
 

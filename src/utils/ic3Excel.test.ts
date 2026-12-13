@@ -4,12 +4,15 @@ import * as XLSX from 'xlsx';
 import type { Question } from '../types/ic3';
 import {
   buildQuestionBankExportPackage,
+  buildStudentTaskBestSubmissions,
   gradeQuestion,
 } from './ic3Rules';
 import {
+  buildClassSubmissionHistoryExcelBuffer,
   buildClassesExcelBuffer,
   buildClassesSampleExcelBuffer,
   buildQuestionBankExcelBuffer,
+  buildStudentTaskBestExcelBuffer,
   buildStudentsExcelBuffer,
   buildStudentsSampleExcelBuffer,
   parseClassesExcelSheet,
@@ -365,5 +368,196 @@ test('Question Bank Excel export and re-import preserve matrix_choice and option
   assert.equal(singlePayload.imageUrl, 'https://example.com/ram-stick.png');
   assert.equal(gradeQuestion(parsed.bundle.questions[1], 'b'), true);
 });
+
+test('Class submission history Excel export includes all class students even with 0 submissions and creates LichSuNopBai + TongHopHocSinh sheets', () => {
+  const bytes = buildClassSubmissionHistoryExcelBuffer({
+    students: [
+      {
+        id: 'st_b',
+        classId: 'c1',
+        lastName: 'Trần Minh',
+        firstName: 'Thư',
+        fullName: 'Trần Minh Thư',
+        studentCode: '6A1-02',
+        passwordHash: 'tranminhthu',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      {
+        id: 'st_a',
+        classId: 'c1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
+        fullName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        passwordHash: 'dogiahuy',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+    ],
+    submissions: [
+      {
+        id: 'sub_1',
+        studentId: 'st_a',
+        studentName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        schoolId: 'sch1',
+        classId: 'c1',
+        taskId: 'task_1',
+        taskTitle: 'Phần cứng GM1',
+        score: 100,
+        correctCount: 5,
+        totalCount: 5,
+        durationSeconds: 95,
+        completedAt: '2026-12-13T02:15:00.000Z',
+        attemptNumber: 1,
+        requiredAttempts: 1,
+        minScore: 70,
+        metMinScore: true,
+      },
+    ],
+    activeTaskIds: ['task_1'],
+    className: '6A1',
+    schoolName: 'THCS Nguyễn Du',
+    filterSummary: 'Ngày nộp: 2026-12-13',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+
+  const wb = readTabularExcelWorkbookBuffer(bytes, ['lichsunopbai']);
+  assert.deepEqual(wb.sheetNames, ['LichSuNopBai', 'TongHopHocSinh', 'ThongTinLoc']);
+
+  const detail = wb.sheets['LichSuNopBai'];
+  assert.equal(detail.length, 3); // header + Huy (submitted) + Thư (never submitted)
+  assert.equal(detail[1][4], 'Đỗ Gia Huy');
+  assert.equal(detail[1][13], '13/12/2026 09:15');
+  assert.equal(detail[1][14], 'Đạt');
+  assert.equal(detail[2][4], 'Trần Minh Thư');
+  assert.equal(detail[2][8], '0');
+  assert.equal(detail[2][14], 'Chưa làm bài');
+
+  const summary = wb.sheets['TongHopHocSinh'];
+  assert.equal(summary.length, 3);
+  assert.equal(summary[1][6], 1);
+  assert.equal(summary[1][8], 100);
+  assert.equal(summary[2][6], 0);
+  assert.equal(summary[2][11], 'Chưa làm bài');
+});
+
+test('Student-task best score Excel export generates DiemCaoNhatTheoNV and ThongTinLoc with Chưa làm rows', () => {
+  const bestRows = buildStudentTaskBestSubmissions({
+    classId: 'c1',
+    students: [
+      {
+        id: 'st_a',
+        classId: 'c1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
+        fullName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        passwordHash: 'dogiahuy',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      {
+        id: 'st_b',
+        classId: 'c1',
+        lastName: 'Trần Minh',
+        firstName: 'Thư',
+        fullName: 'Trần Minh Thư',
+        studentCode: '6A1-02',
+        passwordHash: 'tranminhthu',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+    ],
+    tasks: [
+      {
+        id: 'task_1',
+        classId: 'c1',
+        orderIndex: 1,
+        title: 'Phần cứng GM1',
+        description: '',
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        moduleFilter: 'all',
+        quizMode: 'practice',
+        questionIds: ['q1', 'q2', 'q3', 'q4', 'q5'],
+        estimatedMinutes: 10,
+        requiredAttempts: 1,
+        minScore: 40,
+      },
+    ],
+    submissions: [
+      {
+        id: 'sub_1',
+        studentId: 'st_a',
+        studentName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        schoolId: 'sch1',
+        classId: 'c1',
+        taskId: 'task_1',
+        taskTitle: 'Phần cứng GM1',
+        score: 20,
+        correctCount: 2,
+        totalCount: 5,
+        durationSeconds: 95,
+        completedAt: '2026-12-13T01:00:00.000Z',
+        attemptNumber: 1,
+        requiredAttempts: 1,
+        minScore: 40,
+        metMinScore: false,
+      },
+      {
+        id: 'sub_2',
+        studentId: 'st_a',
+        studentName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        schoolId: 'sch1',
+        classId: 'c1',
+        taskId: 'task_1',
+        taskTitle: 'Phần cứng GM1',
+        score: 50,
+        correctCount: 5,
+        totalCount: 5,
+        durationSeconds: 70,
+        completedAt: '2026-12-13T02:15:00.000Z',
+        attemptNumber: 2,
+        requiredAttempts: 1,
+        minScore: 40,
+        metMinScore: true,
+      },
+    ],
+    taskId: 'task_1',
+    sortBy: 'score_desc',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+
+  const bytes = buildStudentTaskBestExcelBuffer({
+    rows: bestRows,
+    className: '6A1',
+    schoolName: 'THCS Nguyễn Du',
+    filterSummary: 'Nhiệm vụ: Phần cứng GM1',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+
+  const wb = readTabularExcelWorkbookBuffer(bytes, ['diemcaonhattheonv']);
+  assert.deepEqual(wb.sheetNames, ['DiemCaoNhatTheoNV', 'ThongTinLoc']);
+  const sheet = wb.sheets['DiemCaoNhatTheoNV'];
+  assert.equal(sheet.length, 3); // header + Huy (50, 2 attempts) + Thư (Chưa làm)
+  assert.equal(sheet[1][4], 'Đỗ Gia Huy');
+  assert.equal(sheet[1][8], 2);
+  assert.equal(sheet[1][10], 50);
+  assert.equal(sheet[1][13], '13/12/2026 09:15');
+  assert.equal(sheet[1][14], 'Đạt');
+  assert.equal(sheet[2][4], 'Trần Minh Thư');
+  assert.equal(sheet[2][8], 0);
+  assert.equal(sheet[2][14], 'Chưa làm');
+});
+
 
 

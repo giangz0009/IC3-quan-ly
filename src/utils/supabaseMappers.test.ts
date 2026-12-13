@@ -195,3 +195,49 @@ test('domain row mappers round-trip schools, classes, students, question bank, t
   assert.equal(legacyStudent.fullName, 'Phạm Bảo Ngọc');
 });
 
+test('buildFullDatabaseSupabasePayload and mapSubmissionsFromRows preserve submissions and task_title after task deletion', () => {
+  const seed = createSeedDatabase();
+  const sampleStudent = seed.students[0];
+  const sampleClass = seed.classes.find((c) => c.id === sampleStudent.classId)!;
+  const deletedSub = {
+    id: 'sub_deleted_task_01',
+    studentId: sampleStudent.id,
+    studentName: sampleStudent.fullName,
+    studentCode: sampleStudent.studentCode,
+    schoolId: sampleClass.schoolId,
+    classId: sampleStudent.classId,
+    taskId: 'task_already_deleted',
+    taskTitle: 'Bài tập cũ đã xóa',
+    score: 80,
+    correctCount: 8,
+    totalCount: 10,
+    durationSeconds: 120,
+    completedAt: '2026-12-10T08:30:00.000Z',
+    attemptNumber: 1,
+    requiredAttempts: 1,
+    minScore: 60,
+    metMinScore: true,
+  };
+
+  const payload = buildFullDatabaseSupabasePayload({
+    ...seed,
+    submissions: [deletedSub, ...seed.submissions],
+  });
+
+  const mappedRow = payload.submissions.find(
+    (row) => row.task_id === 'task_already_deleted'
+  );
+  assert.ok(mappedRow, 'Submission for deleted task must remain in payload');
+  assert.equal(mappedRow.task_title, 'Bài tập cũ đã xóa');
+
+  const roundTripped = mapSubmissionsFromRows(
+    [mappedRow as unknown as Record<string, unknown>],
+    seed.students,
+    seed.classTaskConfigs
+  );
+  assert.equal(roundTripped.length, 1);
+  assert.equal(roundTripped[0].taskId, 'task_already_deleted');
+  assert.equal(roundTripped[0].taskTitle, 'Bài tập cũ đã xóa');
+  assert.equal(roundTripped[0].completedAt, '2026-12-10T08:30:00.000Z');
+});
+

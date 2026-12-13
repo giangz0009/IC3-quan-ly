@@ -325,7 +325,8 @@ create table if not exists public.student_task_submissions (
   school_id text not null references public.schools(id) on delete cascade,
   class_id text not null references public.classes(id) on delete cascade,
   student_id text not null references public.students(id) on delete cascade,
-  task_id text not null references public.class_tasks(id) on delete cascade,
+  task_id text not null,
+  task_title text,
   score integer not null check (score >= 0),
   correct_count integer not null check (correct_count >= 0),
   total_count integer not null check (total_count >= 0),
@@ -337,6 +338,29 @@ create table if not exists public.student_task_submissions (
   answers_snapshot jsonb,
   completed_at timestamptz not null default now()
 );
+
+alter table public.student_task_submissions add column if not exists task_title text;
+
+do $$
+declare
+  fk_name text;
+begin
+  for fk_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.student_task_submissions'::regclass
+      and confrelid = 'public.class_tasks'::regclass
+      and contype = 'f'
+  loop
+    execute format('alter table public.student_task_submissions drop constraint if exists %I', fk_name);
+  end loop;
+end $$;
+
+update public.student_task_submissions s
+set task_title = ct.title
+from public.class_tasks ct
+where s.task_id = ct.id
+  and (s.task_title is null or btrim(s.task_title) = '');
 
 alter table public.student_task_submissions drop constraint if exists student_task_submissions_score_check;
 alter table public.student_task_submissions add constraint student_task_submissions_score_check check (score >= 0);

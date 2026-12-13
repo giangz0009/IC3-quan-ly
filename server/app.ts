@@ -34,9 +34,11 @@ import {
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
   normalizeSchoolClassGrade,
+  normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  removeSubmissionsByIds,
   resolveBreakStateAtTime,
   resolveStudentNameParts,
   resolveUpdatedQuestionTips,
@@ -70,6 +72,7 @@ import {
   type SupabaseSyncStatus,
   batchCreateClassesOnSupabase,
   batchDeleteQuestionsOnSupabaseServer,
+  batchDeleteSubmissionsOnSupabase,
   batchCreateStudentsOnSupabase,
   batchUpdatePartsReadinessOnSupabase,
   createBattleRoomOnSupabase,
@@ -91,6 +94,7 @@ import {
   deleteQuestionSetOnSupabaseServer,
   deleteSchoolOnSupabase,
   deleteStudentOnSupabase,
+  deleteSubmissionOnSupabase,
   deleteTeacherOnSupabaseServer,
   fetchAdminDatabaseFromSupabase,
   fetchSupabaseSampleQuestionsOnServer,
@@ -3023,16 +3027,13 @@ export function createApp(): express.Express {
         tasks: normalizedTasks,
       };
 
-      const keepIds = new Set(normalizedTasks.map((t) => t.id));
-      const deletedTaskIds = new Set(
-        (existingConfig?.tasks ?? [])
-          .map((t) => t.id)
-          .filter((id) => !keepIds.has(id))
+      const existingTitleById = new Map(
+        (existingConfig?.tasks ?? []).map((t) => [t.id, t.title])
       );
-      if (deletedTaskIds.size > 0) {
-        db.submissions = db.submissions.filter(
-          (sub) => !deletedTaskIds.has(sub.taskId)
-        );
+      for (const sub of db.submissions) {
+        if (!sub.taskTitle && existingTitleById.has(sub.taskId)) {
+          sub.taskTitle = existingTitleById.get(sub.taskId)!;
+        }
       }
 
       const idx = db.classTaskConfigs.findIndex((c) => c.classId === classId);
@@ -3141,6 +3142,79 @@ export function createApp(): express.Express {
 
       saveLocalDb();
       return res.status(201).json(record);
+    })
+  );
+
+  app.delete(
+    '/api/submissions/:id',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const submissionId = String(req.params.id ?? '').trim();
+      if (!submissionId) {
+        return res.status(400).json({ error: 'Thiếu ID lượt nộp bài cần xóa.' });
+      }
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const deleted = await deleteSubmissionOnSupabase(client, submissionId);
+        if (!deleted) {
+          return res
+            .status(404)
+            .json({ error: 'Không tìm thấy lượt nộp bài cần xóa.' });
+        }
+        return res.json({ ok: true });
+      }
+      const db = getLocalDb();
+      const { remaining, deletedCount } = removeSubmissionsByIds(db.submissions, [
+        submissionId,
+      ]);
+      if (deletedCount === 0) {
+        return res
+          .status(404)
+          .json({ error: 'Không tìm thấy lượt nộp bài cần xóa.' });
+      }
+      db.submissions = remaining;
+      saveLocalDb();
+      return res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/submissions/batch-delete',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const { ids } = (req.body ?? {}) as { ids?: unknown };
+      if (!Array.isArray(ids)) {
+        return res
+          .status(400)
+          .json({ error: 'Danh sách lượt nộp bài cần xóa không hợp lệ.' });
+      }
+      const cleanIds = normalizeSubmissionDeleteIds(ids);
+      if (cleanIds.length === 0) {
+        return res
+          .status(400)
+          .json({ error: 'Chưa chọn lượt nộp bài nào để xóa.' });
+      }
+      if (cleanIds.length > 1000) {
+        return res
+          .status(400)
+          .json({ error: 'Chỉ hỗ trợ xóa tối đa 1000 lượt nộp bài mỗi lần.' });
+      }
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const deletedCount = await batchDeleteSubmissionsOnSupabase(
+          client,
+          cleanIds
+        );
+        return res.json({ ok: true, deletedCount });
+      }
+      const db = getLocalDb();
+      const { remaining, deletedCount } = removeSubmissionsByIds(
+        db.submissions,
+        cleanIds
+      );
+      db.submissions = remaining;
+      saveLocalDb();
+      return res.json({ ok: true, deletedCount });
     })
   );
 

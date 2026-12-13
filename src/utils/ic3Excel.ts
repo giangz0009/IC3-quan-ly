@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type {
+  AdminTaskStatRecord,
   IC3Level,
   IC3Module,
   KnowledgeCategory,
@@ -8,6 +9,9 @@ import type {
   StudentProfile,
 } from '../types/ic3';
 import {
+  buildClassSubmissionExportRows,
+  formatDuration,
+  formatSubmissionDateTime,
   normalizeVietnamesePassword,
   parseClassesTabularRows,
   parseQuestionBankTabularRows,
@@ -17,6 +21,7 @@ import {
   type ParsedStudentRow,
   type QuestionBankExportPackage,
   type QuestionBankImportBundle,
+  type StudentTaskBestSubmissionRow,
 } from './ic3Rules';
 
 export interface ParsedExcelWorkbookData {
@@ -708,6 +713,242 @@ export function buildStudentsSampleExcelBuffer(className = '6A1'): Uint8Array {
   ]);
   wsGuide['!cols'] = [{ wch: 94 }];
   XLSX.utils.book_append_sheet(wb, wsGuide, 'HuongDan');
+
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+/**
+ * Xuất Excel Lịch sử Nộp bài dựa theo danh sách học sinh của lớp:
+ * - Sheet "LichSuNopBai": chi tiết từng lượt nộp (học sinh chưa làm bài vẫn được xuất 1 dòng "Chưa làm bài").
+ * - Sheet "TongHopHocSinh": tổng hợp 1 dòng / 1 học sinh (số lượt, điểm cao nhất, ngày nộp gần nhất).
+ * - Sheet "ThongTinLoc": thông tin lớp và bộ lọc đang áp dụng.
+ */
+export function buildClassSubmissionHistoryExcelBuffer(params: {
+  students: StudentProfile[];
+  submissions: AdminTaskStatRecord[];
+  activeTaskIds: Iterable<string>;
+  className: string;
+  schoolName?: string;
+  selectedStudentId?: string;
+  filterSummary?: string;
+  timeZone?: string;
+}): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const { detailRows, summaryRows } = buildClassSubmissionExportRows(params);
+
+  const detailHeaders = [
+    'STT',
+    'Mã HS',
+    'Họ',
+    'Tên',
+    'Họ và tên',
+    'Lớp',
+    'Nhiệm vụ',
+    'Trạng thái NV',
+    'Lần làm',
+    'Đúng/Tổng',
+    'Điểm',
+    'Điểm sàn',
+    'Thời gian',
+    'Ngày nộp (Server)',
+    'Kết quả',
+  ];
+  const detailMatrix: unknown[][] = [
+    detailHeaders,
+    ...detailRows.map((r, idx) => [
+      idx + 1,
+      r.studentCode,
+      r.lastName,
+      r.firstName,
+      r.fullName,
+      r.className,
+      r.taskTitle,
+      r.taskStatusLabel,
+      r.attemptLabel,
+      r.correctTotalLabel,
+      r.score,
+      r.minScore,
+      r.durationLabel,
+      r.completedAtFormatted,
+      r.resultLabel,
+    ]),
+  ];
+  const wsDetail = XLSX.utils.aoa_to_sheet(detailMatrix);
+  wsDetail['!cols'] = [
+    { wch: 6 },  // STT
+    { wch: 14 }, // Mã HS
+    { wch: 20 }, // Họ
+    { wch: 14 }, // Tên
+    { wch: 26 }, // Họ và tên
+    { wch: 10 }, // Lớp
+    { wch: 36 }, // Nhiệm vụ
+    { wch: 14 }, // Trạng thái NV
+    { wch: 10 }, // Lần làm
+    { wch: 12 }, // Đúng/Tổng
+    { wch: 10 }, // Điểm
+    { wch: 10 }, // Điểm sàn
+    { wch: 12 }, // Thời gian
+    { wch: 20 }, // Ngày nộp (Server)
+    { wch: 16 }, // Kết quả
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDetail, 'LichSuNopBai');
+
+  const summaryHeaders = [
+    'STT',
+    'Mã HS',
+    'Họ',
+    'Tên',
+    'Họ và tên',
+    'Lớp',
+    'Số lượt nộp',
+    'Số lượt đạt',
+    'Điểm cao nhất',
+    'Điểm TB',
+    'Lần nộp gần nhất (Server)',
+    'Trạng thái',
+  ];
+  const summaryMatrix: unknown[][] = [
+    summaryHeaders,
+    ...summaryRows.map((r, idx) => [
+      idx + 1,
+      r.studentCode,
+      r.lastName,
+      r.firstName,
+      r.fullName,
+      r.className,
+      r.submissionCount,
+      r.passCount,
+      r.bestScore,
+      r.avgScore,
+      r.latestSubmittedAt,
+      r.statusLabel,
+    ]),
+  ];
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryMatrix);
+  wsSummary['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 26 },
+    { wch: 10 },
+    { wch: 13 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 12 },
+    { wch: 24 },
+    { wch: 20 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'TongHopHocSinh');
+
+  const wsInfo = XLSX.utils.aoa_to_sheet([
+    ['THÔNG TIN XUẤT LỊCH SỬ NỘP BÀI THEO LỚP'],
+    ['Trường học', params.schoolName || '—'],
+    ['Lớp học', params.className || '—'],
+    ['Sĩ số học sinh xuất', summaryRows.length],
+    ['Tổng dòng chi tiết', detailRows.length],
+    ['Bộ lọc đang áp dụng', params.filterSummary || 'Tất cả lượt nộp của lớp'],
+    ['Thời điểm xuất tệp', formatSubmissionDateTime(new Date().toISOString(), params.timeZone)],
+  ]);
+  wsInfo['!cols'] = [{ wch: 24 }, { wch: 64 }];
+  XLSX.utils.book_append_sheet(wb, wsInfo, 'ThongTinLoc');
+
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+/**
+ * Xuất Excel bảng Điểm cao nhất mà mỗi học sinh đạt được với từng nhiệm vụ cụ thể
+ * (học sinh chưa làm nhiệm vụ đó vẫn được xuất với trạng thái "Chưa làm").
+ */
+export function buildStudentTaskBestExcelBuffer(params: {
+  rows: StudentTaskBestSubmissionRow[];
+  className: string;
+  schoolName?: string;
+  filterSummary?: string;
+  timeZone?: string;
+}): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const headers = [
+    'STT',
+    'Mã HS',
+    'Họ',
+    'Tên',
+    'Họ và tên',
+    'Lớp',
+    'Nhiệm vụ',
+    'Trạng thái NV',
+    'Số lượt làm',
+    'Đúng/Tổng (Cao nhất)',
+    'Điểm cao nhất',
+    'Điểm sàn',
+    'Thời gian',
+    'Ngày nộp (Server)',
+    'Kết quả',
+  ];
+
+  const matrix: unknown[][] = [
+    headers,
+    ...params.rows.map((r, idx) => [
+      idx + 1,
+      r.studentCode,
+      r.lastName,
+      r.firstName,
+      r.studentName,
+      params.className,
+      r.taskTitle,
+      r.isDeletedTask ? 'Đã xóa' : 'Đang giao',
+      r.attemptCount,
+      r.hasSubmitted && r.correctCount !== null && r.totalCount !== null
+        ? `${r.correctCount}/${r.totalCount}`
+        : '—',
+      r.hasSubmitted && r.score !== null ? r.score : '',
+      r.minScore !== null ? r.minScore : '',
+      r.hasSubmitted && r.durationSeconds !== null
+        ? formatDuration(r.durationSeconds)
+        : '—',
+      r.hasSubmitted && r.completedAt
+        ? formatSubmissionDateTime(r.completedAt, params.timeZone)
+        : '—',
+      r.status === 'pass'
+        ? 'Đạt'
+        : r.status === 'fail'
+          ? 'Chưa đạt'
+          : 'Chưa làm',
+    ]),
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(matrix);
+  ws['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 26 },
+    { wch: 10 },
+    { wch: 36 },
+    { wch: 14 },
+    { wch: 13 },
+    { wch: 20 },
+    { wch: 15 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 20 },
+    { wch: 14 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'DiemCaoNhatTheoNV');
+
+  const wsInfo = XLSX.utils.aoa_to_sheet([
+    ['BÁO CÁO ĐIỂM CAO NHẤT THEO TỪNG NHIỆM VỤ'],
+    ['Trường học', params.schoolName || '—'],
+    ['Lớp học', params.className || '—'],
+    ['Tổng số dòng xuất', params.rows.length],
+    ['Bộ lọc đang áp dụng', params.filterSummary || 'Điểm cao nhất theo từng nhiệm vụ'],
+    ['Thời điểm xuất tệp', formatSubmissionDateTime(new Date().toISOString(), params.timeZone)],
+  ]);
+  wsInfo['!cols'] = [{ wch: 24 }, { wch: 64 }];
+  XLSX.utils.book_append_sheet(wb, wsInfo, 'ThongTinLoc');
 
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   return new Uint8Array(out);

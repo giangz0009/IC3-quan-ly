@@ -508,10 +508,11 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     e.preventDefault();
     if (!permissions.canManageClassesAndStudents) return;
     if (!activeClass && !editingStudent) return;
-    const trimmedLast = studentForm.lastName.trim();
-    const trimmedFirst = studentForm.firstName.trim();
-    const fullName = joinStudentFullName(trimmedLast, trimmedFirst);
-    if (!fullName) {
+    const nameParts = resolveStudentNameParts({
+      lastName: studentForm.lastName,
+      firstName: studentForm.firstName,
+    });
+    if (!nameParts.fullName) {
       onNotify('Vui lòng nhập Họ và Tên học sinh.', true);
       return;
     }
@@ -519,9 +520,9 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     try {
       if (editingStudent) {
         const updated = await api.updateStudent(editingStudent.id, {
-          lastName: trimmedLast,
-          firstName: trimmedFirst,
-          fullName,
+          lastName: nameParts.lastName,
+          firstName: nameParts.firstName,
+          fullName: nameParts.fullName,
           studentCode: studentForm.studentCode,
           alwaysBreakReady: studentForm.alwaysBreakReady,
         });
@@ -533,9 +534,9 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       } else if (activeClass) {
         const created = await api.createStudent({
           classId: activeClass.id,
-          lastName: trimmedLast,
-          firstName: trimmedFirst,
-          fullName,
+          lastName: nameParts.lastName,
+          firstName: nameParts.firstName,
+          fullName: nameParts.fullName,
           studentCode: studentForm.studentCode,
           alwaysBreakReady: studentForm.alwaysBreakReady,
         });

@@ -1892,7 +1892,7 @@ test('HttpOnly session cookie persists auth across reloads, enforces HTTPS ifram
   assert.equal(afterLogoutBoot.status, 401);
 });
 
-test('Deleting a class task via PUT /api/class-tasks/:classId persists across bootstrap and cascades linked submissions cleanly', async () => {
+test('Deleting a class task via PUT /api/class-tasks/:classId persists across bootstrap while preserving linked submissions and server timestamps', async () => {
   const beforeBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
     token: masterToken,
   });
@@ -1961,8 +1961,9 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
   assert.equal(putSeedRes.status, 200);
   assert.equal(putSeedRes.data.tasks.length, 2);
 
-  // Submit attempts on both tasks
-  const subKeepRes = await apiFetch<{ id: string }>('/api/submissions', {
+  // Submit attempts on both tasks (also pass a bogus client completedAt to ensure server ignores client clock)
+  const submitStartMs = Date.now() - 2000;
+  const subKeepRes = await apiFetch<{ id: string; completedAt: string }>('/api/submissions', {
     method: 'POST',
     token: lv2Token,
     body: {
@@ -1971,11 +1972,12 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
       correctCount: 1,
       totalCount: sampleQIds.length,
       durationSeconds: 20,
+      completedAt: '1999-01-01T00:00:00.000Z',
     },
   });
   assert.equal(subKeepRes.status, 201);
 
-  const subRemoveRes = await apiFetch<{ id: string }>('/api/submissions', {
+  const subRemoveRes = await apiFetch<{ id: string; completedAt: string; taskTitle: string }>('/api/submissions', {
     method: 'POST',
     token: lv2Token,
     body: {
@@ -1984,9 +1986,19 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
       correctCount: 1,
       totalCount: sampleQIds.length,
       durationSeconds: 25,
+      completedAt: '2099-12-31T23:59:59.000Z',
     },
   });
   assert.equal(subRemoveRes.status, 201);
+  const submitEndMs = Date.now() + 2000;
+
+  const removeCompletedMs = Date.parse(subRemoveRes.data.completedAt);
+  assert(
+    Number.isFinite(removeCompletedMs) &&
+      removeCompletedMs >= submitStartMs &&
+      removeCompletedMs <= submitEndMs,
+    `Expected server-authoritative completedAt, got ${subRemoveRes.data.completedAt}`
+  );
 
   // Delete task_del_remove via PUT /api/class-tasks/:classId
   const deletePutRes = await apiFetch<ClassTaskConfig>(
@@ -2008,7 +2020,7 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
     [{ id: 'task_del_keep', orderIndex: 1 }]
   );
 
-  // Verify persistence across GET /api/bootstrap & submission cascade cleanup
+  // Verify persistence across GET /api/bootstrap & submission history preservation
   const afterDeleteBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
     token: masterToken,
   });
@@ -2020,10 +2032,14 @@ test('Deleting a class task via PUT /api/class-tasks/:classId persists across bo
     reloadedCfg.tasks.map((t) => t.id),
     ['task_del_keep']
   );
-  assert.equal(
-    afterDeleteBoot.data.submissions.some((s) => s.taskId === 'task_del_remove'),
-    false
+
+  const preservedSub = afterDeleteBoot.data.submissions.find(
+    (s) => s.id === subRemoveRes.data.id
   );
+  assert(preservedSub, 'Submission for deleted task must be preserved after task deletion');
+  assert.equal(preservedSub.taskId, 'task_del_remove');
+  assert.equal(preservedSub.taskTitle, 'Nhiệm vụ sẽ bị xóa');
+  assert.equal(preservedSub.completedAt, subRemoveRes.data.completedAt);
   assert.equal(
     afterDeleteBoot.data.submissions.some((s) => s.id === subKeepRes.data.id),
     true
@@ -2527,6 +2543,110 @@ test('24. PUT /api/questions/:id updates, preserves on partial patch, and clears
     token: masterToken,
   });
   assert.equal(del.status, 200);
+});
+
+test('DELETE /api/submissions/:id and POST /api/submissions/batch-delete enforce RBAC and persist deletions', async () => {
+  const boot0 = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(boot0.status, 200);
+  const task = boot0.data.classTaskConfigs[0]?.tasks[0];
+  const student = boot0.data.students.find((s) => s.classId === task?.classId);
+  assert.ok(task && student);
+
+  const sub1 = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv2Token,
+    body: {
+      studentId: student.id,
+      taskId: task.id,
+      correctCount: 3,
+      totalCount: 5,
+      durationSeconds: 45,
+    },
+  });
+  const sub2 = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv2Token,
+    body: {
+      studentId: student.id,
+      taskId: task.id,
+      correctCount: 4,
+      totalCount: 5,
+      durationSeconds: 50,
+    },
+  });
+  const sub3 = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: lv2Token,
+    body: {
+      studentId: student.id,
+      taskId: task.id,
+      correctCount: 5,
+      totalCount: 5,
+      durationSeconds: 35,
+    },
+  });
+  assert.equal(sub1.status, 201);
+  assert.equal(sub2.status, 201);
+  assert.equal(sub3.status, 201);
+
+  const lv1Single = await apiFetch(`/api/submissions/${sub1.data.id}`, {
+    method: 'DELETE',
+    token: lv1Token,
+  });
+  assert.equal(lv1Single.status, 403);
+
+  const lv1Batch = await apiFetch('/api/submissions/batch-delete', {
+    method: 'POST',
+    token: lv1Token,
+    body: { ids: [sub2.data.id, sub3.data.id] },
+  });
+  assert.equal(lv1Batch.status, 403);
+
+  const emptyBatch = await apiFetch('/api/submissions/batch-delete', {
+    method: 'POST',
+    token: lv2Token,
+    body: { ids: [] },
+  });
+  assert.equal(emptyBatch.status, 400);
+
+  const singleDel = await apiFetch<{ ok: boolean }>(
+    `/api/submissions/${sub1.data.id}`,
+    {
+      method: 'DELETE',
+      token: lv2Token,
+    }
+  );
+  assert.equal(singleDel.status, 200);
+  assert.equal(singleDel.data.ok, true);
+
+  const missingDel = await apiFetch(`/api/submissions/${sub1.data.id}`, {
+    method: 'DELETE',
+    token: lv2Token,
+  });
+  assert.equal(missingDel.status, 404);
+
+  const batchDel = await apiFetch<{ ok: boolean; deletedCount: number }>(
+    '/api/submissions/batch-delete',
+    {
+      method: 'POST',
+      token: lv2Token,
+      body: { ids: [sub2.data.id, sub3.data.id, 'nonexistent_sub'] },
+    }
+  );
+  assert.equal(batchDel.status, 200);
+  assert.equal(batchDel.data.ok, true);
+  assert.equal(batchDel.data.deletedCount, 2);
+
+  const bootAfter = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(bootAfter.status, 200);
+  const remainingIds = new Set(bootAfter.data.submissions.map((s) => s.id));
+  assert.equal(remainingIds.has(sub1.data.id), false);
+  assert.equal(remainingIds.has(sub2.data.id), false);
+  assert.equal(remainingIds.has(sub3.data.id), false);
 });
 
 

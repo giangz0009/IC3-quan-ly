@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Calendar,
   ChevronDown,
   ChevronUp,
   Eye,
+  FileSpreadsheet,
   Pencil,
   Plus,
   RotateCcw,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   AdminDatabase,
+  AdminTaskStatRecord,
   ClassTaskConfig,
   ClassTaskItem,
   IC3Level,
@@ -25,11 +28,14 @@ import type {
 } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  buildAutoTaskTitle,
+  buildStudentTaskBestSubmissions,
   computeAuthoritativeNowMs,
   evaluateTaskCompletion,
   filterClassTaskSubmissions,
   findInactiveTaskPartError,
   formatDuration,
+  formatSubmissionDateTime,
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
   getActiveModulesForTasks,
@@ -37,6 +43,7 @@ import {
   getCategoryAggregateQuestionsSorted,
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
+  getSubmissionDateKey,
   getSubmissionTaskFilterOptions,
   getTeacherPermissions,
   getVisibleSelectionState,
@@ -44,15 +51,37 @@ import {
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
   resolveSchoolAndClassSelection,
+  resolveStudentNameParts,
   sortStudentsVietnameseAlpha,
   suggestDefaultMinScore,
   summarizeClassTaskSubmissions,
+  summarizeStudentTaskBestSubmissions,
+  toggleSelectAllVisibleIds,
   toggleSelectAllVisibleStudents,
   toggleStudentSelection,
+  type BestTaskSubmissionStatusFilter,
   type SubmissionSortBy,
   type SubmissionStatusFilter,
+  type SubmissionViewMode,
 } from '../utils/ic3Rules';
+import {
+  buildClassSubmissionHistoryExcelBuffer,
+  buildStudentTaskBestExcelBuffer,
+} from '../utils/ic3Excel';
 import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
+
+function slugifyExcelFilePart(raw: string): string {
+  return (
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'lop'
+  );
+}
 
 interface ClassTasksViewProps {
   db: Omit<AdminDatabase, 'teachers'>;
@@ -146,8 +175,12 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveClassId, db.classTaskConfigs]);
 
+  const [submissionViewMode, setSubmissionViewMode] =
+    useState<SubmissionViewMode>('attempts');
   const [submissionStatusFilter, setSubmissionStatusFilter] =
     useState<SubmissionStatusFilter>('all');
+  const [submissionBestStatusFilter, setSubmissionBestStatusFilter] =
+    useState<BestTaskSubmissionStatusFilter>('all');
   const [submissionStudentFilter, setSubmissionStudentFilter] =
     useState<string>('all');
   const [submissionTaskFilter, setSubmissionTaskFilter] =
@@ -156,6 +189,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     useState<string>('');
   const [submissionSortBy, setSubmissionSortBy] =
     useState<SubmissionSortBy>('newest');
+  const [submissionDateFrom, setSubmissionDateFrom] = useState<string>('');
+  const [submissionDateTo, setSubmissionDateTo] = useState<string>('');
   const [completionExpanded, setCompletionExpanded] = useState(true);
   const [submissionsExpanded, setSubmissionsExpanded] = useState(true);
 
@@ -170,12 +205,23 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [breakResetBusy, setBreakResetBusy] = useState(false);
   const [breakResetError, setBreakResetError] = useState<string | null>(null);
 
+  const [selectedSubmissionIds, setSelectedSubmissionIds] = useState<string[]>([]);
+  const [submissionDeleteModal, setSubmissionDeleteModal] = useState<{
+    mode: 'single' | 'batch';
+    submissions: AdminTaskStatRecord[];
+  } | null>(null);
+  const [submissionDeleteBusy, setSubmissionDeleteBusy] = useState(false);
+  const [submissionDeleteError, setSubmissionDeleteError] = useState<string | null>(null);
+
   useEffect(() => {
     setSubmissionStudentFilter('all');
     setSubmissionTaskFilter('all');
     setSelectedBreakStudentIds([]);
     setBreakResetModal(null);
     setBreakResetError(null);
+    setSelectedSubmissionIds([]);
+    setSubmissionDeleteModal(null);
+    setSubmissionDeleteError(null);
   }, [effectiveClassId]);
 
   const [nowTickPerfMs, setNowTickPerfMs] = useState<number>(() =>
@@ -198,6 +244,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === effectiveClassId),
     [db.students, effectiveClassId]
+  );
+
+  const classStudentById = useMemo(
+    () => new Map(classStudents.map((s) => [s.id, s])),
+    [classStudents]
   );
 
   const selectableBreakStudentIds = useMemo(
@@ -292,6 +343,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     [classStudents]
   );
 
+  const activeTaskIdSet = useMemo(
+    () => new Set(draft.tasks.map((t) => t.id)),
+    [draft.tasks]
+  );
+
   const submissionTaskOptions = useMemo(
     () =>
       getSubmissionTaskFilterOptions(
@@ -313,6 +369,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           taskId: submissionTaskFilter,
           searchQuery: submissionSearchQuery,
           sortBy: submissionSortBy,
+          dateFrom: submissionDateFrom,
+          dateTo: submissionDateTo,
         }
       ),
     [
@@ -323,6 +381,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       submissionTaskFilter,
       submissionSearchQuery,
       submissionSortBy,
+      submissionDateFrom,
+      submissionDateTo,
     ]
   );
 
@@ -331,19 +391,213 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     [classSubmissions]
   );
 
+  const allClassSubmissionIds = useMemo(
+    () =>
+      db.submissions
+        .filter((s) => s.classId === effectiveClassId)
+        .map((s) => s.id),
+    [db.submissions, effectiveClassId]
+  );
+
+  useEffect(() => {
+    setSelectedSubmissionIds((prev) =>
+      pruneSelectedStudentIds(prev, allClassSubmissionIds)
+    );
+  }, [allClassSubmissionIds]);
+
+  const visibleSubmissionIds = useMemo(
+    () => classSubmissions.map((s) => s.id),
+    [classSubmissions]
+  );
+
+  const submissionSelectionState = useMemo(
+    () => getVisibleSelectionState(selectedSubmissionIds, visibleSubmissionIds),
+    [selectedSubmissionIds, visibleSubmissionIds]
+  );
+
+  const selectedSubmissionsForDelete = useMemo(() => {
+    if (selectedSubmissionIds.length === 0) return [];
+    const idSet = new Set(selectedSubmissionIds);
+    return db.submissions.filter(
+      (s) => s.classId === effectiveClassId && idSet.has(s.id)
+    );
+  }, [db.submissions, effectiveClassId, selectedSubmissionIds]);
+
+  const bestTaskSubmissions = useMemo(
+    () =>
+      buildStudentTaskBestSubmissions({
+        classId: effectiveClassId,
+        students: classStudents,
+        tasks: draft.tasks,
+        submissions: db.submissions,
+        statusFilter: submissionBestStatusFilter,
+        taskId: submissionTaskFilter,
+        studentId: submissionStudentFilter,
+        searchQuery: submissionSearchQuery,
+        sortBy: submissionSortBy,
+        dateFrom: submissionDateFrom,
+        dateTo: submissionDateTo,
+      }),
+    [
+      effectiveClassId,
+      classStudents,
+      draft.tasks,
+      db.submissions,
+      submissionBestStatusFilter,
+      submissionTaskFilter,
+      submissionStudentFilter,
+      submissionSearchQuery,
+      submissionSortBy,
+      submissionDateFrom,
+      submissionDateTo,
+    ]
+  );
+
+  const bestTaskSummary = useMemo(
+    () => summarizeStudentTaskBestSubmissions(bestTaskSubmissions),
+    [bestTaskSubmissions]
+  );
+
+  const todayDateKey = useMemo(
+    () => getSubmissionDateKey(new Date(authoritativeNowMs).toISOString()),
+    [authoritativeNowMs]
+  );
+
+  const activeStatusValue =
+    submissionViewMode === 'best_per_task'
+      ? submissionBestStatusFilter
+      : submissionStatusFilter;
+
   const hasActiveSubmissionFilters =
-    submissionStatusFilter !== 'all' ||
+    activeStatusValue !== 'all' ||
     submissionStudentFilter !== 'all' ||
     submissionTaskFilter !== 'all' ||
     submissionSearchQuery.trim() !== '' ||
-    submissionSortBy !== 'newest';
+    submissionSortBy !== 'newest' ||
+    submissionDateFrom !== '' ||
+    submissionDateTo !== '';
 
   function resetSubmissionFilters() {
     setSubmissionStatusFilter('all');
+    setSubmissionBestStatusFilter('all');
     setSubmissionStudentFilter('all');
     setSubmissionTaskFilter('all');
     setSubmissionSearchQuery('');
     setSubmissionSortBy('newest');
+    setSubmissionDateFrom('');
+    setSubmissionDateTo('');
+  }
+
+  function handleSelectSubmissionStatus(nextStatus: BestTaskSubmissionStatusFilter) {
+    setSubmissionBestStatusFilter(nextStatus);
+    if (nextStatus !== 'unattempted') {
+      setSubmissionStatusFilter(nextStatus);
+    } else {
+      setSubmissionStatusFilter('all');
+    }
+  }
+
+  function handleExportSubmissionsExcel() {
+    if (!effectiveClassId) return;
+    if (classStudents.length === 0 && classSubmissions.length === 0) {
+      onNotify('Lớp này chưa có học sinh nào để xuất Excel.', true);
+      return;
+    }
+
+    const activeCls = db.classes.find((c) => c.id === effectiveClassId);
+    const activeSch = db.schools.find(
+      (s) => s.id === (activeCls?.schoolId ?? effectiveSchoolId)
+    );
+    const className = activeCls?.name ?? effectiveClassId;
+    const filterParts: string[] = [];
+    if (submissionViewMode === 'best_per_task') {
+      filterParts.push('Điểm cao nhất theo từng nhiệm vụ');
+      if (submissionBestStatusFilter === 'pass') filterParts.push('Đạt điểm sàn');
+      if (submissionBestStatusFilter === 'fail') filterParts.push('Chưa đạt');
+      if (submissionBestStatusFilter === 'unattempted') filterParts.push('Chưa làm');
+    } else {
+      if (submissionStatusFilter === 'pass') filterParts.push('Đạt điểm sàn');
+      if (submissionStatusFilter === 'fail') filterParts.push('Chưa đạt');
+    }
+    if (submissionTaskFilter !== 'all') {
+      const tOpt = submissionTaskOptions.find(
+        (t) => t.id === submissionTaskFilter
+      );
+      if (tOpt) filterParts.push(`Nhiệm vụ: ${tOpt.title}`);
+    }
+    if (submissionStudentFilter !== 'all') {
+      const stOpt = classStudents.find((s) => s.id === submissionStudentFilter);
+      if (stOpt) filterParts.push(`Học sinh: ${stOpt.fullName}`);
+    }
+    if (submissionDateFrom || submissionDateTo) {
+      if (submissionDateFrom && submissionDateTo) {
+        filterParts.push(
+          submissionDateFrom === submissionDateTo
+            ? `Ngày nộp: ${submissionDateFrom}`
+            : `Từ ${submissionDateFrom} đến ${submissionDateTo}`
+        );
+      } else if (submissionDateFrom) {
+        filterParts.push(`Từ ngày: ${submissionDateFrom}`);
+      } else {
+        filterParts.push(`Đến ngày: ${submissionDateTo}`);
+      }
+    }
+    if (submissionSearchQuery.trim()) {
+      filterParts.push(`Từ khóa: "${submissionSearchQuery.trim()}"`);
+    }
+
+    const bytes =
+      submissionViewMode === 'best_per_task'
+        ? buildStudentTaskBestExcelBuffer({
+            rows: bestTaskSubmissions,
+            className,
+            schoolName: activeSch?.name ?? '',
+            filterSummary:
+              filterParts.join(' · ') || 'Điểm cao nhất theo từng nhiệm vụ',
+          })
+        : buildClassSubmissionHistoryExcelBuffer({
+            students: classStudents,
+            submissions: classSubmissions,
+            activeTaskIds: activeTaskIdSet,
+            className,
+            schoolName: activeSch?.name ?? '',
+            selectedStudentId: submissionStudentFilter,
+            filterSummary: filterParts.join(' · ') || 'Tất cả lượt nộp của lớp',
+          });
+
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const dateSuffix =
+      submissionDateFrom && submissionDateTo
+        ? submissionDateFrom === submissionDateTo
+          ? `-${submissionDateFrom}`
+          : `-${submissionDateFrom}-den-${submissionDateTo}`
+        : submissionDateFrom
+          ? `-tu-${submissionDateFrom}`
+          : submissionDateTo
+            ? `-den-${submissionDateTo}`
+            : '';
+    const filePrefix =
+      submissionViewMode === 'best_per_task'
+        ? 'diem-cao-nhat-nhiem-vu-lop'
+        : 'lich-su-nop-bai-lop';
+    a.download = `${filePrefix}-${slugifyExcelFilePart(className)}${dateSuffix}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    onNotify(
+      submissionViewMode === 'best_per_task'
+        ? `Đã xuất Excel điểm cao nhất theo nhiệm vụ lớp ${className} (bao gồm học sinh chưa làm).`
+        : `Đã xuất Excel lịch sử nộp bài lớp ${className} (bao gồm cả học sinh chưa làm bài).`
+    );
   }
 
   const knowledgeContext = useMemo(
@@ -447,7 +701,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       const matchedMod = activeModules.find(
         (m) => m.level.toUpperCase() === (defaultSet.level ?? '').toUpperCase()
       );
-      initialTitle = defaultSet.title;
+      initialTitle = buildAutoTaskTitle(defaultSet.title);
       initialLevel = defaultSet.level ?? matchedMod?.level ?? initialLevel;
       initialCategory = defaultSet.category ?? initialCategory;
       initialCode = defaultSet.contentCode ?? initialCode;
@@ -457,7 +711,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           : matchedMod?.code ?? initialModuleFilter;
       initialQuestionIds = [...defaultSet.questionIds];
     } else if (firstPart) {
-      initialTitle = `${firstPart.level} — ${firstPart.title} (${firstPart.code})`;
+      initialTitle = buildAutoTaskTitle(
+        `${firstPart.level} — ${firstPart.title} (${firstPart.code})`
+      );
     }
 
     const nextTask: ClassTaskItem = {
@@ -549,7 +805,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                 : suggestDefaultMinScore(qIds.length),
               title: titleTouched
                 ? taskForm.title
-                : `${nextPart.level} — ${nextPart.title} (${nextPart.code})`,
+                : editingTaskIdx === null
+                  ? buildAutoTaskTitle(
+                      `${nextPart.level} — ${nextPart.title} (${nextPart.code})`
+                    )
+                  : `${nextPart.level} — ${nextPart.title} (${nextPart.code})`,
             });
           }
         }
@@ -566,7 +826,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     setTitleTouched(false);
     setTaskForm({
       ...taskForm,
-      title: set.title,
+      title:
+        editingTaskIdx === null ? buildAutoTaskTitle(set.title) : set.title,
       level: set.level ?? matchedMod?.level ?? taskForm.level,
       category: set.category ?? taskForm.category,
       contentCode: nextCode,
@@ -622,7 +883,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         : suggestDefaultMinScore(nextQuestionIds.length),
       title:
         !titleTouched && nextPart
-          ? `${nextMod.level} — ${nextPart.title} (${nextPart.code})`
+          ? editingTaskIdx === null
+            ? buildAutoTaskTitle(
+                `${nextMod.level} — ${nextPart.title} (${nextPart.code})`
+              )
+            : `${nextMod.level} — ${nextPart.title} (${nextPart.code})`
           : taskForm.title,
     });
   }
@@ -663,7 +928,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         : suggestDefaultMinScore(nextQuestionIds.length),
       title:
         !titleTouched && nextPart
-          ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+          ? editingTaskIdx === null
+            ? buildAutoTaskTitle(
+                `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+              )
+            : `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
           : taskForm.title,
     });
   }
@@ -697,7 +966,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           ? taskForm.minScore
           : suggestDefaultMinScore(aggQuestions.length),
         title: !titleTouched
-          ? `${currentMod.level} — Tổng hợp ${catRec?.title || cleanCat} (${aggQuestions.length} câu)`
+          ? editingTaskIdx === null
+            ? buildAutoTaskTitle(
+                `${currentMod.level} — Tổng hợp ${catRec?.title || cleanCat} (${aggQuestions.length} câu)`
+              )
+            : `${currentMod.level} — Tổng hợp ${catRec?.title || cleanCat} (${aggQuestions.length} câu)`
           : taskForm.title,
       });
       return;
@@ -729,7 +1002,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         ? taskForm.minScore
         : suggestDefaultMinScore(nextQuestionIds.length),
       title: !titleTouched
-        ? `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+        ? editingTaskIdx === null
+          ? buildAutoTaskTitle(
+              `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
+            )
+          : `${currentMod.level} — ${nextPart.title} (${nextPart.code})`
         : taskForm.title,
     });
   }
@@ -925,6 +1202,62 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       onNotify(msg, true);
     } finally {
       setBreakResetBusy(false);
+    }
+  }
+
+  function openSubmissionDeleteModal(target: {
+    mode: 'single' | 'batch';
+    submissions: AdminTaskStatRecord[];
+  }) {
+    if (!canEdit || !effectiveClassId || submissionDeleteBusy) return;
+    if (target.submissions.length === 0) return;
+    setSubmissionDeleteError(null);
+    setSubmissionDeleteModal(target);
+  }
+
+  async function confirmDeleteSubmissions() {
+    if (
+      !canEdit ||
+      !effectiveClassId ||
+      !submissionDeleteModal ||
+      submissionDeleteBusy
+    ) {
+      return;
+    }
+    const targetIds = submissionDeleteModal.submissions.map((s) => s.id);
+    if (targetIds.length === 0) return;
+
+    setSubmissionDeleteBusy(true);
+    setSubmissionDeleteError(null);
+    try {
+      let deletedCount = targetIds.length;
+      if (submissionDeleteModal.mode === 'single') {
+        await api.deleteSubmission(targetIds[0]);
+        deletedCount = 1;
+      } else {
+        const res = await api.batchDeleteSubmissions(targetIds);
+        deletedCount = res.deletedCount;
+      }
+      const deletedSet = new Set(targetIds);
+      setSelectedSubmissionIds((prev) =>
+        prev.filter((id) => !deletedSet.has(id))
+      );
+      await onRefresh();
+      setSubmissionDeleteModal(null);
+      onNotify(
+        submissionDeleteModal.mode === 'single'
+          ? 'Đã xóa 1 lượt nộp bài khỏi lịch sử.'
+          : `Đã xóa ${deletedCount} lượt nộp bài khỏi lịch sử.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Lỗi xóa lịch sử nộp bài của học sinh.';
+      setSubmissionDeleteError(msg);
+      onNotify(msg, true);
+    } finally {
+      setSubmissionDeleteBusy(false);
     }
   }
 
@@ -1495,43 +1828,62 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Chi tiết Lịch sử Nộp bài (
-              {hasActiveSubmissionFilters
-                ? `${classSubmissions.length}/${allClassSubmissionsCount}`
-                : classSubmissions.length}
-              )
+              {submissionViewMode === 'best_per_task'
+                ? `Điểm cao nhất theo Nhiệm vụ (${bestTaskSubmissions.length})`
+                : `Chi tiết Lịch sử Nộp bài (${
+                    hasActiveSubmissionFilters
+                      ? `${classSubmissions.length}/${allClassSubmissionsCount}`
+                      : classSubmissions.length
+                  })`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Lọc theo học sinh, nhiệm vụ, trạng thái đạt điểm sàn và xem thống kê nhanh kết quả của lớp đang chọn.
+              {submissionViewMode === 'best_per_task'
+                ? 'Lấy điểm cao nhất mỗi học sinh đạt được với từng nhiệm vụ (học sinh chưa làm vẫn hiển thị là Chưa làm).'
+                : 'Lọc theo học sinh, nhiệm vụ, ngày nộp, trạng thái đạt điểm sàn và xuất Excel theo sĩ số lớp.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {submissionsExpanded && (
-              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
-                {[
-                  { id: 'all', label: 'Tất cả lượt' },
-                  { id: 'pass', label: 'Đạt điểm sàn' },
-                  { id: 'fail', label: 'Chưa đạt' },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    data-testid={`submissions-status-tab-${tab.id}`}
-                    onClick={() =>
-                      setSubmissionStatusFilter(tab.id as SubmissionStatusFilter)
-                    }
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                      submissionStatusFilter === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            {canEdit &&
+              submissionViewMode === 'attempts' &&
+              selectedSubmissionsForDelete.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="batch-delete-submissions-btn"
+                  disabled={submissionDeleteBusy}
+                  onClick={() =>
+                    openSubmissionDeleteModal({
+                      mode: 'batch',
+                      submissions: selectedSubmissionsForDelete,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    Xóa đã chọn ({selectedSubmissionsForDelete.length})
+                  </span>
+                </button>
+              )}
+
+            <button
+              type="button"
+              data-testid="export-submissions-excel-btn"
+              onClick={handleExportSubmissionsExcel}
+              disabled={
+                !effectiveClassId ||
+                (classStudents.length === 0 && classSubmissions.length === 0)
+              }
+              title={
+                submissionViewMode === 'best_per_task'
+                  ? 'Xuất Excel bảng điểm cao nhất theo từng nhiệm vụ (bao gồm học sinh chưa làm)'
+                  : 'Xuất Excel theo danh sách học sinh của lớp (bao gồm học sinh chưa làm bài)'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Xuất Excel</span>
+            </button>
 
             <button
               type="button"
@@ -1563,6 +1915,82 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               data-testid="submissions-filter-bar"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
             >
+              <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-700/70">
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
+                  <button
+                    type="button"
+                    data-testid="submissions-view-mode-attempts"
+                    onClick={() => {
+                      setSubmissionViewMode('attempts');
+                      if (submissionBestStatusFilter === 'unattempted') {
+                        setSubmissionBestStatusFilter('all');
+                        setSubmissionStatusFilter('all');
+                      }
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      submissionViewMode === 'attempts'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Tất cả lượt nộp
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="submissions-view-mode-best"
+                    onClick={() => setSubmissionViewMode('best_per_task')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      submissionViewMode === 'best_per_task'
+                        ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Điểm cao nhất theo nhiệm vụ
+                  </button>
+                </div>
+
+                <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
+                  {[
+                    {
+                      id: 'all' as BestTaskSubmissionStatusFilter,
+                      label:
+                        submissionViewMode === 'best_per_task'
+                          ? 'Tất cả'
+                          : 'Tất cả lượt',
+                    },
+                    {
+                      id: 'pass' as BestTaskSubmissionStatusFilter,
+                      label: 'Đạt điểm sàn',
+                    },
+                    {
+                      id: 'fail' as BestTaskSubmissionStatusFilter,
+                      label: 'Chưa đạt',
+                    },
+                    ...(submissionViewMode === 'best_per_task'
+                      ? [
+                          {
+                            id: 'unattempted' as BestTaskSubmissionStatusFilter,
+                            label: 'Chưa làm',
+                          },
+                        ]
+                      : []),
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`submissions-status-tab-${tab.id}`}
+                      onClick={() => handleSelectSubmissionStatus(tab.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        activeStatusValue === tab.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="lg:col-span-4 relative">
                 <label htmlFor="submissions-search-input" className="sr-only">
                   Tìm kiếm học sinh hoặc nhiệm vụ
@@ -1593,11 +2021,18 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   <option value="all">
                     Tất cả học sinh ({sortedClassStudentsForFilter.length})
                   </option>
-                  {sortedClassStudentsForFilter.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.studentCode} — {st.fullName}
-                    </option>
-                  ))}
+                  {sortedClassStudentsForFilter.map((st) => {
+                    const cleanName = resolveStudentNameParts(st).fullName;
+                    const showCode =
+                      st.studentCode &&
+                      st.studentCode.trim().toLowerCase() !==
+                        cleanName.trim().toLowerCase();
+                    return (
+                      <option key={st.id} value={st.id}>
+                        {showCode ? `${st.studentCode} — ${cleanName}` : cleanName}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -1617,7 +2052,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </option>
                   {submissionTaskOptions.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.title}
+                      {activeTaskIdSet.has(t.id) ? t.title : `${t.title} (đã xóa)`}
                     </option>
                   ))}
                 </select>
@@ -1657,60 +2092,190 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </button>
                 )}
               </div>
+
+              <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/70">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mr-1">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Ngày nộp:</span>
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <span>Từ</span>
+                  <input
+                    id="submissions-date-from"
+                    data-testid="submissions-date-from"
+                    aria-label="Lọc từ ngày nộp"
+                    type="date"
+                    value={submissionDateFrom}
+                    max={submissionDateTo || undefined}
+                    onChange={(e) => setSubmissionDateFrom(e.target.value)}
+                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <span>Đến</span>
+                  <input
+                    id="submissions-date-to"
+                    data-testid="submissions-date-to"
+                    aria-label="Lọc đến ngày nộp"
+                    type="date"
+                    value={submissionDateTo}
+                    min={submissionDateFrom || undefined}
+                    onChange={(e) => setSubmissionDateTo(e.target.value)}
+                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                  />
+                </label>
+                {todayDateKey && (
+                  <button
+                    type="button"
+                    data-testid="submissions-date-today-btn"
+                    onClick={() => {
+                      const isToday =
+                        submissionDateFrom === todayDateKey &&
+                        submissionDateTo === todayDateKey;
+                      if (isToday) {
+                        setSubmissionDateFrom('');
+                        setSubmissionDateTo('');
+                      } else {
+                        setSubmissionDateFrom(todayDateKey);
+                        setSubmissionDateTo(todayDateKey);
+                      }
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                      submissionDateFrom === todayDateKey &&
+                      submissionDateTo === todayDateKey
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Hôm nay
+                  </button>
+                )}
+                {(submissionDateFrom || submissionDateTo) && (
+                  <button
+                    type="button"
+                    data-testid="submissions-date-clear-btn"
+                    onClick={() => {
+                      setSubmissionDateFrom('');
+                      setSubmissionDateTo('');
+                    }}
+                    className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Xóa ngày
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Filtered Result Statistics Strip */}
-            <div
-              data-testid="submissions-summary-strip"
-              className="grid grid-cols-2 lg:grid-cols-4 gap-3"
-            >
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Lượt nộp phù hợp
+            {submissionViewMode === 'best_per_task' ? (
+              <div
+                data-testid="submissions-summary-strip"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+              >
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Mức độ tham gia
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {bestTaskSummary.submittedCount}/{bestTaskSummary.totalRows} đã làm
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      ({bestTaskSummary.unattemptedCount} chưa làm)
+                    </span>
+                  </div>
                 </div>
-                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {submissionSummary.totalCount} lượt
-                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
-                    ({submissionSummary.uniqueStudentCount} HS)
-                  </span>
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Tỷ lệ đạt điểm sàn
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Đạt điểm sàn (trên tổng sĩ số)
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {bestTaskSummary.passRate}%
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      ({bestTaskSummary.passCount} đạt · {bestTaskSummary.failCount} chưa đạt)
+                    </span>
+                  </div>
                 </div>
-                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                  {submissionSummary.passRate}%
-                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
-                    ({submissionSummary.passCount} đạt · {submissionSummary.failCount} chưa đạt)
-                  </span>
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Điểm trung bình / Cao nhất
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Điểm cao nhất TB / Đỉnh
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {bestTaskSummary.submittedCount > 0
+                      ? `${bestTaskSummary.avgBestScore} điểm`
+                      : '—'}
+                    {bestTaskSummary.submittedCount > 0 && (
+                      <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                        (Cao nhất: {bestTaskSummary.maxBestScore})
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {submissionSummary.avgScore} điểm
-                  <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
-                    (Cao nhất: {submissionSummary.maxScore})
-                  </span>
-                </div>
-              </div>
 
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Thời gian làm trung bình
-                </div>
-                <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {submissionSummary.totalCount > 0
-                    ? formatDuration(submissionSummary.avgDurationSeconds)
-                    : '—'}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Thời gian làm trung bình
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {bestTaskSummary.submittedCount > 0
+                      ? formatDuration(bestTaskSummary.avgDurationSeconds)
+                      : '—'}
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div
+                data-testid="submissions-summary-strip"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+              >
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Lượt nộp phù hợp
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {submissionSummary.totalCount} lượt
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      ({submissionSummary.uniqueStudentCount} HS)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Tỷ lệ đạt điểm sàn
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {submissionSummary.passRate}%
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      ({submissionSummary.passCount} đạt · {submissionSummary.failCount} chưa đạt)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Điểm trung bình / Cao nhất
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {submissionSummary.avgScore} điểm
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      (Cao nhất: {submissionSummary.maxScore})
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Thời gian làm trung bình
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {submissionSummary.totalCount > 0
+                      ? formatDuration(submissionSummary.avgDurationSeconds)
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div
               id="class-tasks-submissions-panel"
@@ -1719,13 +2284,57 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               <table className="w-full text-left text-sm whitespace-nowrap">
                 <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    {canEdit && submissionViewMode === 'attempts' && (
+                      <th className="py-2 pr-3 w-8 font-medium">
+                        <input
+                          type="checkbox"
+                          data-testid="select-all-submissions-checkbox"
+                          aria-label="Chọn tất cả lượt nộp đang hiển thị"
+                          disabled={loading || visibleSubmissionIds.length === 0}
+                          checked={submissionSelectionState.allVisibleSelected}
+                          ref={(el) => {
+                            if (el) {
+                              el.indeterminate =
+                                submissionSelectionState.someVisibleSelected;
+                            }
+                          }}
+                          onChange={() =>
+                            setSelectedSubmissionIds((prev) =>
+                              toggleSelectAllVisibleIds(prev, visibleSubmissionIds)
+                            )
+                          }
+                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                        />
+                      </th>
+                    )}
                     <th className="py-2 pr-4 font-medium">Học sinh</th>
                     <th className="py-2 pr-4 font-medium">Nhiệm vụ</th>
-                    <th className="py-2 pr-4 font-medium text-right">Lần</th>
+                    <th className="py-2 pr-4 font-medium text-right">
+                      {submissionViewMode === 'best_per_task' ? 'Số lượt' : 'Lần'}
+                    </th>
                     <th className="py-2 pr-4 font-medium text-right">Đúng/Tổng</th>
-                    <th className="py-2 pr-4 font-medium text-right">Điểm</th>
+                    <th className="py-2 pr-4 font-medium text-right">
+                      {submissionViewMode === 'best_per_task'
+                        ? 'Điểm cao nhất'
+                        : 'Điểm'}
+                    </th>
                     <th className="py-2 pr-4 font-medium text-right">Thời gian</th>
-                    <th className="py-2 font-medium text-right">Kết quả</th>
+                    <th
+                      className="py-2 pr-4 font-medium text-right"
+                      data-testid="submissions-col-submitted-at"
+                    >
+                      Ngày nộp
+                    </th>
+                    <th
+                      className={`py-2 font-medium text-right ${
+                        canEdit && submissionViewMode === 'attempts' ? 'pr-4' : ''
+                      }`}
+                    >
+                      Kết quả
+                    </th>
+                    {canEdit && submissionViewMode === 'attempts' && (
+                      <th className="py-2 font-medium text-right w-14">Thao tác</th>
+                    )}
                   </tr>
                 </thead>
                 {loading ? (
@@ -1735,57 +2344,241 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     testId="class-tasks-submissions-skeleton"
                     ariaLabel="Đang tải chi tiết lịch sử nộp bài của lớp..."
                     columns={[
+                      ...(canEdit && submissionViewMode === 'attempts'
+                        ? [{ variant: 'mono' as const, widths: ['w-4'], cellClassName: 'py-2 pr-3' }]
+                        : []),
                       { variant: 'text', widths: ['w-40', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
                       { variant: 'text', widths: ['w-32', 'w-44', 'w-36'], cellClassName: 'py-2 pr-4' },
                       { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
                       { variant: 'mono', align: 'right', widths: ['w-12', 'w-14'], cellClassName: 'py-2 pr-4' },
                       { variant: 'mono', align: 'right', widths: ['w-10', 'w-12'], cellClassName: 'py-2 pr-4' },
                       { variant: 'mono', align: 'right', widths: ['w-14', 'w-16'], cellClassName: 'py-2 pr-4' },
-                      { variant: 'text', align: 'right', widths: ['w-20', 'w-24'], cellClassName: 'py-2' },
+                      { variant: 'mono', align: 'right', widths: ['w-28', 'w-32'], cellClassName: 'py-2 pr-4' },
+                      {
+                        variant: 'text',
+                        align: 'right',
+                        widths: ['w-20', 'w-24'],
+                        cellClassName:
+                          canEdit && submissionViewMode === 'attempts' ? 'py-2 pr-4' : 'py-2',
+                      },
+                      ...(canEdit && submissionViewMode === 'attempts'
+                        ? [{ variant: 'mono' as const, align: 'right' as const, widths: ['w-7'], cellClassName: 'py-2 text-right' }]
+                        : []),
                     ]}
                   />
-                ) : (
+                ) : submissionViewMode === 'best_per_task' ? (
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {classSubmissions.map((s) => (
-                      <tr key={s.id} className="h-10">
+                    {bestTaskSubmissions.map((r) => (
+                      <tr
+                        key={r.key}
+                        data-testid="submission-best-row"
+                        className="h-10"
+                      >
                         <td className="py-2 pr-4">
-                          <span className="font-medium">{s.studentName}</span>
-                          <span className="text-xs text-slate-400 ml-1.5 font-mono">
-                            {s.studentCode}
-                          </span>
+                          <span className="font-medium">{r.studentName}</span>
+                          {r.studentCode &&
+                            r.studentCode.trim().toLowerCase() !==
+                              r.studentName.trim().toLowerCase() && (
+                              <span className="text-xs text-slate-400 ml-1.5 font-mono">
+                                {r.studentCode}
+                              </span>
+                            )}
                         </td>
                         <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
-                          {s.taskTitle}
+                          <span>{r.taskTitle}</span>
+                          {r.isDeletedTask && (
+                            <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                              Đã xóa
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-600 dark:text-slate-300">
+                          {r.hasSubmitted ? `${r.attemptCount} lượt` : '0'}
                         </td>
                         <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
-                          {s.attemptNumber}/{s.requiredAttempts}
-                        </td>
-                        <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
-                          {s.correctCount}/{s.totalCount}
+                          {r.hasSubmitted &&
+                          r.correctCount !== null &&
+                          r.totalCount !== null
+                            ? `${r.correctCount}/${r.totalCount}`
+                            : '—'}
                         </td>
                         <td className="py-2 pr-4 font-mono font-semibold tabular-nums text-right">
-                          {s.score}
+                          {r.hasSubmitted && r.score !== null ? (
+                            r.score
+                          ) : (
+                            <span className="font-normal text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-500">
-                          {formatDuration(s.durationSeconds)}
+                          {r.hasSubmitted && r.durationSeconds !== null
+                            ? formatDuration(r.durationSeconds)
+                            : '—'}
+                        </td>
+                        <td
+                          data-testid="submission-completed-at"
+                          title={r.completedAt ?? undefined}
+                          className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-600 dark:text-slate-300"
+                        >
+                          {r.hasSubmitted && r.completedAt
+                            ? formatSubmissionDateTime(r.completedAt)
+                            : '—'}
                         </td>
                         <td className="py-2 text-right text-xs font-medium">
-                          {s.metMinScore ? (
+                          {r.status === 'pass' ? (
                             <span className="text-emerald-700 dark:text-emerald-400">
-                              Đạt (≥{s.minScore})
+                              Đạt (≥{r.minScore})
+                            </span>
+                          ) : r.status === 'fail' ? (
+                            <span className="text-red-600 dark:text-red-400">
+                              Chưa đạt ({r.minScore})
                             </span>
                           ) : (
-                            <span className="text-red-600 dark:text-red-400">
-                              Chưa đạt ({s.minScore})
+                            <span
+                              data-testid="submission-unattempted-badge"
+                              className="text-slate-500 dark:text-slate-400"
+                            >
+                              Chưa làm
                             </span>
                           )}
                         </td>
                       </tr>
                     ))}
+                    {bestTaskSubmissions.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={8}
+                          className="py-8 text-center text-sm text-slate-500"
+                        >
+                          {submissionTaskOptions.length === 0
+                            ? 'Lớp này chưa có nhiệm vụ nào để tổng hợp điểm cao nhất.'
+                            : 'Chưa có học sinh nào khớp bộ lọc đang chọn.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                ) : (
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {classSubmissions.map((s) => {
+                      const isDeletedTask = !activeTaskIdSet.has(s.taskId);
+                      const studentRecord = classStudentById.get(s.studentId);
+                      const displayStudentName =
+                        (studentRecord
+                          ? resolveStudentNameParts(studentRecord).fullName
+                          : resolveStudentNameParts({ fullName: s.studentName })
+                              .fullName) || s.studentName;
+                      const displayStudentCode = (
+                        studentRecord?.studentCode ||
+                        s.studentCode ||
+                        ''
+                      ).trim();
+                      const isSelected = selectedSubmissionIds.includes(s.id);
+                      return (
+                        <tr
+                          key={s.id}
+                          data-testid="submission-attempt-row"
+                          className={`h-10 ${
+                            isSelected ? 'bg-red-50/40 dark:bg-red-950/15' : ''
+                          }`}
+                        >
+                          {canEdit && (
+                            <td className="py-2 pr-3">
+                              <input
+                                type="checkbox"
+                                data-testid="submission-select-checkbox"
+                                aria-label={`Chọn lượt nộp của ${displayStudentName} - ${s.taskTitle}`}
+                                checked={isSelected}
+                                onChange={() =>
+                                  setSelectedSubmissionIds((prev) =>
+                                    toggleStudentSelection(prev, s.id)
+                                  )
+                                }
+                                className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer"
+                              />
+                            </td>
+                          )}
+                          <td className="py-2 pr-4">
+                            <span className="font-medium">
+                              {displayStudentName}
+                            </span>
+                            {displayStudentCode &&
+                              displayStudentCode.toLowerCase() !==
+                                displayStudentName.trim().toLowerCase() && (
+                                <span className="text-xs text-slate-400 ml-1.5 font-mono">
+                                  {displayStudentCode}
+                                </span>
+                              )}
+                          </td>
+                          <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
+                            <span>{s.taskTitle}</span>
+                            {isDeletedTask && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                Đã xóa
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                            {s.attemptNumber}/{s.requiredAttempts}
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">
+                            {s.correctCount}/{s.totalCount}
+                          </td>
+                          <td className="py-2 pr-4 font-mono font-semibold tabular-nums text-right">
+                            {s.score}
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-500">
+                            {formatDuration(s.durationSeconds)}
+                          </td>
+                          <td
+                            data-testid="submission-completed-at"
+                            title={s.completedAt}
+                            className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-600 dark:text-slate-300"
+                          >
+                            {formatSubmissionDateTime(s.completedAt)}
+                          </td>
+                          <td
+                            className={`py-2 text-right text-xs font-medium ${
+                              canEdit ? 'pr-4' : ''
+                            }`}
+                          >
+                            {s.metMinScore ? (
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                Đạt (≥{s.minScore})
+                              </span>
+                            ) : (
+                              <span className="text-red-600 dark:text-red-400">
+                                Chưa đạt ({s.minScore})
+                              </span>
+                            )}
+                          </td>
+                          {canEdit && (
+                            <td className="py-2 text-right">
+                              <button
+                                type="button"
+                                data-testid="delete-submission-btn"
+                                aria-label={`Xóa lượt nộp của ${displayStudentName} - ${s.taskTitle}`}
+                                title="Xóa lượt nộp này"
+                                disabled={submissionDeleteBusy}
+                                onClick={() =>
+                                  openSubmissionDeleteModal({
+                                    mode: 'single',
+                                    submissions: [
+                                      { ...s, studentName: displayStudentName },
+                                    ],
+                                  })
+                                }
+                                className="inline-flex items-center justify-center p-1.5 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                     {classSubmissions.length === 0 && (
                       <tr>
                         <td
-                          colSpan={7}
+                          colSpan={canEdit ? 10 : 8}
                           className="py-8 text-center text-sm text-slate-500"
                         >
                           {allClassSubmissionsCount === 0
@@ -2456,12 +3249,13 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                 </p>
 
                 {linkedSubmissionsCount > 0 && (
-                  <div className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="flex items-start gap-2.5 p-3 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-900 dark:text-blue-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
                     <div>
                       Nhiệm vụ này hiện có{' '}
                       <strong className="font-mono">{linkedSubmissionsCount}</strong>{' '}
-                      lượt nộp bài của học sinh. Khi xóa nhiệm vụ, lịch sử nộp bài gắn với nhiệm vụ này cũng sẽ bị xóa.
+                      lượt nộp bài của học sinh. Khi xóa nhiệm vụ, lịch sử làm bài và điểm số của học sinh vẫn được{' '}
+                      <strong>lưu giữ nguyên</strong> để phục vụ xếp hạng và theo dõi tiến độ.
                     </div>
                   </div>
                 )}
@@ -2649,6 +3443,153 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Modal 5: Xác nhận xóa lịch sử nộp bài */}
+      {canEdit && submissionDeleteModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="submission-delete-modal-title"
+          data-testid="delete-submission-confirm-modal"
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!submissionDeleteBusy) {
+              setSubmissionDeleteModal(null);
+              setSubmissionDeleteError(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <h3
+                id="submission-delete-modal-title"
+                className="font-display text-base font-semibold text-slate-900 dark:text-white"
+              >
+                Xác nhận xóa lịch sử nộp bài
+              </h3>
+              <button
+                type="button"
+                aria-label="Đóng hộp thoại xác nhận xóa lịch sử nộp bài"
+                disabled={submissionDeleteBusy}
+                onClick={() => {
+                  setSubmissionDeleteModal(null);
+                  setSubmissionDeleteError(null);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-sm">
+              {submissionDeleteModal.mode === 'single' &&
+              submissionDeleteModal.submissions[0] ? (
+                <div className="space-y-2">
+                  <p className="text-slate-700 dark:text-slate-300">
+                    Bạn có chắc chắn muốn xóa lượt nộp bài của{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {submissionDeleteModal.submissions[0].studentName}
+                    </strong>
+                    ?
+                  </p>
+                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 text-xs space-y-1 text-slate-600 dark:text-slate-300">
+                    <div>
+                      Nhiệm vụ:{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        {submissionDeleteModal.submissions[0].taskTitle}
+                      </strong>
+                    </div>
+                    <div className="font-mono">
+                      Điểm: {submissionDeleteModal.submissions[0].score} (
+                      {submissionDeleteModal.submissions[0].correctCount}/
+                      {submissionDeleteModal.submissions[0].totalCount}) · Ngày nộp:{' '}
+                      {formatSubmissionDateTime(
+                        submissionDeleteModal.submissions[0].completedAt
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-slate-700 dark:text-slate-300">
+                    Bạn có chắc chắn muốn xóa{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {submissionDeleteModal.submissions.length} lượt nộp bài đã chọn
+                    </strong>
+                    ?
+                  </p>
+                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 text-xs space-y-1 text-slate-600 dark:text-slate-300 max-h-36 overflow-y-auto">
+                    {submissionDeleteModal.submissions.slice(0, 5).map((sub) => {
+                      const stRec = classStudentById.get(sub.studentId);
+                      const cleanName =
+                        (stRec
+                          ? resolveStudentNameParts(stRec).fullName
+                          : resolveStudentNameParts({ fullName: sub.studentName })
+                              .fullName) || sub.studentName;
+                      return (
+                        <div key={sub.id} className="truncate">
+                          • <strong className="text-slate-900 dark:text-white">{cleanName}</strong> — {sub.taskTitle} ({sub.score} điểm)
+                        </div>
+                      );
+                    })}
+                    {submissionDeleteModal.submissions.length > 5 && (
+                      <div className="text-slate-500 dark:text-slate-400">
+                        ... và {submissionDeleteModal.submissions.length - 5} lượt khác
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div>
+                  Hành động này sẽ xóa vĩnh viễn các lượt nộp đã chọn khỏi lịch sử và bảng tổng hợp điểm cao nhất. Không thể hoàn tác.
+                </div>
+              </div>
+
+              {submissionDeleteError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                >
+                  {submissionDeleteError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={submissionDeleteBusy}
+                  onClick={() => {
+                    setSubmissionDeleteModal(null);
+                    setSubmissionDeleteError(null);
+                  }}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-submission-btn"
+                  disabled={submissionDeleteBusy}
+                  onClick={() => void confirmDeleteSubmissions()}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {submissionDeleteBusy
+                    ? 'Đang xóa...'
+                    : submissionDeleteModal.mode === 'single'
+                      ? 'Xóa lượt nộp'
+                      : `Xóa ${submissionDeleteModal.submissions.length} lượt nộp`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

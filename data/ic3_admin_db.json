@@ -973,34 +973,12 @@
       "assignmentTitle": "Nhiệm vụ Tuần 12 — Ôn tập Phần cứng & Word Ribbon",
       "teacherName": "Cô Trần Thanh Hà",
       "breakRewardMinutes": 15,
-      "updatedAt": "2026-11-21T13:35:22.702Z",
+      "updatedAt": "2026-12-13T14:21:39.661Z",
       "tasks": [
-        {
-          "id": "task_6a1_1",
-          "classId": "class_nd_6a1",
-          "orderIndex": 1,
-          "title": "Luyện tập Máy tính căn bản (GM1)",
-          "description": "Hoàn thành 2 lượt đạt từ 700 điểm trở lên để nắm chắc phần cứng.",
-          "level": "LV1",
-          "category": "GM",
-          "contentCode": "GM1",
-          "moduleFilter": "computing_fundamentals",
-          "quizMode": "practice",
-          "questionIds": [
-            "q_cf_single_01",
-            "q_cf_multi_01",
-            "q_cf_tf_01",
-            "q_cf_match_01",
-            "q_cf_hotspot_01"
-          ],
-          "estimatedMinutes": 10,
-          "requiredAttempts": 2,
-          "minScore": 700
-        },
         {
           "id": "task_6a1_2",
           "classId": "class_nd_6a1",
-          "orderIndex": 2,
+          "orderIndex": 1,
           "title": "Thi thử Ứng dụng chủ chốt (Word & Excel)",
           "description": "Làm bài chế độ thi thử không gợi ý, đạt tối thiểu 750 điểm.",
           "level": "LV2",

@@ -409,6 +409,10 @@ export function mapSubmissionsFromRows(
     const taskId = String(row.task_id ?? '');
     const st = studentMap.get(studentId);
     const task = taskMap.get(taskId);
+    const persistedTaskTitle =
+      typeof row.task_title === 'string' && row.task_title.trim()
+        ? row.task_title.trim()
+        : '';
     return {
       id: String(row.id),
       studentId,
@@ -417,7 +421,7 @@ export function mapSubmissionsFromRows(
       schoolId: String(row.school_id ?? ''),
       classId: String(row.class_id ?? ''),
       taskId,
-      taskTitle: task?.title ?? taskId,
+      taskTitle: task?.title ?? (persistedTaskTitle || taskId),
       score: Number(row.score ?? 0),
       correctCount: Number(row.correct_count ?? 0),
       totalCount: Number(row.total_count ?? 0),
@@ -438,6 +442,7 @@ export function mapSubmissionToRow(sub: AdminTaskStatRecord) {
     class_id: sub.classId,
     student_id: sub.studentId,
     task_id: sub.taskId,
+    task_title: sub.taskTitle?.trim() || null,
     score: sub.score,
     correct_count: sub.correctCount,
     total_count: sub.totalCount,
@@ -712,9 +717,6 @@ export function buildFullDatabaseSupabasePayload(db: AdminDatabase) {
   const knownQuestionSetIds = new Set(qb.questionSets.map((s) => s.id));
   const knownClassIds = new Set(db.classes.map((c) => c.id));
   const knownStudentIds = new Set(db.students.map((s) => s.id));
-  const knownTaskIds = new Set(
-    db.classTaskConfigs.flatMap((cfg) => cfg.tasks.map((t) => t.id))
-  );
 
   const classTaskConfigs = db.classTaskConfigs
     .filter((cfg) => knownClassIds.has(cfg.classId))
@@ -729,7 +731,7 @@ export function buildFullDatabaseSupabasePayload(db: AdminDatabase) {
       (sub) =>
         knownStudentIds.has(sub.studentId) &&
         knownClassIds.has(sub.classId) &&
-        knownTaskIds.has(sub.taskId)
+        Boolean(sub.taskId)
     )
     .map(mapSubmissionToRow);
 

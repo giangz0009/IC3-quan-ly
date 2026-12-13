@@ -2778,16 +2778,17 @@ export async function saveClassTaskConfigOnSupabase(
 
   const { data: existingTasks, error: existingErr } = await client
     .from('class_tasks')
-    .select('id, level, category, content_code')
+    .select('id, title, level, category, content_code')
     .eq('class_id', classId);
   assertNoError(existingErr, 'Lỗi kiểm tra bài tập hiện có trên Supabase');
 
   const existingById = new Map<
     string,
-    { level: string; category: string; contentCode: string }
+    { title: string; level: string; category: string; contentCode: string }
   >();
   for (const r of existingTasks ?? []) {
     existingById.set(String(r.id), {
+      title: String(r.title ?? ''),
       level: String(r.level ?? ''),
       category: String(r.category ?? ''),
       contentCode: String(r.content_code ?? ''),
@@ -2868,23 +2869,29 @@ export async function saveClassTaskConfigOnSupabase(
     .filter((id) => !keepIds.has(id));
 
   if (toDeleteIds.length > 0) {
-    let { error: delErr } = await client
+    for (const deletedId of toDeleteIds) {
+      const prevTitle = existingById.get(deletedId)?.title?.trim();
+      if (!prevTitle) continue;
+      const { error: backfillErr } = await client
+        .from('student_task_submissions')
+        .update({ task_title: prevTitle })
+        .eq('task_id', deletedId)
+        .is('task_title', null);
+      if (backfillErr && !isMissingColumnError(backfillErr)) {
+        assertNoError(backfillErr, 'Lỗi lưu tên nhiệm vụ vào lịch sử nộp bài');
+      }
+    }
+
+    const { error: delErr } = await client
       .from('class_tasks')
       .delete()
       .eq('class_id', classId)
       .in('id', toDeleteIds);
     if (delErr?.code === '23503') {
-      const { error: subDelErr } = await client
-        .from('student_task_submissions')
-        .delete()
-        .in('task_id', toDeleteIds);
-      assertNoError(subDelErr, 'Lỗi xóa lịch sử nộp bài của bài tập cũ trên Supabase');
-      const retry = await client
-        .from('class_tasks')
-        .delete()
-        .eq('class_id', classId)
-        .in('id', toDeleteIds);
-      delErr = retry.error;
+      throw new SupabaseStoreError(
+        400,
+        'CSDL Supabase hiện vẫn còn ràng buộc khóa ngoại gắn với lịch sử nộp bài. Vui lòng chạy lại script SQL cập nhật trong tab Kết nối Supabase để giữ nguyên lịch sử làm bài khi xóa nhiệm vụ.'
+      );
     }
     assertNoError(delErr, 'Lỗi xóa bài tập cũ trên Supabase');
   }
@@ -3001,10 +3008,32 @@ export async function createSubmissionOnSupabase(
     metMinScore: score >= task.minScore,
   };
 
-  const { error: insErr } = await client
+  const { completed_at: _omitCompletedAt, ...insertPayload } =
+    mapSubmissionToRow(record);
+  let { data: insertedSubRow, error: insErr } = await client
     .from('student_task_submissions')
-    .insert(mapSubmissionToRow(record));
+    .insert(insertPayload)
+    .select('*')
+    .single();
+  if (isMissingColumnError(insErr)) {
+    const { task_title: _omitTaskTitle, ...legacyPayload } = insertPayload;
+    const retry = await client
+      .from('student_task_submissions')
+      .insert(legacyPayload)
+      .select('*')
+      .single();
+    insertedSubRow = retry.data;
+    insErr = retry.error;
+  }
   assertNoError(insErr, 'Lỗi lưu bài nộp lên Supabase');
+  if (
+    insertedSubRow &&
+    typeof insertedSubRow === 'object' &&
+    'completed_at' in insertedSubRow &&
+    insertedSubRow.completed_at
+  ) {
+    record.completedAt = String(insertedSubRow.completed_at);
+  }
 
   const wasAlreadyUnlocked = isStudentBreakUnlocked(
     taskCfg.tasks,
@@ -3042,6 +3071,50 @@ export async function createSubmissionOnSupabase(
   }
 
   return record;
+}
+
+export async function deleteSubmissionOnSupabase(
+  client: SupabaseClient,
+  id: string
+): Promise<boolean> {
+  const trimmed = id.trim();
+  if (!trimmed) {
+    throw new SupabaseStoreError(400, 'Thiếu ID lượt nộp bài cần xóa.');
+  }
+  const normalizedId = ensureSupabaseUuid(trimmed);
+  const { data, error } = await client
+    .from('student_task_submissions')
+    .delete()
+    .eq('id', normalizedId)
+    .select('id');
+  assertNoError(error, 'Lỗi xóa lượt nộp bài trên Supabase');
+  return Array.isArray(data) && data.length > 0;
+}
+
+export async function batchDeleteSubmissionsOnSupabase(
+  client: SupabaseClient,
+  ids: string[]
+): Promise<number> {
+  const normalizedIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter(Boolean).map(ensureSupabaseUuid))
+  );
+  if (normalizedIds.length === 0) return 0;
+
+  let deletedCount = 0;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < normalizedIds.length; i += CHUNK_SIZE) {
+    const chunk = normalizedIds.slice(i, i + CHUNK_SIZE);
+    const { data, error } = await client
+      .from('student_task_submissions')
+      .delete()
+      .in('id', chunk)
+      .select('id');
+    assertNoError(error, 'Lỗi xóa nhiều lượt nộp bài trên Supabase');
+    if (Array.isArray(data)) {
+      deletedCount += data.length;
+    }
+  }
+  return deletedCount;
 }
 
 // =========================================================================
@@ -4108,9 +4181,18 @@ export async function seedDatabaseToSupabase(
     assertNoError(error, 'Lỗi seed class_tasks');
   }
   if (payload.submissions.length > 0) {
-    const { error } = await client
+    let { error } = await client
       .from('student_task_submissions')
       .upsert(payload.submissions, { onConflict: 'id' });
+    if (isMissingColumnError(error)) {
+      const legacySubs = payload.submissions.map(
+        ({ task_title: _omitTaskTitle, ...rest }) => rest
+      );
+      const retry = await client
+        .from('student_task_submissions')
+        .upsert(legacySubs, { onConflict: 'id' });
+      error = retry.error;
+    }
     assertNoError(error, 'Lỗi seed student_task_submissions');
   }
   if (payload.breakStates.length > 0) {
