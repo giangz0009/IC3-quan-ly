@@ -4742,6 +4742,23 @@ export function getActiveQuestionSetsForTasks(
         (p) => p.module === modCode && p.category === cleanCat
       );
     }
+    if (cleanCode.includes('+')) {
+      const segments = cleanCode
+        .split('+')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (
+        segments.length > 0 &&
+        segments.every((seg) =>
+          activeParts.some(
+            (p) =>
+              p.module === modCode &&
+              p.code.trim().toUpperCase() === seg &&
+              (cleanCat === 'TỔNG HỢP' || p.category === cleanCat)
+          )
+        )
+      );
+    }
     return activePartKeys.has(makeActivePartKey(modCode, cleanCat, cleanCode));
   });
 }
@@ -4832,7 +4849,9 @@ export function findInactiveTaskPartError(
   const questions = context.questions ?? [];
   const questionMap = new Map(questions.map((q) => [q.id, q]));
   const isCompositeCode =
-    cleanCode === 'TỔNG HỢP' || cleanCode.endsWith('-NGẪU NHIÊN');
+    cleanCode === 'TỔNG HỢP' ||
+    cleanCode.endsWith('-NGẪU NHIÊN') ||
+    cleanCode.includes('+');
 
   if (isCompositeCode) {
     const isScopedCategoryAggregate =
@@ -5683,6 +5702,37 @@ export function moveClassTaskInList(
   const next = [...tasks];
   [next[index], next[targetIdx]] = [next[targetIdx], next[index]];
   return next.map((t, i) => ({ ...t, orderIndex: i + 1 }));
+}
+
+export interface DisplayedClassTaskEntry {
+  task: ClassTaskItem;
+  rawIndex: number;
+  displayOrder: number;
+}
+
+/**
+ * Sắp xếp danh sách nhiệm vụ của lớp theo thứ tự ưu tiên nhiệm vụ mới nhất lên đầu
+ * (dựa theo orderIndex giảm dần / vị trí thêm mới sau cùng lên trước), đồng thời giữ rawIndex
+ * để thao tác Sửa, Xóa, Di chuyển ánh xạ chính xác vào danh sách gốc.
+ */
+export function orderClassTasksNewestFirst(
+  tasks: ClassTaskItem[]
+): DisplayedClassTaskEntry[] {
+  return tasks
+    .map((task, rawIndex) => ({
+      task,
+      rawIndex,
+      displayOrder:
+        typeof task.orderIndex === 'number' && Number.isFinite(task.orderIndex)
+          ? task.orderIndex
+          : rawIndex + 1,
+    }))
+    .sort((a, b) => {
+      if (b.displayOrder !== a.displayOrder) {
+        return b.displayOrder - a.displayOrder;
+      }
+      return b.rawIndex - a.rawIndex;
+    });
 }
 
 /**
@@ -7386,3 +7436,476 @@ export function removeSubmissionsByIds<T extends { id: string }>(
     deletedCount: submissions.length - remaining.length,
   };
 }
+
+export type QuestionSetSelectionMode = 'range' | 'random' | 'manual';
+
+export interface QuestionSetAutoTitleParams {
+  level?: string;
+  category?: string;
+  contentCode?: string;
+  selectionMode: QuestionSetSelectionMode;
+  selectedCount: number;
+  rangeFrom?: number;
+  rangeTo?: number;
+  defaultFrom?: number;
+  defaultTo?: number;
+}
+
+export interface ActiveQuestionSetFilterOptions {
+  activeParts: KnowledgePart[];
+  levels: IC3Level[];
+  resolvedLevel: IC3Level;
+  categories: KnowledgeCategory[];
+  resolvedCategory: KnowledgeCategory;
+  parts: KnowledgePart[];
+}
+
+/**
+ * Lấy danh sách Cấp độ > Nhóm > Mã chuyên đề đang ở trạng thái hoạt động (active)
+ * để chọn trong bộ lọc Tạo/Sửa Bộ đề.
+ */
+export function getActiveQuestionSetFilterOptions(
+  context: ActiveTaskKnowledgeContext,
+  preferredLevel?: string | null,
+  preferredCategory?: string | null
+): ActiveQuestionSetFilterOptions {
+  const activeParts = getActiveKnowledgePartsForTasks(context);
+  const activeModules = getActiveModulesForTasks(activeParts, context.modules ?? []);
+
+  const levelMap = new Map<string, IC3Level>();
+  for (const mod of activeModules) {
+    const lv = (mod.level || defaultLevelForModule(mod.code)).trim();
+    const upper = lv.toUpperCase();
+    if (upper && !levelMap.has(upper)) {
+      levelMap.set(upper, lv);
+    }
+  }
+  for (const p of activeParts) {
+    const lv = (p.level || '').trim();
+    const upper = lv.toUpperCase();
+    if (upper && !levelMap.has(upper)) {
+      levelMap.set(upper, lv);
+    }
+  }
+  const levels = Array.from(levelMap.values());
+
+  const cleanPrefLevel = (preferredLevel || '').trim().toUpperCase();
+  const resolvedLevel =
+    levels.find((lv) => lv.toUpperCase() === cleanPrefLevel) ?? levels[0] ?? '';
+  const cleanResolvedLevel = resolvedLevel.toUpperCase();
+
+  const matchingModCodes = activeModules
+    .filter(
+      (m) =>
+        (m.level || defaultLevelForModule(m.code)).trim().toUpperCase() ===
+        cleanResolvedLevel
+    )
+    .map((m) => m.code);
+
+  const catOrdered: KnowledgeCategory[] = [];
+  const catSeen = new Set<string>();
+  for (const modCode of matchingModCodes) {
+    const modCats = getActiveCategoriesForModuleInTasks(
+      modCode,
+      activeParts,
+      context.knowledgeCategories ?? []
+    );
+    for (const c of modCats) {
+      const upper = c.code.trim().toUpperCase();
+      if (upper && !catSeen.has(upper)) {
+        catSeen.add(upper);
+        catOrdered.push(c.code.trim());
+      }
+    }
+  }
+  for (const p of activeParts) {
+    if ((p.level || '').trim().toUpperCase() !== cleanResolvedLevel) continue;
+    const upper = p.category.trim().toUpperCase();
+    if (upper && !catSeen.has(upper)) {
+      catSeen.add(upper);
+      catOrdered.push(p.category.trim());
+    }
+  }
+
+  const cleanPrefCat = (preferredCategory || '').trim().toUpperCase();
+  const resolvedCategory =
+    catOrdered.find((c) => c.toUpperCase() === cleanPrefCat) ??
+    catOrdered[0] ??
+    '';
+  const cleanResolvedCat = resolvedCategory.toUpperCase();
+
+  const parts = activeParts.filter(
+    (p) =>
+      (p.level || '').trim().toUpperCase() === cleanResolvedLevel &&
+      p.category.trim().toUpperCase() === cleanResolvedCat
+  );
+
+  return {
+    activeParts,
+    levels,
+    resolvedLevel,
+    categories: catOrdered,
+    resolvedCategory,
+    parts,
+  };
+}
+
+/**
+ * Lọc danh sách câu hỏi trong modal Tạo/Sửa Bộ đề theo Cấp độ, Nhóm và Mã chuyên đề, sắp xếp theo thứ tự câu.
+ * Khi truyền `activeParts`, chỉ giữ lại các câu hỏi thuộc Phần kiến thức đang active.
+ */
+export function getQuestionSetFilterQuestions(params: {
+  questions: Question[];
+  level?: string;
+  category?: string;
+  contentCode?: string;
+  activeParts?: KnowledgePart[];
+}): Question[] {
+  const cleanLevel = (params.level || '').trim().toUpperCase();
+  const cleanCat = (params.category || '').trim().toUpperCase();
+  const cleanCode = (params.contentCode || '').trim().toUpperCase();
+  const ignoreCode =
+    !cleanCode ||
+    cleanCode === 'ALL' ||
+    cleanCode === 'TỔNG HỢP' ||
+    cleanCode.endsWith('-NGẪU NHIÊN');
+
+  const activePartKeys = params.activeParts
+    ? new Set(
+        params.activeParts.map((p) =>
+          makeActivePartKey(p.module, p.category, p.code)
+        )
+      )
+    : null;
+
+  return params.questions
+    .filter((q) => {
+      if (activePartKeys) {
+        const key = makeActivePartKey(
+          q.module,
+          q.category,
+          q.contentCode || `${q.category}1`
+        );
+        if (!activePartKeys.has(key)) return false;
+      }
+      if (cleanLevel && cleanLevel !== 'ALL' && cleanLevel !== 'TỔNG HỢP') {
+        if ((q.level || '').trim().toUpperCase() !== cleanLevel) return false;
+      }
+      if (cleanCat && cleanCat !== 'ALL' && cleanCat !== 'TỔNG HỢP') {
+        if ((q.category || '').trim().toUpperCase() !== cleanCat) return false;
+      }
+      if (!ignoreCode) {
+        if ((q.contentCode || '').trim().toUpperCase() !== cleanCode) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const codeCmp = (a.contentCode || '').localeCompare(b.contentCode || '');
+      if (codeCmp !== 0) return codeCmp;
+      if ((a.topicOrder ?? 0) !== (b.topicOrder ?? 0)) {
+        return (a.topicOrder ?? 0) - (b.topicOrder ?? 0);
+      }
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+}
+
+/**
+ * Tính số thứ tự bắt đầu (mặc định câu 1) và kết thúc (câu cuối) của danh sách câu hỏi đang lọc.
+ */
+export function getFilteredQuestionOrderBounds(
+  filteredQuestions: Question[]
+): { minOrder: number; maxOrder: number; isSinglePart: boolean } {
+  if (filteredQuestions.length === 0) {
+    return { minOrder: 1, maxOrder: 1, isSinglePart: true };
+  }
+  const distinctCodes = new Set(
+    filteredQuestions.map((q) => (q.contentCode || '').trim().toUpperCase())
+  );
+  if (distinctCodes.size <= 1) {
+    let minOrder = Infinity;
+    let maxOrder = -Infinity;
+    for (let i = 0; i < filteredQuestions.length; i += 1) {
+      const order = filteredQuestions[i].topicOrder || i + 1;
+      if (order < minOrder) minOrder = order;
+      if (order > maxOrder) maxOrder = order;
+    }
+    return { minOrder, maxOrder, isSinglePart: true };
+  }
+  return {
+    minOrder: 1,
+    maxOrder: filteredQuestions.length,
+    isSinglePart: false,
+  };
+}
+
+/**
+ * Chọn nhanh danh sách câu hỏi theo khoảng Từ câu ... Đến câu trong danh sách câu hỏi đang lọc.
+ */
+export function selectFilteredQuestionsByOrderRange(
+  filteredQuestions: Question[],
+  fromOrder: number,
+  toOrder: number
+): Question[] {
+  if (filteredQuestions.length === 0) return [];
+  const { isSinglePart } = getFilteredQuestionOrderBounds(filteredQuestions);
+  const minO = Math.min(fromOrder, toOrder);
+  const maxO = Math.max(fromOrder, toOrder);
+  return filteredQuestions.filter((q, idx) => {
+    const pos = isSinglePart ? q.topicOrder || idx + 1 : idx + 1;
+    return pos >= minO && pos <= maxO;
+  });
+}
+
+/**
+ * Tự động tạo tên bộ đề theo chuẩn:
+ * - Mặc định (từ câu 1 đến câu cuối): [Cấp độ]-[Nhóm]-[Mã chuyên đề]
+ * - Giới hạn khoảng câu: [Cấp độ]-[Nhóm]-[Mã chuyên đề]-([Từ câu]-[Đến câu])
+ * - Chọn ngẫu nhiên: [Cấp độ]-[Nhóm]-[Mã chuyên đề]-Ngẫu-nhiên-[Số câu đã chọn]-câu
+ */
+export function buildQuestionSetAutoTitle(
+  params: QuestionSetAutoTitleParams
+): string {
+  const cleanLevel = (params.level || '').trim();
+  const cleanCat = (params.category || '').trim();
+  const cleanCode = (params.contentCode || '').trim();
+  const base =
+    [cleanLevel, cleanCat, cleanCode].filter(Boolean).join('-') || 'Bộ-đề';
+
+  if (params.selectionMode === 'random') {
+    const count = Math.max(0, Math.round(params.selectedCount));
+    return `${base}-Ngẫu-nhiên-${count}-câu`;
+  }
+
+  if (params.selectionMode === 'range') {
+    const defFrom = params.defaultFrom ?? 1;
+    const defTo = params.defaultTo ?? defFrom;
+    const rawFrom = params.rangeFrom ?? defFrom;
+    const rawTo = params.rangeTo ?? defTo;
+    const minO = Math.min(rawFrom, rawTo);
+    const maxO = Math.max(rawFrom, rawTo);
+    if (minO <= defFrom && maxO >= defTo) {
+      return base;
+    }
+    return `${base}-(${minO}-${maxO})`;
+  }
+
+  return base;
+}
+
+export interface CombineCandidatePartItem {
+  key: string;
+  part: KnowledgePart;
+  questions: Question[];
+}
+
+export interface CombineCandidatePartsResult {
+  activeParts: KnowledgePart[];
+  levels: IC3Level[];
+  resolvedLevel: IC3Level;
+  partsForLevel: CombineCandidatePartItem[];
+}
+
+/**
+ * Lấy danh sách Cấp độ đang hoạt động và các Phần kiến thức (VD: OT1, OT2, OT3, OT4...)
+ * thuộc cùng một Cấp độ để kết hợp thành Bộ đề mới.
+ */
+export function getCombineCandidatePartsByLevel(
+  context: ActiveTaskKnowledgeContext,
+  preferredLevel?: string | null
+): CombineCandidatePartsResult {
+  const filterOpts = getActiveQuestionSetFilterOptions(context, preferredLevel);
+  const activeParts = filterOpts.activeParts;
+
+  const levelMap = new Map<string, IC3Level>();
+  for (const lv of filterOpts.levels) {
+    const upper = lv.trim().toUpperCase();
+    if (upper && !levelMap.has(upper)) {
+      levelMap.set(upper, lv);
+    }
+  }
+  for (const part of activeParts) {
+    const lv = (part.level || '').trim();
+    const upper = lv.toUpperCase();
+    if (upper && !levelMap.has(upper)) {
+      levelMap.set(upper, lv);
+    }
+  }
+  const levels = Array.from(levelMap.values());
+
+  const partsCountByLevel = new Map<string, number>();
+  for (const part of activeParts) {
+    const upperLv = (part.level || '').trim().toUpperCase();
+    if (!upperLv) continue;
+    const partQs = getPartQuestionsSorted(
+      context.questions ?? [],
+      part.module,
+      part.category,
+      part.code
+    );
+    if (partQs.length > 0) {
+      partsCountByLevel.set(upperLv, (partsCountByLevel.get(upperLv) ?? 0) + 1);
+    }
+  }
+
+  const cleanPref = (preferredLevel || '').trim().toUpperCase();
+  const preferredResolved =
+    cleanPref && levels.some((lv) => lv.toUpperCase() === cleanPref)
+      ? levels.find((lv) => lv.toUpperCase() === cleanPref)!
+      : '';
+  const firstLevelWithMultiParts = levels.find(
+    (lv) => (partsCountByLevel.get(lv.toUpperCase()) ?? 0) >= 2
+  );
+  const resolvedLevel =
+    preferredResolved || firstLevelWithMultiParts || levels[0] || '';
+
+  const cleanResolved = resolvedLevel.toUpperCase();
+  const partsForLevel: CombineCandidatePartItem[] = activeParts
+    .filter((p) => (p.level || '').trim().toUpperCase() === cleanResolved)
+    .map((part) => ({
+      key: makeActivePartKey(part.module, part.category, part.code),
+      part,
+      questions: getPartQuestionsSorted(
+        context.questions ?? [],
+        part.module,
+        part.category,
+        part.code
+      ),
+    }))
+    .sort((a, b) => {
+      const catCmp = (a.part.category || '').localeCompare(
+        b.part.category || '',
+        'vi',
+        { numeric: true, sensitivity: 'base' }
+      );
+      if (catCmp !== 0) return catCmp;
+      const codeCmp = (a.part.code || '').localeCompare(
+        b.part.code || '',
+        'vi',
+        { numeric: true, sensitivity: 'base' }
+      );
+      if (codeCmp !== 0) return codeCmp;
+      return (a.part.orderIndex ?? 0) - (b.part.orderIndex ?? 0);
+    });
+
+  return {
+    activeParts,
+    levels,
+    resolvedLevel,
+    partsForLevel,
+  };
+}
+
+export interface MergedKnowledgePartsResult {
+  level: IC3Level;
+  category: KnowledgeCategory;
+  contentCode: string;
+  uniqueQuestions: Question[];
+  duplicateCount: number;
+}
+
+/**
+ * Gộp câu hỏi từ nhiều Phần kiến thức (VD: OT3 + OT4) trong cùng một Cấp độ,
+ * tự động loại bỏ câu trùng ID và sinh Nhóm + Mã chuyên đề kết hợp (ví dụ OT3+OT4).
+ */
+export function mergeKnowledgePartsWithinLevel(params: {
+  selectedParts: KnowledgePart[];
+  questions: Question[];
+  level: string;
+}): MergedKnowledgePartsResult {
+  const cleanLevel = params.level.trim();
+  const sortedParts = [...params.selectedParts].sort((a, b) => {
+    const catCmp = (a.category || '').localeCompare(b.category || '', 'vi', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (catCmp !== 0) return catCmp;
+    return (a.code || '').localeCompare(b.code || '', 'vi', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  });
+
+  const seenQuestionIds = new Set<string>();
+  const uniqueQuestions: Question[] = [];
+  let totalRawCount = 0;
+
+  for (const part of sortedParts) {
+    const partQs = getPartQuestionsSorted(
+      params.questions,
+      part.module,
+      part.category,
+      part.code
+    );
+    for (const q of partQs) {
+      totalRawCount += 1;
+      if (!seenQuestionIds.has(q.id)) {
+        seenQuestionIds.add(q.id);
+        uniqueQuestions.push(q);
+      }
+    }
+  }
+
+  const categorySet = new Set<string>();
+  const categoryValues: string[] = [];
+  for (const part of sortedParts) {
+    const cat = (part.category || '').trim();
+    const upper = cat.toUpperCase();
+    if (cat && upper !== 'TỔNG HỢP' && !categorySet.has(upper)) {
+      categorySet.add(upper);
+      categoryValues.push(cat);
+    }
+  }
+  const category =
+    categoryValues.length === 1 ? categoryValues[0] : 'Tổng hợp';
+
+  const codeSeen = new Set<string>();
+  const codeSegments: string[] = [];
+  for (const part of sortedParts) {
+    const cleanCode = (part.code || '').trim();
+    const upperCode = cleanCode.toUpperCase();
+    if (cleanCode && upperCode !== 'TỔNG HỢP' && !codeSeen.has(upperCode)) {
+      codeSeen.add(upperCode);
+      codeSegments.push(cleanCode);
+    }
+  }
+  codeSegments.sort((a, b) =>
+    a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
+  );
+
+  const contentCode =
+    codeSegments.length > 0 && codeSegments.length <= 4
+      ? codeSegments.join('+')
+      : 'Tổng hợp';
+
+  return {
+    level: cleanLevel,
+    category,
+    contentCode,
+    uniqueQuestions,
+    duplicateCount: Math.max(0, totalRawCount - uniqueQuestions.length),
+  };
+}
+
+/**
+ * Tự động đặt tên cho Bộ đề kết hợp:
+ * - Gộp tất cả: [Cấp độ]-[Nhóm]-[Mã1+Mã2] (ví dụ LV3-OT-OT3+OT4)
+ * - Chọn ngẫu nhiên: [Cấp độ]-[Nhóm]-[Mã1+Mã2]-Ngẫu-nhiên-[Số câu]-câu
+ */
+export function buildCombinedQuestionSetAutoTitle(params: {
+  level?: string;
+  category?: string;
+  contentCode?: string;
+  selectionMode: 'all' | 'random';
+  selectedCount: number;
+}): string {
+  return buildQuestionSetAutoTitle({
+    level: params.level,
+    category: params.category,
+    contentCode: params.contentCode,
+    selectionMode: params.selectionMode === 'random' ? 'random' : 'manual',
+    selectedCount: params.selectedCount,
+  });
+}
+

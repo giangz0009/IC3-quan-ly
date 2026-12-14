@@ -4,11 +4,13 @@ import {
   buildAdminTeachersSupabasePayload,
   buildAutoTaskTitle,
   buildClassSubmissionExportRows,
+  buildCombinedQuestionSetAutoTitle,
   buildExplanationInsertHtml,
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
   buildQuestionPayloadWithImage,
+  buildQuestionSetAutoTitle,
   buildStudentTaskBestSubmissions,
   buildQuestionPayloadWithoutImage,
   buildRandomQuestionSetPayload,
@@ -55,17 +57,21 @@ import {
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
   getActiveModulesForTasks,
+  getActiveQuestionSetFilterOptions,
   getActiveQuestionSetsForTasks,
   getCategoriesForModuleWithVirtuals,
+  getCombineCandidatePartsByLevel,
   getCategoryAggregateQuestionsSorted,
   getDefaultInstructionForQuestionType,
   getEligibleQuestionsForRandomSet,
+  getFilteredQuestionOrderBounds,
   getHotspotTargetCenter,
   getHotspotTargets,
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
   getObsoleteQuestionStoragePathsOnUpdate,
   getPartQuestionsSorted,
+  getQuestionSetFilterQuestions,
   getStudentBreakDisplayInfo,
   getSubmissionDateKey,
   getSubmissionTaskFilterOptions,
@@ -85,6 +91,7 @@ import {
   mapSupabaseRowToAdminTeacher,
   matchQuestionByKeyword,
   mergeQuestionBankImport,
+  mergeKnowledgePartsWithinLevel,
   mergeRemoteTeachersWithLocal,
   moveClassTaskInList,
   normalizeAdminRole,
@@ -94,6 +101,7 @@ import {
   normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
+  orderClassTasksNewestFirst,
   parseClassesCsv,
   parseClassesTabularRows,
   parseExplanationBlocks,
@@ -119,6 +127,7 @@ import {
   sanitizeExplanationContent,
   sanitizePromptContent,
   searchQuestionsByKeyword,
+  selectFilteredQuestionsByOrderRange,
   selectStudentsForBreakReset,
   shouldExpandExplanationByDefault,
   shouldUploadHotspotFileOnSave,
@@ -145,7 +154,12 @@ import type {
   AdminTaskStatRecord,
   BattleParticipant,
   ClassTaskItem,
+  IC3Module,
+  IC3ModuleRecord,
+  KnowledgeCategoryRecord,
+  KnowledgePart,
   Question,
+  QuestionSet,
   StudentBreakState,
   StudentProfile,
 } from '../types/ic3';
@@ -4780,4 +4794,548 @@ test('normalizeSubmissionDeleteIds and removeSubmissionsByIds sanitize and remov
     ['sub_2']
   );
 });
+
+test('getQuestionSetFilterQuestions, selectFilteredQuestionsByOrderRange, and buildQuestionSetAutoTitle enforce naming rules', () => {
+  const mkQ = (
+    id: string,
+    level: 'LV1' | 'LV2',
+    category: 'GM' | 'OT',
+    contentCode: string,
+    topicOrder: number
+  ): Question => ({
+    id,
+    module: level === 'LV1' ? 'computing_fundamentals' : 'key_applications',
+    level,
+    category,
+    contentCode,
+    type: 'single',
+    topic: `Topic ${contentCode}`,
+    topicOrder,
+    prompt: `Câu ${topicOrder}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+    updatedAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+  });
+
+  const questions: Question[] = [
+    mkQ('q3', 'LV1', 'GM', 'GM1', 3),
+    mkQ('q1', 'LV1', 'GM', 'GM1', 1),
+    mkQ('q5', 'LV1', 'GM', 'GM1', 5),
+    mkQ('q2', 'LV1', 'GM', 'GM1', 2),
+    mkQ('q4', 'LV1', 'GM', 'GM1', 4),
+    mkQ('q_other', 'LV2', 'OT', 'OT1', 1),
+  ];
+
+  const gm1 = getQuestionSetFilterQuestions({
+    questions,
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+  });
+  assert.deepEqual(
+    gm1.map((q) => q.id),
+    ['q1', 'q2', 'q3', 'q4', 'q5']
+  );
+
+  const bounds = getFilteredQuestionOrderBounds(gm1);
+  assert.deepEqual(bounds, { minOrder: 1, maxOrder: 5, isSinglePart: true });
+
+  const sliced = selectFilteredQuestionsByOrderRange(gm1, 2, 4);
+  assert.deepEqual(
+    sliced.map((q) => q.id),
+    ['q2', 'q3', 'q4']
+  );
+
+  // Default 1..last -> no range suffix
+  assert.equal(
+    buildQuestionSetAutoTitle({
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      selectionMode: 'range',
+      selectedCount: 5,
+      rangeFrom: 1,
+      rangeTo: 5,
+      defaultFrom: 1,
+      defaultTo: 5,
+    }),
+    'LV1-GM-GM1'
+  );
+
+  // Limited range -> includes -(from-to)
+  assert.equal(
+    buildQuestionSetAutoTitle({
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      selectionMode: 'range',
+      selectedCount: 3,
+      rangeFrom: 2,
+      rangeTo: 4,
+      defaultFrom: 1,
+      defaultTo: 5,
+    }),
+    'LV1-GM-GM1-(2-4)'
+  );
+
+  // Random selection -> replaces range suffix with Ngẫu-nhiên-N-câu
+  assert.equal(
+    buildQuestionSetAutoTitle({
+      level: 'LV1',
+      category: 'GM',
+      contentCode: 'GM1',
+      selectionMode: 'random',
+      selectedCount: 3,
+    }),
+    'LV1-GM-GM1-Ngẫu-nhiên-3-câu'
+  );
+});
+
+test('getActiveQuestionSetFilterOptions and getQuestionSetFilterQuestions restrict Cấp độ > Nhóm > Mã chuyên đề to active parts only', () => {
+  const mkQ = (
+    id: string,
+    module: IC3Module,
+    level: string,
+    category: string,
+    contentCode: string,
+    topicOrder: number
+  ): Question => ({
+    id,
+    module,
+    level,
+    category,
+    contentCode,
+    type: 'single',
+    topic: `Topic ${contentCode}`,
+    topicOrder,
+    prompt: `Câu ${topicOrder}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+    updatedAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+  });
+
+  const modules: IC3ModuleRecord[] = [
+    {
+      id: 'm1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'IC3 LV1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'm2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'IC3 LV2 (Tắt)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+  ];
+
+  const knowledgeCategories: KnowledgeCategoryRecord[] = [
+    {
+      id: 'c1',
+      module: 'computing_fundamentals',
+      code: 'GM',
+      title: 'GMetrix',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'c2',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Ôn tập (Tắt)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'c3',
+      module: 'key_applications',
+      code: 'GM',
+      title: 'GMetrix LV2',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const knowledgeParts: KnowledgePart[] = [
+    {
+      id: 'p1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM1',
+      title: 'Phần GM1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM2',
+      title: 'Phần GM2 (Tắt)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'p3',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT1',
+      title: 'Phần OT1 (Nhóm tắt)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p4',
+      module: 'key_applications',
+      level: 'LV2',
+      category: 'GM',
+      code: 'GM1',
+      title: 'Phần LV2 GM1 (Module tắt)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const questions: Question[] = [
+    mkQ('q_gm1', 'computing_fundamentals', 'LV1', 'GM', 'GM1', 1),
+    mkQ('q_gm2_off', 'computing_fundamentals', 'LV1', 'GM', 'GM2', 1),
+    mkQ('q_ot1_off', 'computing_fundamentals', 'LV1', 'OT', 'OT1', 1),
+    mkQ('q_lv2_off', 'key_applications', 'LV2', 'GM', 'GM1', 1),
+  ];
+
+  // Requesting disabled LV2 & disabled OT falls back cleanly to active LV1 > GM > GM1
+  const opts = getActiveQuestionSetFilterOptions(
+    { modules, knowledgeCategories, knowledgeParts, questions },
+    'LV2',
+    'OT'
+  );
+  assert.deepEqual(opts.levels, ['LV1']);
+  assert.equal(opts.resolvedLevel, 'LV1');
+  assert.deepEqual(opts.categories, ['GM']);
+  assert.equal(opts.resolvedCategory, 'GM');
+  assert.deepEqual(
+    opts.parts.map((p) => p.code),
+    ['GM1']
+  );
+
+  // When selecting "Tổng hợp" under LV1 > GM, inactive GM2 questions must be excluded
+  const agg = getQuestionSetFilterQuestions({
+    questions,
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'Tổng hợp',
+    activeParts: opts.activeParts,
+  });
+  assert.deepEqual(
+    agg.map((q) => q.id),
+    ['q_gm1']
+  );
+});
+
+test('getCombineCandidatePartsByLevel, mergeKnowledgePartsWithinLevel, and buildCombinedQuestionSetAutoTitle combine same-level knowledge parts cleanly', () => {
+  const mkQ = (
+    id: string,
+    module: IC3Module,
+    level: string,
+    category: string,
+    contentCode: string,
+    topicOrder: number
+  ): Question => ({
+    id,
+    module,
+    level,
+    category,
+    contentCode,
+    type: 'single',
+    topic: `Topic ${contentCode}`,
+    topicOrder,
+    prompt: `Câu ${topicOrder}`,
+    payload: {
+      options: [
+        { id: 'a', text: 'A' },
+        { id: 'b', text: 'B' },
+      ],
+      correctOptionId: 'a',
+    },
+    explanation: '',
+    createdAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+    updatedAt: `2026-12-0${topicOrder}T00:00:00.000Z`,
+  });
+
+  const modules: IC3ModuleRecord[] = [
+    {
+      id: 'm1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'IC3 LV1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'm3',
+      code: 'living_online',
+      level: 'LV3',
+      title: 'IC3 LV3',
+      description: '',
+      orderIndex: 3,
+      isEnabled: true,
+    },
+  ];
+
+  const knowledgeCategories: KnowledgeCategoryRecord[] = [
+    {
+      id: 'c1',
+      module: 'computing_fundamentals',
+      code: 'GM',
+      title: 'GMetrix',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'c3_ot',
+      module: 'living_online',
+      code: 'OT',
+      title: 'Ôn tập LV3',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'c3_gm',
+      module: 'living_online',
+      code: 'GM',
+      title: 'GMetrix LV3',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+  ];
+
+  const knowledgeParts: KnowledgePart[] = [
+    {
+      id: 'p_lv1_gm1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'GM',
+      code: 'GM1',
+      title: 'GM1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p_lv3_ot3',
+      module: 'living_online',
+      level: 'LV3',
+      category: 'OT',
+      code: 'OT3',
+      title: 'OT3',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p_lv3_ot4',
+      module: 'living_online',
+      level: 'LV3',
+      category: 'OT',
+      code: 'OT4',
+      title: 'OT4',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+    {
+      id: 'p_lv3_gm1',
+      module: 'living_online',
+      level: 'LV3',
+      category: 'GM',
+      code: 'GM1',
+      title: 'GM1 LV3',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'p_lv3_ot_off',
+      module: 'living_online',
+      level: 'LV3',
+      category: 'OT',
+      code: 'OT5',
+      title: 'OT5 (Tắt)',
+      description: '',
+      orderIndex: 3,
+      isEnabled: false,
+    },
+  ];
+
+  const questions: Question[] = [
+    mkQ('q_lv1_1', 'computing_fundamentals', 'LV1', 'GM', 'GM1', 1),
+    mkQ('q_ot3_1', 'living_online', 'LV3', 'OT', 'OT3', 1),
+    mkQ('q_ot3_2', 'living_online', 'LV3', 'OT', 'OT3', 2),
+    mkQ('q_ot4_1', 'living_online', 'LV3', 'OT', 'OT4', 1),
+    mkQ('q_ot4_2', 'living_online', 'LV3', 'OT', 'OT4', 2),
+    mkQ('q_lv3_gm1', 'living_online', 'LV3', 'GM', 'GM1', 1),
+    mkQ('q_ot5_off', 'living_online', 'LV3', 'OT', 'OT5', 1),
+  ];
+
+  // Auto-picks LV3 because it has >= 2 active knowledge parts with questions; excludes inactive OT5 part and LV1 parts
+  const candidates = getCombineCandidatePartsByLevel({
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    questions,
+  });
+  assert.equal(candidates.resolvedLevel, 'LV3');
+  assert.deepEqual(
+    candidates.partsForLevel.map((item) => item.part.code),
+    ['GM1', 'OT3', 'OT4']
+  );
+
+  // Merge OT4 + OT3 (even if passed in reverse order) -> natural OT3 then OT4 order and OT3+OT4
+  const ot3Part = knowledgeParts[1];
+  const ot4Part = knowledgeParts[2];
+  const gm1Lv3Part = knowledgeParts[3];
+
+  const mergedSameCat = mergeKnowledgePartsWithinLevel({
+    selectedParts: [ot4Part, ot3Part],
+    questions,
+    level: 'LV3',
+  });
+  assert.equal(mergedSameCat.level, 'LV3');
+  assert.equal(mergedSameCat.category, 'OT');
+  assert.equal(mergedSameCat.contentCode, 'OT3+OT4');
+  assert.equal(mergedSameCat.duplicateCount, 0);
+  assert.deepEqual(
+    mergedSameCat.uniqueQuestions.map((q) => q.id),
+    ['q_ot3_1', 'q_ot3_2', 'q_ot4_1', 'q_ot4_2']
+  );
+
+  assert.equal(
+    buildCombinedQuestionSetAutoTitle({
+      level: mergedSameCat.level,
+      category: mergedSameCat.category,
+      contentCode: mergedSameCat.contentCode,
+      selectionMode: 'all',
+      selectedCount: mergedSameCat.uniqueQuestions.length,
+    }),
+    'LV3-OT-OT3+OT4'
+  );
+  assert.equal(
+    buildCombinedQuestionSetAutoTitle({
+      level: mergedSameCat.level,
+      category: mergedSameCat.category,
+      contentCode: mergedSameCat.contentCode,
+      selectionMode: 'random',
+      selectedCount: 3,
+    }),
+    'LV3-OT-OT3+OT4-Ngẫu-nhiên-3-câu'
+  );
+
+  // Cross-category within same LV3 (OT3 + GM1) -> category becomes Tổng hợp
+  const mergedCrossCat = mergeKnowledgePartsWithinLevel({
+    selectedParts: [ot3Part, gm1Lv3Part],
+    questions,
+    level: 'LV3',
+  });
+  assert.equal(mergedCrossCat.category, 'Tổng hợp');
+  assert.equal(mergedCrossCat.contentCode, 'GM1+OT3');
+
+  // Assigning combined OT3+OT4 set passes active task validation
+  const taskError = findInactiveTaskPartError(
+    {
+      level: mergedSameCat.level,
+      category: mergedSameCat.category,
+      contentCode: mergedSameCat.contentCode,
+      moduleFilter: 'living_online',
+      questionIds: mergedSameCat.uniqueQuestions.map((q) => q.id),
+    },
+    { modules, knowledgeCategories, knowledgeParts, questions }
+  );
+  assert.equal(taskError, null);
+});
+
+test('orderClassTasksNewestFirst places newest tasks first while preserving rawIndex for move, edit, and delete', () => {
+  const mkTask = (id: string, orderIndex: number, title: string): ClassTaskItem => ({
+    id,
+    classId: 'c1',
+    orderIndex,
+    title,
+    description: '',
+    level: 'LV1',
+    category: 'GM',
+    contentCode: 'GM1',
+    moduleFilter: 'computing_fundamentals',
+    quizMode: 'practice',
+    questionIds: ['q1'],
+    estimatedMinutes: 10,
+    requiredAttempts: 1,
+    minScore: 10,
+  });
+
+  const tasks = [
+    mkTask('t_old', 1, 'Nhiệm vụ cũ — 10/12/2026'),
+    mkTask('t_mid', 2, 'Nhiệm vụ giữa — 12/12/2026'),
+    mkTask('t_new', 3, 'Nhiệm vụ mới nhất — 14/12/2026'),
+  ];
+
+  const ordered = orderClassTasksNewestFirst(tasks);
+  assert.deepEqual(
+    ordered.map((e) => ({ id: e.task.id, rawIndex: e.rawIndex })),
+    [
+      { id: 't_new', rawIndex: 2 },
+      { id: 't_mid', rawIndex: 1 },
+      { id: 't_old', rawIndex: 0 },
+    ]
+  );
+
+  // Moving the visually middle item (t_mid at rawIndex=1) UP in newest-first view calls moveClassTaskInList(tasks, 1, 1)
+  const afterMoveUp = moveClassTaskInList(tasks, 1, 1);
+  const orderedAfterMove = orderClassTasksNewestFirst(afterMoveUp);
+  assert.deepEqual(
+    orderedAfterMove.map((e) => e.task.id),
+    ['t_mid', 't_new', 't_old']
+  );
+
+  // Removing the visually top item (rawIndex=2) removes the newest item cleanly
+  const afterDelete = removeClassTaskAtIndex(tasks, ordered[0].rawIndex);
+  assert.deepEqual(
+    orderClassTasksNewestFirst(afterDelete).map((e) => e.task.id),
+    ['t_mid', 't_old']
+  );
+});
+
+
 

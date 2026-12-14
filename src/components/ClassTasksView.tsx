@@ -48,6 +48,7 @@ import {
   getTeacherPermissions,
   getVisibleSelectionState,
   moveClassTaskInList,
+  orderClassTasksNewestFirst,
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
   resolveSchoolAndClassSelection,
@@ -768,7 +769,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       const currentCodeUpper = taskForm.contentCode.trim().toUpperCase();
       if (
         currentCodeUpper === 'TỔNG HỢP' ||
-        currentCodeUpper.endsWith('-NGẪU NHIÊN')
+        currentCodeUpper.endsWith('-NGẪU NHIÊN') ||
+        currentCodeUpper.includes('+')
       ) {
         const currentMod =
           activeModules.find(
@@ -1415,9 +1417,16 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
       {/* Tasks Summary Cards */}
       <section className="space-y-4">
-        <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-          Danh sách Nhiệm vụ của Lớp ({draft.tasks.length})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+            Danh sách Nhiệm vụ của Lớp ({draft.tasks.length})
+          </h2>
+          {draft.tasks.length > 1 && (
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Ưu tiên hiển thị nhiệm vụ mới nhất trước
+            </span>
+          )}
+        </div>
 
         {loading ? (
           <ListSkeleton
@@ -1427,99 +1436,113 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           />
         ) : (
           <>
-            <div className="space-y-3">
-              {draft.tasks.map((task, idx) => (
-                <article
-                  key={task.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-start justify-between gap-4"
-                >
-                  <div className="space-y-1.5 max-w-3xl">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      <span className="font-bold text-blue-600 dark:text-blue-400">
-                        Nhiệm vụ #{idx + 1}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {task.level} · {task.category} · {task.contentCode}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {task.quizMode === 'exam' ? 'Thi thử (Exam)' : 'Luyện tập (Practice)'}
-                      </span>
-                      <span>·</span>
-                      <span>{task.questionIds.length} câu hỏi</span>
-                    </div>
-                    <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
-                      {task.title}
-                    </h3>
-                    {task.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-400">
-                        {task.description}
-                      </p>
-                    )}
-                    <div className="text-xs text-slate-500 dark:text-slate-400 pt-1 tabular-nums">
-                      Điểm sàn:{' '}
-                      <strong className="text-slate-700 dark:text-slate-200 font-mono">
-                        {task.questionIds.length > 0
-                          ? `${task.minScore}/${task.questionIds.length * 10}`
-                          : `${task.minScore} điểm`}
-                      </strong>{' '}
-                      · Số lượt yêu cầu:{' '}
-                      <strong className="text-slate-700 dark:text-slate-200 font-mono">
-                        {task.requiredAttempts}
-                      </strong>{' '}
-                      · Thời lượng dự kiến:{' '}
-                      <strong className="text-slate-700 dark:text-slate-200 font-mono">
-                        {task.estimatedMinutes} phút
-                      </strong>
-                    </div>
-                  </div>
+            {(() => {
+              const displayedTasks = orderClassTasksNewestFirst(draft.tasks);
+              return (
+                <div className="space-y-3" data-testid="class-tasks-list">
+                  {displayedTasks.map(({ task, rawIndex }, displayIdx) => (
+                    <article
+                      key={task.id}
+                      data-testid={`class-task-card-${task.id}`}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-start justify-between gap-4"
+                    >
+                      <div className="space-y-1.5 max-w-3xl">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <span className="font-bold text-blue-600 dark:text-blue-400">
+                            Nhiệm vụ #{rawIndex + 1}
+                          </span>
+                          {displayIdx === 0 && displayedTasks.length > 1 && (
+                            <>
+                              <span>·</span>
+                              <span className="font-sans font-semibold text-emerald-700 dark:text-emerald-400">
+                                Mới nhất
+                              </span>
+                            </>
+                          )}
+                          <span>·</span>
+                          <span>
+                            {task.level} · {task.category} · {task.contentCode}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {task.quizMode === 'exam' ? 'Thi thử (Exam)' : 'Luyện tập (Practice)'}
+                          </span>
+                          <span>·</span>
+                          <span>{task.questionIds.length} câu hỏi</span>
+                        </div>
+                        <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
+                          {task.title}
+                        </h3>
+                        {task.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            {task.description}
+                          </p>
+                        )}
+                        <div className="text-xs text-slate-500 dark:text-slate-400 pt-1 tabular-nums">
+                          Điểm sàn:{' '}
+                          <strong className="text-slate-700 dark:text-slate-200 font-mono">
+                            {task.questionIds.length > 0
+                              ? `${task.minScore}/${task.questionIds.length * 10}`
+                              : `${task.minScore} điểm`}
+                          </strong>{' '}
+                          · Số lượt yêu cầu:{' '}
+                          <strong className="text-slate-700 dark:text-slate-200 font-mono">
+                            {task.requiredAttempts}
+                          </strong>{' '}
+                          · Thời lượng dự kiến:{' '}
+                          <strong className="text-slate-700 dark:text-slate-200 font-mono">
+                            {task.estimatedMinutes} phút
+                          </strong>
+                        </div>
+                      </div>
 
-                  {canEdit && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        aria-label={`Di chuyển nhiệm vụ ${idx + 1} lên`}
-                        disabled={saving || idx === 0}
-                        onClick={() => void moveTask(idx, -1)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Di chuyển nhiệm vụ ${idx + 1} xuống`}
-                        disabled={saving || idx === draft.tasks.length - 1}
-                        onClick={() => void moveTask(idx, 1)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Sửa nhiệm vụ ${idx + 1}`}
-                        disabled={saving}
-                        onClick={() => openEditTaskModal(idx)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Sửa</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Xóa nhiệm vụ ${idx + 1}`}
-                        data-testid={`delete-task-btn-${task.id}`}
-                        disabled={saving}
-                        onClick={() => requestRemoveTask(idx)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 disabled:opacity-40 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </article>
-              ))}
-            </div>
+                      {canEdit && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Di chuyển nhiệm vụ ${rawIndex + 1} lên`}
+                            disabled={saving || displayIdx === 0}
+                            onClick={() => void moveTask(rawIndex, 1)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Di chuyển nhiệm vụ ${rawIndex + 1} xuống`}
+                            disabled={saving || displayIdx === displayedTasks.length - 1}
+                            onClick={() => void moveTask(rawIndex, -1)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Sửa nhiệm vụ ${rawIndex + 1}`}
+                            disabled={saving}
+                            onClick={() => openEditTaskModal(rawIndex)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Sửa</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Xóa nhiệm vụ ${rawIndex + 1}`}
+                            data-testid={`delete-task-btn-${task.id}`}
+                            disabled={saving}
+                            onClick={() => requestRemoveTask(rawIndex)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 disabled:opacity-40 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              );
+            })()}
 
             {draft.tasks.length === 0 && (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -2743,10 +2766,14 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           existingTaskSamePart && currentTaskError
         );
         const isSelectedCompositeSet = Boolean(
-          selectedSetId &&
+          (selectedSetId &&
             activeQuestionSets.some((qs) => qs.id === selectedSetId) &&
             (taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP' ||
-              taskForm.contentCode.trim().toUpperCase().endsWith('-NGẪU NHIÊN'))
+              taskForm.contentCode.trim().toUpperCase().endsWith('-NGẪU NHIÊN') ||
+              taskForm.contentCode.includes('+'))) ||
+            (isEditing &&
+              !isEditingLegacyInactive &&
+              taskForm.contentCode.includes('+'))
         );
         const hasCategoryAggregateOption =
           modalParts.length > 0 && !isSelectedCompositeSet;

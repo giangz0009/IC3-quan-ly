@@ -15,6 +15,7 @@ import {
   PauseCircle,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Shuffle,
   Trash2,
@@ -39,6 +40,7 @@ import {
 import { api } from '../utils/api';
 import {
   buildQuestionBankExportPackage,
+  buildQuestionSetAutoTitle,
   buildReorderedPartUpdates,
   canBatchToggleKnowledgeParts,
   extractPromptPlainText,
@@ -47,21 +49,27 @@ import {
   filterKnowledgePartsByReadiness,
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
+  getActiveQuestionSetFilterOptions,
+  getFilteredQuestionOrderBounds,
   getHotspotTargets,
   getNextTopicOrder,
   getPartQuestionsSorted,
+  getQuestionSetFilterQuestions,
   isIC3ModuleEnabled,
   isKnowledgeCategoryEnabled,
   isKnowledgePartEnabled,
   matchQuestionByKeyword,
   parseQuestionBankImportInput,
   pickQuestionsBySelectedIds,
+  pickRandomQuestions,
   searchQuestionsByKeyword,
+  selectFilteredQuestionsByOrderRange,
   sliceQuestionsByOrderRange,
   summarizeIC3ModuleReadiness,
   summarizeKnowledgeCategoryReadiness,
   summarizeKnowledgePartReadiness,
   toggleSelectAllVisibleIds,
+  type QuestionSetSelectionMode,
 } from '../utils/ic3Rules';
 import {
   buildQuestionBankExcelBuffer,
@@ -74,6 +82,7 @@ import { HotspotCanvas } from './HotspotCanvas';
 import { PromptContent } from './PromptContent';
 import { QuestionEditorModal, type QuestionDefaultContext } from './QuestionEditorModal';
 import { QuestionSearchResults } from './QuestionSearchResults';
+import { CombineQuestionSetsModal } from './CombineQuestionSetsModal';
 import { RandomQuestionSetModal } from './RandomQuestionSetModal';
 import { CardGridSkeleton, ListSkeleton } from './TableSkeleton';
 
@@ -203,6 +212,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   const [editingSet, setEditingSet] = useState<QuestionSet | null>(null);
   const [showSetModal, setShowSetModal] = useState(false);
   const [showRandomSetModal, setShowRandomSetModal] = useState(false);
+  const [showCombineSetModal, setShowCombineSetModal] = useState(false);
   const [savingSet, setSavingSet] = useState(false);
   const [deletingSetId, setDeletingSetId] = useState<string | null>(null);
   const [setForm, setSetForm] = useState({
@@ -213,6 +223,13 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     contentCode: 'GM1',
     questionIds: [] as string[],
   });
+  const [setTitleTouched, setSetTitleTouched] = useState(false);
+  const [setSelectionMode, setSetSelectionMode] =
+    useState<QuestionSetSelectionMode>('range');
+  const [setRangeFromInput, setSetRangeFromInput] = useState('1');
+  const [setRangeToInput, setSetRangeToInput] = useState('1');
+  const [setRandomCountInput, setSetRandomCountInput] = useState('5');
+  const [setModalError, setSetModalError] = useState<string | null>(null);
 
   const knowledgeParts = db.knowledgeParts ?? [];
 
@@ -1354,18 +1371,421 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     }
   }
 
+  const setModalFilterContext = useMemo(
+    () => ({
+      modules: allModules,
+      knowledgeCategories: db.knowledgeCategories ?? [],
+      knowledgeParts,
+      questions: db.questions,
+    }),
+    [allModules, db.knowledgeCategories, knowledgeParts, db.questions]
+  );
+
+  const setModalActiveOptions = useMemo(
+    () =>
+      getActiveQuestionSetFilterOptions(
+        setModalFilterContext,
+        setForm.level,
+        setForm.category
+      ),
+    [setModalFilterContext, setForm.level, setForm.category]
+  );
+
+  const isSetFormLevelActive = useMemo(
+    () =>
+      setModalActiveOptions.levels.some(
+        (lv) => lv.toUpperCase() === setForm.level.trim().toUpperCase()
+      ),
+    [setModalActiveOptions.levels, setForm.level]
+  );
+
+  const isSetFormCategoryActive = useMemo(
+    () =>
+      isSetFormLevelActive &&
+      setModalActiveOptions.categories.some(
+        (c) => c.toUpperCase() === setForm.category.trim().toUpperCase()
+      ),
+    [isSetFormLevelActive, setModalActiveOptions.categories, setForm.category]
+  );
+
+  const setModalLevels = useMemo(() => {
+    const options = setModalActiveOptions.levels.map((lv) => ({
+      value: lv,
+      label: lv,
+      disabled: false,
+    }));
+    const current = setForm.level.trim();
+    if (editingSet && current && !isSetFormLevelActive) {
+      options.push({
+        value: current,
+        label: `${current} (Đang tạm tắt)`,
+        disabled: true,
+      });
+    }
+    return options;
+  }, [setModalActiveOptions.levels, editingSet, setForm.level, isSetFormLevelActive]);
+
+  const setModalCategories = useMemo(() => {
+    const options = isSetFormLevelActive
+      ? setModalActiveOptions.categories.map((catCode) => ({
+          value: catCode,
+          label: catCode,
+          disabled: false,
+        }))
+      : [];
+    const current = setForm.category.trim();
+    if (editingSet && current && !isSetFormCategoryActive) {
+      options.push({
+        value: current,
+        label: `${current} (Đang tạm tắt)`,
+        disabled: true,
+      });
+    }
+    return options;
+  }, [
+    isSetFormLevelActive,
+    setModalActiveOptions.categories,
+    editingSet,
+    setForm.category,
+    isSetFormCategoryActive,
+  ]);
+
+  const setModalParts = useMemo(() => {
+    const activeMatchingParts =
+      isSetFormLevelActive && isSetFormCategoryActive
+        ? setModalActiveOptions.parts
+        : [];
+    const options = activeMatchingParts.map((p) => ({
+      code: p.code,
+      label: `${p.code} — ${p.title}`,
+      disabled: false,
+    }));
+    if (activeMatchingParts.length > 0) {
+      options.push({
+        code: 'Tổng hợp',
+        label: 'Tổng hợp (tất cả phần đang bật)',
+        disabled: false,
+      });
+    }
+    const currentCode = setForm.contentCode.trim();
+    if (
+      editingSet &&
+      currentCode &&
+      !options.some(
+        (opt) => opt.code.toUpperCase() === currentCode.toUpperCase()
+      )
+    ) {
+      options.push({
+        code: currentCode,
+        label: `${currentCode} (Đang tạm tắt)`,
+        disabled: true,
+      });
+    }
+    return options;
+  }, [
+    isSetFormLevelActive,
+    isSetFormCategoryActive,
+    setModalActiveOptions.parts,
+    editingSet,
+    setForm.contentCode,
+  ]);
+
+  const setModalFilteredQuestions = useMemo(
+    () =>
+      getQuestionSetFilterQuestions({
+        questions: db.questions,
+        level: setForm.level,
+        category: setForm.category,
+        contentCode: setForm.contentCode,
+        activeParts: setModalActiveOptions.activeParts,
+      }),
+    [
+      db.questions,
+      setForm.level,
+      setForm.category,
+      setForm.contentCode,
+      setModalActiveOptions.activeParts,
+    ]
+  );
+
+  const setModalOrderBounds = useMemo(
+    () => getFilteredQuestionOrderBounds(setModalFilteredQuestions),
+    [setModalFilteredQuestions]
+  );
+
+  const setModalExtraSelectedQuestions = useMemo(() => {
+    const visibleSet = new Set(setModalFilteredQuestions.map((q) => q.id));
+    const selectedSet = new Set(setForm.questionIds);
+    return db.questions.filter(
+      (q) => selectedSet.has(q.id) && !visibleSet.has(q.id)
+    );
+  }, [setModalFilteredQuestions, setForm.questionIds, db.questions]);
+
+  function applySetFilterChange(next: {
+    level?: IC3Level;
+    category?: KnowledgeCategory;
+    contentCode?: string;
+  }) {
+    const opts = getActiveQuestionSetFilterOptions(
+      setModalFilterContext,
+      next.level ?? setForm.level,
+      next.level !== undefined
+        ? next.category ?? setForm.category
+        : next.category ?? setForm.category
+    );
+
+    const nextLevel = opts.resolvedLevel;
+    const nextCategory = opts.resolvedCategory;
+    const preferredCode =
+      next.contentCode !== undefined ? next.contentCode : setForm.contentCode;
+    const matchedActivePart = opts.parts.find(
+      (p) => p.code.toUpperCase() === preferredCode.trim().toUpperCase()
+    );
+    const isAggRequested =
+      preferredCode.trim().toUpperCase() === 'TỔNG HỢP' && opts.parts.length > 0;
+    const nextCode = matchedActivePart
+      ? matchedActivePart.code
+      : isAggRequested
+        ? 'Tổng hợp'
+        : opts.parts[0]?.code ?? '';
+
+    const filtered = getQuestionSetFilterQuestions({
+      questions: db.questions,
+      level: nextLevel,
+      category: nextCategory,
+      contentCode: nextCode,
+      activeParts: opts.activeParts,
+    });
+    const bounds = getFilteredQuestionOrderBounds(filtered);
+
+    setSetRangeFromInput(String(bounds.minOrder));
+    setSetRangeToInput(String(bounds.maxOrder));
+    setSetModalError(
+      opts.activeParts.length === 0
+        ? 'Hiện chưa có Mô-đun / Nhóm / Phần kiến thức nào đang bật (active) để chọn.'
+        : null
+    );
+
+    if (editingSet) {
+      setSetForm((prev) => ({
+        ...prev,
+        level: nextLevel,
+        category: nextCategory,
+        contentCode: nextCode,
+      }));
+      return;
+    }
+
+    const fullRangeQuestions = selectFilteredQuestionsByOrderRange(
+      filtered,
+      bounds.minOrder,
+      bounds.maxOrder
+    );
+    setSetSelectionMode('range');
+    setSetRandomCountInput(String(Math.min(5, Math.max(1, filtered.length))));
+    setSetForm((prev) => ({
+      ...prev,
+      level: nextLevel,
+      category: nextCategory,
+      contentCode: nextCode,
+      questionIds: fullRangeQuestions.map((q) => q.id),
+      title: setTitleTouched
+        ? prev.title
+        : buildQuestionSetAutoTitle({
+            level: nextLevel,
+            category: nextCategory,
+            contentCode: nextCode,
+            selectionMode: 'range',
+            selectedCount: fullRangeQuestions.length,
+            rangeFrom: bounds.minOrder,
+            rangeTo: bounds.maxOrder,
+            defaultFrom: bounds.minOrder,
+            defaultTo: bounds.maxOrder,
+          }),
+    }));
+  }
+
+  function handleSetRangeInputChange(which: 'from' | 'to', rawValue: string) {
+    const bounds = setModalOrderBounds;
+    const parsedSingle = Number.parseInt(rawValue, 10);
+    const displayValue =
+      Number.isFinite(parsedSingle) && parsedSingle > bounds.maxOrder
+        ? String(bounds.maxOrder)
+        : rawValue;
+
+    if (which === 'from') {
+      setSetRangeFromInput(displayValue);
+    } else {
+      setSetRangeToInput(displayValue);
+    }
+
+    const nextFromRaw = which === 'from' ? displayValue : setRangeFromInput;
+    const nextToRaw = which === 'to' ? displayValue : setRangeToInput;
+    const parsedFrom = Number.parseInt(nextFromRaw, 10);
+    const parsedTo = Number.parseInt(nextToRaw, 10);
+    if (!Number.isFinite(parsedFrom) || !Number.isFinite(parsedTo)) return;
+
+    const clampedFrom = Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedFrom));
+    const clampedTo = Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedTo));
+    const sliced = selectFilteredQuestionsByOrderRange(
+      setModalFilteredQuestions,
+      clampedFrom,
+      clampedTo
+    );
+
+    setSetSelectionMode('range');
+    setSetModalError(null);
+    setSetForm((prev) => ({
+      ...prev,
+      questionIds: sliced.map((q) => q.id),
+      title: setTitleTouched
+        ? prev.title
+        : buildQuestionSetAutoTitle({
+            level: prev.level,
+            category: prev.category,
+            contentCode: prev.contentCode,
+            selectionMode: 'range',
+            selectedCount: sliced.length,
+            rangeFrom: clampedFrom,
+            rangeTo: clampedTo,
+            defaultFrom: bounds.minOrder,
+            defaultTo: bounds.maxOrder,
+          }),
+    }));
+  }
+
+  function handleSetRangeBlur() {
+    const bounds = setModalOrderBounds;
+    const parsedFrom = Number.parseInt(setRangeFromInput, 10);
+    const parsedTo = Number.parseInt(setRangeToInput, 10);
+    const safeFrom = Number.isFinite(parsedFrom)
+      ? Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedFrom))
+      : bounds.minOrder;
+    const safeTo = Number.isFinite(parsedTo)
+      ? Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedTo))
+      : bounds.maxOrder;
+    setSetRangeFromInput(String(safeFrom));
+    setSetRangeToInput(String(safeTo));
+  }
+
+  function handleResetSetToFullRange() {
+    const bounds = setModalOrderBounds;
+    const sliced = selectFilteredQuestionsByOrderRange(
+      setModalFilteredQuestions,
+      bounds.minOrder,
+      bounds.maxOrder
+    );
+    setSetRangeFromInput(String(bounds.minOrder));
+    setSetRangeToInput(String(bounds.maxOrder));
+    setSetSelectionMode('range');
+    setSetModalError(null);
+    setSetForm((prev) => ({
+      ...prev,
+      questionIds: sliced.map((q) => q.id),
+      title: setTitleTouched
+        ? prev.title
+        : buildQuestionSetAutoTitle({
+            level: prev.level,
+            category: prev.category,
+            contentCode: prev.contentCode,
+            selectionMode: 'range',
+            selectedCount: sliced.length,
+            rangeFrom: bounds.minOrder,
+            rangeTo: bounds.maxOrder,
+            defaultFrom: bounds.minOrder,
+            defaultTo: bounds.maxOrder,
+          }),
+    }));
+  }
+
+  function handlePickRandomInSetModal() {
+    if (setModalFilteredQuestions.length === 0) {
+      setSetModalError(
+        'Không có câu hỏi nào trong bộ lọc hiện tại để chọn ngẫu nhiên.'
+      );
+      return;
+    }
+    const parsed = Number.parseInt(setRandomCountInput, 10);
+    const count = Math.max(
+      1,
+      Math.min(
+        setModalFilteredQuestions.length,
+        Number.isFinite(parsed) ? parsed : 1
+      )
+    );
+    const picked = pickRandomQuestions(setModalFilteredQuestions, count);
+    setSetRandomCountInput(String(picked.length));
+    setSetSelectionMode('random');
+    setSetModalError(null);
+    setSetForm((prev) => ({
+      ...prev,
+      questionIds: picked.map((q) => q.id),
+      title: setTitleTouched
+        ? prev.title
+        : buildQuestionSetAutoTitle({
+            level: prev.level,
+            category: prev.category,
+            contentCode: prev.contentCode,
+            selectionMode: 'random',
+            selectedCount: picked.length,
+          }),
+    }));
+  }
+
+  function handleApplyAutoSetTitle() {
+    const bounds = setModalOrderBounds;
+    const parsedFrom = Number.parseInt(setRangeFromInput, 10);
+    const parsedTo = Number.parseInt(setRangeToInput, 10);
+    const safeFrom = Number.isFinite(parsedFrom)
+      ? Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedFrom))
+      : bounds.minOrder;
+    const safeTo = Number.isFinite(parsedTo)
+      ? Math.max(bounds.minOrder, Math.min(bounds.maxOrder, parsedTo))
+      : bounds.maxOrder;
+
+    setSetTitleTouched(false);
+    setSetForm((prev) => ({
+      ...prev,
+      title: buildQuestionSetAutoTitle({
+        level: prev.level,
+        category: prev.category,
+        contentCode: prev.contentCode,
+        selectionMode: setSelectionMode,
+        selectedCount: prev.questionIds.length,
+        rangeFrom: safeFrom,
+        rangeTo: safeTo,
+        defaultFrom: bounds.minOrder,
+        defaultTo: bounds.maxOrder,
+      }),
+    }));
+  }
+
   function handleCreateSetFromSelected() {
     if (!selectedModule || !selectedCategory || !selectedPartCode) return;
     if (activeSelectedQuestions.length === 0) {
       onNotify('Vui lòng chọn ít nhất 1 câu hỏi để tạo bộ đề.', true);
       return;
     }
+    const level = getLevelForModule(selectedModule);
+    const filtered = getQuestionSetFilterQuestions({
+      questions: db.questions,
+      level,
+      category: selectedCategory,
+      contentCode: selectedPartCode,
+    });
+    const bounds = getFilteredQuestionOrderBounds(filtered);
     const orderSummary = formatQuestionOrderSummary(activeSelectedQuestions);
     setEditingSet(null);
+    setSetTitleTouched(true);
+    setSetSelectionMode('manual');
+    setSetRangeFromInput(String(bounds.minOrder));
+    setSetRangeToInput(String(bounds.maxOrder));
+    setSetRandomCountInput(String(Math.min(5, Math.max(1, filtered.length))));
+    setSetModalError(null);
     setSetForm({
-      title: `${getLevelForModule(selectedModule)} · ${selectedPartCode} (${activeSelectedQuestions.length} câu chọn lọc)`,
+      title: `${level}-${selectedCategory}-${selectedPartCode} (${activeSelectedQuestions.length} câu chọn lọc)`,
       description: `Trích từ ${selectedPartCode}: ${orderSummary}.`,
-      level: getLevelForModule(selectedModule),
+      level,
       category: selectedCategory,
       contentCode: selectedPartCode,
       questionIds: activeSelectedQuestions.map((item) => item.id),
@@ -1397,28 +1817,47 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
 
   function handleCreateSetFromRange() {
     if (!selectedModule || !selectedCategory || !selectedPartCode) return;
-    const sliced = sliceQuestionsByOrderRange(
-      db.questions,
-      selectedModule,
-      selectedCategory,
-      selectedPartCode,
-      rangeFrom,
-      rangeTo
-    );
+    const level = getLevelForModule(selectedModule);
+    const filtered = getQuestionSetFilterQuestions({
+      questions: db.questions,
+      level,
+      category: selectedCategory,
+      contentCode: selectedPartCode,
+    });
+    const bounds = getFilteredQuestionOrderBounds(filtered);
+    const minO = Math.min(rangeFrom, rangeTo);
+    const maxO = Math.max(rangeFrom, rangeTo);
+    const sliced = selectFilteredQuestionsByOrderRange(filtered, minO, maxO);
     if (sliced.length === 0) {
       onNotify(
-        `Không có câu hỏi nào trong khoảng từ Câu ${Math.min(rangeFrom, rangeTo)} đến Câu ${Math.max(rangeFrom, rangeTo)}.`,
+        `Không có câu hỏi nào trong khoảng từ Câu ${minO} đến Câu ${maxO}.`,
         true
       );
       return;
     }
-    const minO = Math.min(rangeFrom, rangeTo);
-    const maxO = Math.max(rangeFrom, rangeTo);
     setEditingSet(null);
+    setSetTitleTouched(false);
+    setSetSelectionMode('range');
+    setRangeFrom(minO);
+    setRangeTo(maxO);
+    setSetRangeFromInput(String(minO));
+    setSetRangeToInput(String(maxO));
+    setSetRandomCountInput(String(Math.min(5, Math.max(1, filtered.length))));
+    setSetModalError(null);
     setSetForm({
-      title: `${getLevelForModule(selectedModule)} · ${selectedPartCode} (Câu ${minO}–${maxO})`,
+      title: buildQuestionSetAutoTitle({
+        level,
+        category: selectedCategory,
+        contentCode: selectedPartCode,
+        selectionMode: 'range',
+        selectedCount: sliced.length,
+        rangeFrom: minO,
+        rangeTo: maxO,
+        defaultFrom: bounds.minOrder,
+        defaultTo: bounds.maxOrder,
+      }),
       description: `Trích từ ${selectedPartCode}: ${activePartMeta?.title ?? ''} (từ câu ${minO} đến câu ${maxO}).`,
-      level: getLevelForModule(selectedModule),
+      level,
       category: selectedCategory,
       contentCode: selectedPartCode,
       questionIds: sliced.map((item) => item.id),
@@ -1427,26 +1866,99 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
   }
 
   function openNewSet() {
+    const preferredLevel = selectedModule ? getLevelForModule(selectedModule) : null;
+    const opts = getActiveQuestionSetFilterOptions(
+      setModalFilterContext,
+      preferredLevel,
+      selectedCategory
+    );
+    const defaultLevel = opts.resolvedLevel;
+    const defaultCategory = opts.resolvedCategory;
+    const matchedPart = selectedPartCode
+      ? opts.parts.find(
+          (p) => p.code.toUpperCase() === selectedPartCode.trim().toUpperCase()
+        )
+      : undefined;
+    const defaultCode = matchedPart?.code ?? opts.parts[0]?.code ?? '';
+
+    const filtered =
+      opts.activeParts.length > 0
+        ? getQuestionSetFilterQuestions({
+            questions: db.questions,
+            level: defaultLevel,
+            category: defaultCategory,
+            contentCode: defaultCode,
+            activeParts: opts.activeParts,
+          })
+        : [];
+    const bounds = getFilteredQuestionOrderBounds(filtered);
+    const defaultQuestions = selectFilteredQuestionsByOrderRange(
+      filtered,
+      bounds.minOrder,
+      bounds.maxOrder
+    );
+
     setEditingSet(null);
+    setSetTitleTouched(false);
+    setSetSelectionMode('range');
+    setSetRangeFromInput(String(bounds.minOrder));
+    setSetRangeToInput(String(bounds.maxOrder));
+    setSetRandomCountInput(String(Math.min(5, Math.max(1, filtered.length))));
+    setSetModalError(
+      opts.activeParts.length === 0
+        ? 'Hiện chưa có Mô-đun / Nhóm / Phần kiến thức nào đang hoạt động (active) để tạo bộ đề.'
+        : null
+    );
     setSetForm({
-      title: '',
+      title:
+        opts.activeParts.length > 0
+          ? buildQuestionSetAutoTitle({
+              level: defaultLevel,
+              category: defaultCategory,
+              contentCode: defaultCode,
+              selectionMode: 'range',
+              selectedCount: defaultQuestions.length,
+              rangeFrom: bounds.minOrder,
+              rangeTo: bounds.maxOrder,
+              defaultFrom: bounds.minOrder,
+              defaultTo: bounds.maxOrder,
+            })
+          : '',
       description: '',
-      level: selectedModule ? getLevelForModule(selectedModule) : 'LV1',
-      category: selectedCategory ?? 'GM',
-      contentCode: selectedPartCode ?? 'GM1',
-      questionIds: [],
+      level: defaultLevel,
+      category: defaultCategory,
+      contentCode: defaultCode,
+      questionIds: defaultQuestions.map((q) => q.id),
     });
     setShowSetModal(true);
   }
 
   function openEditSet(set: QuestionSet) {
+    const lv = set.level ?? 'LV1';
+    const cat = set.category ?? 'GM';
+    const code = set.contentCode ?? '';
+    const filtered = getQuestionSetFilterQuestions({
+      questions: db.questions,
+      level: lv,
+      category: cat,
+      contentCode: code,
+      activeParts: setModalActiveOptions.activeParts,
+    });
+    const bounds = getFilteredQuestionOrderBounds(filtered);
+
     setEditingSet(set);
+    setSetTitleTouched(true);
+    setSetSelectionMode('manual');
+    setSetRangeFromInput(String(bounds.minOrder));
+    setSetRangeToInput(String(bounds.maxOrder));
+    setSetRandomCountInput(String(Math.min(5, Math.max(1, filtered.length))));
+    setSetModalError(null);
     setSetForm({
       title: set.title,
       description: set.description,
-      level: set.level ?? 'LV1',
-      category: set.category ?? 'GM',
-      contentCode: set.contentCode ?? '',
+      level: lv,
+      category: cat,
+      contentCode: code,
       questionIds: set.questionIds,
     });
     setShowSetModal(true);
@@ -1454,19 +1966,44 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
 
   async function handleSaveSet(e: React.FormEvent) {
     e.preventDefault();
+    if (setModalActiveOptions.activeParts.length === 0) {
+      setSetModalError(
+        'Hiện chưa có Mô-đun / Nhóm / Phần kiến thức nào đang hoạt động (active) để tạo bộ đề.'
+      );
+      return;
+    }
+    if (!editingSet && (!isSetFormLevelActive || !isSetFormCategoryActive || !setForm.contentCode.trim())) {
+      setSetModalError(
+        'Vui lòng chọn Cấp độ, Nhóm và Mã chuyên đề đang ở trạng thái hoạt động (active).'
+      );
+      return;
+    }
+    if (!setForm.title.trim()) {
+      setSetModalError('Vui lòng nhập tên bộ đề.');
+      return;
+    }
+    if (setForm.questionIds.length === 0) {
+      setSetModalError('Vui lòng chọn ít nhất 1 câu hỏi cho bộ đề.');
+      return;
+    }
+    setSetModalError(null);
     setSavingSet(true);
     try {
+      const payload = {
+        ...setForm,
+        title: setForm.title.trim(),
+      };
       if (editingSet) {
-        await api.updateQuestionSet(editingSet.id, setForm);
+        await api.updateQuestionSet(editingSet.id, payload);
       } else {
-        await api.createQuestionSet(setForm);
+        await api.createQuestionSet(payload);
       }
       await onRefresh();
       setShowSetModal(false);
       onNotify(
         editingSet
-          ? `Đã cập nhật bộ đề "${setForm.title}".`
-          : `Đã tạo bộ đề "${setForm.title}".`
+          ? `Đã cập nhật bộ đề "${payload.title}".`
+          : `Đã tạo bộ đề "${payload.title}".`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Lỗi lưu bộ đề.', true);
@@ -1484,6 +2021,18 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
     setSubTab('sets');
     onNotify(
       `Đã tạo bộ đề ngẫu nhiên "${payload.title}" (${payload.questionIds.length} câu hỏi).`
+    );
+  }
+
+  async function handleCreateCombinedSet(
+    payload: Omit<QuestionSet, 'id' | 'createdAt' | 'updatedAt'>
+  ) {
+    await api.createQuestionSet(payload);
+    await onRefresh();
+    setShowCombineSetModal(false);
+    setSubTab('sets');
+    onNotify(
+      `Đã tạo bộ đề kết hợp "${payload.title}" (${payload.questionIds.length} câu hỏi).`
     );
   }
 
@@ -1570,6 +2119,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                 <>
                   {!selectedModule && (
                     <button
+                      key="add-module-btn"
                       type="button"
                       onClick={openNewModuleForm}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -1580,6 +2130,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   )}
                   {selectedModule && !selectedCategory && (
                     <button
+                      key="add-category-btn"
                       type="button"
                       onClick={openNewCategoryForm}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -1590,6 +2141,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   )}
                   {selectedModule && selectedCategory && !selectedPartCode && (
                     <button
+                      key="add-part-btn"
                       type="button"
                       onClick={openNewPartForm}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -1600,6 +2152,7 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   )}
                   {selectedModule && selectedCategory && selectedPartCode && (
                     <button
+                      key="add-question-btn"
                       type="button"
                       onClick={() => {
                         setEditingQuestion(null);
@@ -1613,14 +2166,28 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   )}
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={openNewSet}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Tạo Bộ đề mới</span>
-                </button>
+                <>
+                  <button
+                    key="combine-sets-btn"
+                    type="button"
+                    data-testid="open-combine-sets-btn"
+                    onClick={() => setShowCombineSetModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Kết hợp bộ đề</span>
+                  </button>
+                  <button
+                    key="create-question-set-btn"
+                    type="button"
+                    data-testid="create-question-set-btn"
+                    onClick={openNewSet}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tạo Bộ đề mới</span>
+                  </button>
+                </>
               )}
             </>
           )}
@@ -3397,9 +3964,10 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="set-modal-title"
+          data-testid="set-modal"
           className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
         >
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
               <h3
                 id="set-modal-title"
@@ -3418,20 +3986,52 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleSaveSet} className="overflow-y-auto p-6 space-y-4">
+              {setModalError && (
+                <div
+                  role="alert"
+                  data-testid="set-modal-error"
+                  className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+                >
+                  {setModalError}
+                </div>
+              )}
+
               <div>
-                <label htmlFor="set-title" className="block text-xs font-medium mb-1">
-                  Tên bộ đề
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label htmlFor="set-title" className="block text-xs font-medium">
+                    Tên bộ đề
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="reset-set-auto-title-btn"
+                    onClick={handleApplyAutoSetTitle}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Áp dụng tên mẫu</span>
+                  </button>
+                </div>
                 <input
                   id="set-title"
                   type="text"
                   required
                   value={setForm.title}
-                  onChange={(e) => setSetForm({ ...setForm, title: e.target.value })}
+                  onChange={(e) => {
+                    setSetTitleTouched(true);
+                    setSetModalError(null);
+                    setSetForm({ ...setForm, title: e.target.value });
+                  }}
+                  placeholder="VD: LV1-GM-GM1 hoặc LV1-GM-GM1-(2-4)"
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Tên tự động theo mẫu <span className="font-mono">[Cấp độ]-[Nhóm]-[Mã chuyên đề]</span> (thêm{' '}
+                  <span className="font-mono">-(Từ-Đến)</span> khi giới hạn khoảng hoặc{' '}
+                  <span className="font-mono">-Ngẫu-nhiên-N-câu</span> khi chọn ngẫu nhiên). Bạn vẫn có thể sửa trực tiếp.
+                </p>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label htmlFor="set-level" className="block text-xs font-medium mb-1">
                     Cấp độ
@@ -3439,21 +4039,21 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   <select
                     id="set-level"
                     value={setForm.level}
+                    disabled={setModalLevels.length === 0}
                     onChange={(e) =>
-                      setSetForm({ ...setForm, level: e.target.value as IC3Level })
+                      applySetFilterChange({ level: e.target.value as IC3Level })
                     }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
                   >
-                    {Array.from(
-                      new Set([
-                        ...allModules.map((m) => m.level),
-                        setForm.level,
-                      ].filter(Boolean))
-                    ).map((lv) => (
-                      <option key={lv} value={lv}>
-                        {lv}
-                      </option>
-                    ))}
+                    {setModalLevels.length === 0 ? (
+                      <option value="">Không có cấp độ active</option>
+                    ) : (
+                      setModalLevels.map((lv) => (
+                        <option key={lv.value} value={lv.value} disabled={lv.disabled}>
+                          {lv.label}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
                 <div>
@@ -3463,43 +4063,51 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   <select
                     id="set-cat"
                     value={setForm.category}
+                    disabled={setModalCategories.length === 0}
                     onChange={(e) =>
-                      setSetForm({
-                        ...setForm,
+                      applySetFilterChange({
                         category: e.target.value as KnowledgeCategory,
                       })
                     }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
                   >
-                    {Array.from(
-                      new Set([
-                        'GM',
-                        'OT',
-                        ...(db.knowledgeCategories ?? []).map((c) => c.code),
-                        setForm.category,
-                      ].filter(Boolean))
-                    ).map((catCode) => (
-                      <option key={catCode} value={catCode}>
-                        {catCode}
-                      </option>
-                    ))}
+                    {setModalCategories.length === 0 ? (
+                      <option value="">Không có nhóm active</option>
+                    ) : (
+                      setModalCategories.map((cat) => (
+                        <option key={cat.value} value={cat.value} disabled={cat.disabled}>
+                          {cat.label}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
                 <div>
                   <label htmlFor="set-code" className="block text-xs font-medium mb-1">
                     Mã chuyên đề
                   </label>
-                  <input
+                  <select
                     id="set-code"
-                    type="text"
                     value={setForm.contentCode}
+                    disabled={setModalParts.length === 0}
                     onChange={(e) =>
-                      setSetForm({ ...setForm, contentCode: e.target.value })
+                      applySetFilterChange({ contentCode: e.target.value })
                     }
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                  >
+                    {setModalParts.length === 0 ? (
+                      <option value="">Không có phần active</option>
+                    ) : (
+                      setModalParts.map((part) => (
+                        <option key={part.code} value={part.code} disabled={part.disabled}>
+                          {part.label}
+                        </option>
+                      ))
+                    )}
+                  </select>
                 </div>
               </div>
+
               <div>
                 <label htmlFor="set-desc" className="block text-xs font-medium mb-1">
                   Mô tả ngắn
@@ -3514,45 +4122,203 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
-              <div>
-                <div className="text-xs font-medium mb-2">
-                  Chọn câu hỏi trong bộ đề ({setForm.questionIds.length} câu đã chọn):
+
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    Chọn câu hỏi trong bộ đề (
+                    <span className="font-mono tabular-nums">
+                      {setForm.questionIds.length}
+                    </span>{' '}
+                    câu đã chọn ·{' '}
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {setModalFilteredQuestions.length}
+                    </span>{' '}
+                    câu trong bộ lọc):
+                  </div>
                 </div>
+
+                {/* Quick Range & Random Picker Bar */}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Chọn nhanh từ câu
+                    </span>
+                    <input
+                      type="number"
+                      aria-label="Từ câu"
+                      data-testid="set-range-from"
+                      min={setModalOrderBounds.minOrder}
+                      max={setModalOrderBounds.maxOrder}
+                      disabled={setModalFilteredQuestions.length === 0}
+                      value={setRangeFromInput}
+                      onChange={(e) =>
+                        handleSetRangeInputChange('from', e.target.value)
+                      }
+                      onBlur={handleSetRangeBlur}
+                      className="w-16 px-2 py-1 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                    <span className="text-slate-500 dark:text-slate-400">đến câu</span>
+                    <input
+                      type="number"
+                      aria-label="Đến câu"
+                      data-testid="set-range-to"
+                      min={setModalOrderBounds.minOrder}
+                      max={setModalOrderBounds.maxOrder}
+                      disabled={setModalFilteredQuestions.length === 0}
+                      value={setRangeToInput}
+                      onChange={(e) =>
+                        handleSetRangeInputChange('to', e.target.value)
+                      }
+                      onBlur={handleSetRangeBlur}
+                      className="w-16 px-2 py-1 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      data-testid="set-range-reset-btn"
+                      disabled={setModalFilteredQuestions.length === 0}
+                      onClick={handleResetSetToFullRange}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        Mặc định ({setModalOrderBounds.minOrder}–
+                        {setModalOrderBounds.maxOrder})
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-500 dark:text-slate-400">Ngẫu nhiên</span>
+                    <input
+                      type="number"
+                      aria-label="Số câu ngẫu nhiên"
+                      data-testid="set-random-count"
+                      min={1}
+                      max={Math.max(1, setModalFilteredQuestions.length)}
+                      disabled={setModalFilteredQuestions.length === 0}
+                      value={setRandomCountInput}
+                      onChange={(e) => setSetRandomCountInput(e.target.value)}
+                      className="w-16 px-2 py-1 text-xs font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      data-testid="set-random-pick-btn"
+                      disabled={setModalFilteredQuestions.length === 0}
+                      onClick={handlePickRandomInSetModal}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Shuffle className="w-3 h-3" />
+                      <span>Chọn ngẫu nhiên</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="max-h-56 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
-                  {db.questions.map((q) => {
-                    const checked = setForm.questionIds.includes(q.id);
-                    return (
-                      <label
-                        key={q.id}
-                        className="flex items-start gap-2.5 p-2.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {
-                            setSetForm((prev) => ({
-                              ...prev,
-                              questionIds: checked
-                                ? prev.questionIds.filter((id) => id !== q.id)
-                                : [...prev.questionIds, q.id],
-                            }));
-                          }}
-                          className="mt-0.5"
-                        />
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">
-                            <span className="font-mono text-blue-600 dark:text-blue-400">
-                              {q.contentCode} · Câu {q.topicOrder}:
-                            </span>{' '}
-                            <PromptContent content={q.prompt} inline />
+                  {setModalFilteredQuestions.length === 0 &&
+                  setModalExtraSelectedQuestions.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Chưa có câu hỏi nào thuộc{' '}
+                      <span className="font-mono font-semibold">
+                        {setForm.level} · {setForm.category} · {setForm.contentCode}
+                      </span>
+                      .
+                    </div>
+                  ) : (
+                    <>
+                      {setModalFilteredQuestions.map((q) => {
+                        const checked = setForm.questionIds.includes(q.id);
+                        return (
+                          <label
+                            key={q.id}
+                            className="flex items-start gap-2.5 p-2.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setSetSelectionMode('manual');
+                                setSetModalError(null);
+                                setSetForm((prev) => {
+                                  const nextIds = checked
+                                    ? prev.questionIds.filter((id) => id !== q.id)
+                                    : [...prev.questionIds, q.id];
+                                  return {
+                                    ...prev,
+                                    questionIds: nextIds,
+                                    title: setTitleTouched
+                                      ? prev.title
+                                      : buildQuestionSetAutoTitle({
+                                          level: prev.level,
+                                          category: prev.category,
+                                          contentCode: prev.contentCode,
+                                          selectionMode: 'manual',
+                                          selectedCount: nextIds.length,
+                                        }),
+                                  };
+                                });
+                              }}
+                              className="mt-0.5"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-900 dark:text-slate-100">
+                                <span className="font-mono text-blue-600 dark:text-blue-400">
+                                  {q.contentCode} · Câu {q.topicOrder}:
+                                </span>{' '}
+                                <PromptContent content={q.prompt} inline />
+                              </div>
+                              <div className="text-slate-500">
+                                {q.level} · {q.category} · {QUESTION_TYPE_LABELS[q.type]} ·{' '}
+                                {q.topic}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                      {setModalExtraSelectedQuestions.length > 0 && (
+                        <>
+                          <div className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800/60 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Câu hỏi đã chọn ngoài bộ lọc hiện tại (
+                            {setModalExtraSelectedQuestions.length}):
                           </div>
-                          <div className="text-slate-500">
-                            {q.level} · {q.category} · {QUESTION_TYPE_LABELS[q.type]} · {q.topic}
-                          </div>
-                        </div>
-                      </label>
-                    );
-                  })}
+                          {setModalExtraSelectedQuestions.map((q) => (
+                            <label
+                              key={q.id}
+                              className="flex items-start gap-2.5 p-2.5 text-xs bg-amber-50/30 dark:bg-amber-950/10 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked
+                                onChange={() => {
+                                  setSetSelectionMode('manual');
+                                  setSetModalError(null);
+                                  setSetForm((prev) => ({
+                                    ...prev,
+                                    questionIds: prev.questionIds.filter(
+                                      (id) => id !== q.id
+                                    ),
+                                  }));
+                                }}
+                                className="mt-0.5"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-medium text-slate-900 dark:text-slate-100">
+                                  <span className="font-mono text-blue-600 dark:text-blue-400">
+                                    {q.contentCode} · Câu {q.topicOrder}:
+                                  </span>{' '}
+                                  <PromptContent content={q.prompt} inline />
+                                </div>
+                                <div className="text-slate-500">
+                                  {q.level} · {q.category} · {QUESTION_TYPE_LABELS[q.type]} ·{' '}
+                                  {q.topic}
+                                </div>
+                              </div>
+                            </label>
+                          ))}
+                        </>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -3589,6 +4355,19 @@ export const QuestionBankView: React.FC<QuestionBankViewProps> = ({
           initialCategory={selectedCategory}
           onClose={() => setShowRandomSetModal(false)}
           onCreateSet={handleCreateRandomSet}
+        />
+      )}
+
+      {canEdit && showCombineSetModal && (
+        <CombineQuestionSetsModal
+          modules={allModules}
+          knowledgeCategories={db.knowledgeCategories ?? []}
+          knowledgeParts={knowledgeParts}
+          questions={db.questions}
+          questionSets={db.questionSets}
+          initialLevel={selectedModule ? getLevelForModule(selectedModule) : null}
+          onClose={() => setShowCombineSetModal(false)}
+          onCreateSet={handleCreateCombinedSet}
         />
       )}
 
