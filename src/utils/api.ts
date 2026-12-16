@@ -16,6 +16,7 @@ import type {
   School,
   SchoolClass,
   StudentProfile,
+  StudentRank,
   TeacherAccountStatus,
 } from '../types/ic3';
 
@@ -357,14 +358,22 @@ export const api = {
     });
   },
 
-  createClass(payload: { schoolId: string; name: string; grade: string }) {
+  createClass(payload: {
+    schoolId: string;
+    name: string;
+    grade: string;
+    primaryLevels?: IC3Level[];
+  }) {
     return request<SchoolClass>('/api/classes', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  updateClass(id: string, payload: { name: string; grade: string }) {
+  updateClass(
+    id: string,
+    payload: { name?: string; grade?: string; primaryLevels?: IC3Level[] }
+  ) {
     return request<SchoolClass>(`/api/classes/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -397,6 +406,7 @@ export const api = {
     fullName?: string;
     studentCode: string;
     alwaysBreakReady?: boolean;
+    studentRank?: StudentRank | null;
   }) {
     return request<StudentProfile>('/api/students', {
       method: 'POST',
@@ -427,7 +437,12 @@ export const api = {
     payload: Partial<
       Pick<
         StudentProfile,
-        'lastName' | 'firstName' | 'fullName' | 'studentCode' | 'alwaysBreakReady'
+        | 'lastName'
+        | 'firstName'
+        | 'fullName'
+        | 'studentCode'
+        | 'alwaysBreakReady'
+        | 'studentRank'
       >
     >
   ) {
@@ -437,10 +452,33 @@ export const api = {
     });
   },
 
+  syncClassStudentRanks(
+    classId: string,
+    entries: Array<{ studentId: string; studentRank: StudentRank | null }>
+  ) {
+    return request<{ ok: boolean; updatedCount: number }>(
+      `/api/classes/${classId}/sync-student-ranks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ entries }),
+      }
+    );
+  },
+
   deleteStudent(id: string) {
     return request<{ ok: boolean }>(`/api/students/${id}`, {
       method: 'DELETE',
     });
+  },
+
+  batchDeleteStudents(ids: string[]) {
+    return request<{ ok: boolean; deletedCount: number }>(
+      '/api/students/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }
+    );
   },
 
   resetStudentPassword(id: string) {

@@ -15,8 +15,20 @@ create table if not exists public.classes (
   school_id text not null references public.schools(id) on delete cascade,
   name text not null,
   grade text not null,
+  primary_levels text[] not null default array['LV1']::text[],
   created_at timestamptz not null default now()
 );
+
+alter table public.classes add column if not exists primary_levels text[];
+update public.classes
+set primary_levels = case
+  when lower(coalesce(grade, '')) like '%6%' then array['LV1']::text[]
+  when lower(coalesce(grade, '')) like '%7%' then array['LV2']::text[]
+  when lower(coalesce(grade, '')) like '%8%' then array['LV3']::text[]
+  when lower(coalesce(grade, '')) like '%9%' then array['LV3']::text[]
+  else array['LV1']::text[]
+end
+where primary_levels is null or cardinality(primary_levels) = 0;
 
 create table if not exists public.students (
   id text primary key,
@@ -28,13 +40,17 @@ create table if not exists public.students (
   password_hash text not null,
   is_custom_password boolean not null default false,
   always_break_ready boolean not null default false,
+  student_rank text check (student_rank is null or student_rank in ('A', 'B', 'C', 'D')),
   created_at timestamptz not null default now(),
   unique (class_id, student_code)
 );
 
--- Nâng cấp bảng students nếu đang dùng schema cũ (tách cột Họ & Tên từ full_name)
+-- Nâng cấp bảng students nếu đang dùng schema cũ (tách cột Họ & Tên từ full_name, thêm trường xếp loại)
 alter table public.students add column if not exists last_name text not null default '';
 alter table public.students add column if not exists first_name text not null default '';
+alter table public.students add column if not exists student_rank text;
+alter table public.students drop constraint if exists students_student_rank_check;
+alter table public.students add constraint students_student_rank_check check (student_rank is null or student_rank in ('A', 'B', 'C', 'D'));
 
 update public.students
 set
@@ -539,6 +555,7 @@ export function createSeedDatabase(): AdminDatabase {
         schoolId: 'school_nd',
         name: '6A1',
         grade: 'Khối 6',
+        primaryLevels: ['LV1'],
         createdAt: '2026-09-05T08:00:00.000Z',
       },
       {
@@ -546,6 +563,7 @@ export function createSeedDatabase(): AdminDatabase {
         schoolId: 'school_nd',
         name: '6A2',
         grade: 'Khối 6',
+        primaryLevels: ['LV1'],
         createdAt: '2026-09-05T08:00:00.000Z',
       },
       {
@@ -553,6 +571,7 @@ export function createSeedDatabase(): AdminDatabase {
         schoolId: 'school_nd',
         name: '7A1',
         grade: 'Khối 7',
+        primaryLevels: ['LV2'],
         createdAt: '2026-09-05T08:00:00.000Z',
       },
       {
@@ -560,6 +579,7 @@ export function createSeedDatabase(): AdminDatabase {
         schoolId: 'school_lqd',
         name: '8A1',
         grade: 'Khối 8',
+        primaryLevels: ['LV3'],
         createdAt: '2026-09-06T08:00:00.000Z',
       },
     ],
@@ -574,6 +594,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'dogiahuy',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -586,6 +607,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'an2026',
         isCustomPassword: true,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -598,6 +620,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'tranminhthu',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -610,6 +633,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'lehoangphuc',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -622,6 +646,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'phambaongoc',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -634,6 +659,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'taikhoankiemthugiailao',
         isCustomPassword: false,
         alwaysBreakReady: true,
+        studentRank: null,
         createdAt: '2026-09-08T08:00:00.000Z',
       },
       {
@@ -646,6 +672,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'voquockhanh',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-09T08:00:00.000Z',
       },
       {
@@ -658,6 +685,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'vyic3',
         isCustomPassword: true,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-09T08:00:00.000Z',
       },
       {
@@ -670,6 +698,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'huynhducthinh',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-10T08:00:00.000Z',
       },
       {
@@ -682,6 +711,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'buiphuonglinh',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-10T08:00:00.000Z',
       },
       {
@@ -694,6 +724,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'ngotantai',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-11T08:00:00.000Z',
       },
       {
@@ -706,6 +737,7 @@ export function createSeedDatabase(): AdminDatabase {
         passwordHash: 'duongkhanhlinh',
         isCustomPassword: false,
         alwaysBreakReady: false,
+        studentRank: null,
         createdAt: '2026-09-11T08:00:00.000Z',
       },
     ],

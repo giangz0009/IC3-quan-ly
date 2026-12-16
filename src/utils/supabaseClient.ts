@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   buildQuestionBankSupabasePayload,
+  normalizeStudentRank,
+  resolveClassPrimaryLevels,
   resolveStudentNameParts,
   type SupabasePendingTask,
 } from './ic3Rules';
@@ -452,36 +454,46 @@ export async function syncLocalDatabaseToSupabase(
     }
 
     if (db.classes.length > 0) {
-      const { error } = await client.from('classes').upsert(
-        db.classes.map((c) => ({
-          id: c.id,
-          school_id: c.schoolId,
-          name: c.name,
-          grade: c.grade,
-          created_at: c.createdAt,
-        }))
-      );
+      const classRows = db.classes.map((c) => ({
+        id: c.id,
+        school_id: c.schoolId,
+        name: c.name,
+        grade: c.grade,
+        primary_levels: resolveClassPrimaryLevels(c),
+        created_at: c.createdAt,
+      }));
+      let { error } = await client.from('classes').upsert(classRows);
+      if (error && /primary_levels|column .* does not exist|could not find/i.test(error.message)) {
+        const legacyRows = classRows.map(({ primary_levels: _pl, ...rest }) => rest);
+        const retry = await client.from('classes').upsert(legacyRows);
+        error = retry.error;
+      }
       if (error) throw new Error(`classes: ${error.message}`);
     }
 
     if (db.students.length > 0) {
-      const { error } = await client.from('students').upsert(
-        db.students.map((st) => {
-          const nameParts = resolveStudentNameParts(st);
-          return {
-            id: st.id,
-            class_id: st.classId,
-            last_name: nameParts.lastName,
-            first_name: nameParts.firstName,
-            full_name: nameParts.fullName,
-            student_code: st.studentCode,
-            password_hash: st.passwordHash,
-            is_custom_password: st.isCustomPassword,
-            always_break_ready: st.alwaysBreakReady,
-            created_at: st.createdAt,
-          };
-        })
-      );
+      const studentRows = db.students.map((st) => {
+        const nameParts = resolveStudentNameParts(st);
+        return {
+          id: st.id,
+          class_id: st.classId,
+          last_name: nameParts.lastName,
+          first_name: nameParts.firstName,
+          full_name: nameParts.fullName,
+          student_code: st.studentCode,
+          password_hash: st.passwordHash,
+          is_custom_password: st.isCustomPassword,
+          always_break_ready: st.alwaysBreakReady,
+          student_rank: normalizeStudentRank(st.studentRank),
+          created_at: st.createdAt,
+        };
+      });
+      let { error } = await client.from('students').upsert(studentRows);
+      if (error && /student_rank|column .* does not exist|could not find/i.test(error.message)) {
+        const legacyRows = studentRows.map(({ student_rank: _sr, ...rest }) => rest);
+        const retry = await client.from('students').upsert(legacyRows);
+        error = retry.error;
+      }
       if (error) throw new Error(`students: ${error.message}`);
     }
 

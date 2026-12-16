@@ -19,28 +19,40 @@
       "schoolId": "school_nd",
       "name": "6A1",
       "grade": "Khối 6",
-      "createdAt": "2026-09-05T08:00:00.000Z"
+      "createdAt": "2026-09-05T08:00:00.000Z",
+      "primaryLevels": [
+        "LV1"
+      ]
     },
     {
       "id": "class_nd_6a2",
       "schoolId": "school_nd",
       "name": "6A2",
       "grade": "Khối 6",
-      "createdAt": "2026-09-05T08:00:00.000Z"
+      "createdAt": "2026-09-05T08:00:00.000Z",
+      "primaryLevels": [
+        "LV1"
+      ]
     },
     {
       "id": "class_nd_7a1",
       "schoolId": "school_nd",
       "name": "7A1",
       "grade": "Khối 7",
-      "createdAt": "2026-09-05T08:00:00.000Z"
+      "createdAt": "2026-09-05T08:00:00.000Z",
+      "primaryLevels": [
+        "LV2"
+      ]
     },
     {
       "id": "class_lqd_8a1",
       "schoolId": "school_lqd",
       "name": "8A1",
       "grade": "Khối 8",
-      "createdAt": "2026-09-06T08:00:00.000Z"
+      "createdAt": "2026-09-06T08:00:00.000Z",
+      "primaryLevels": [
+        "LV3"
+      ]
     }
   ],
   "students": [
@@ -54,7 +66,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Đỗ Gia",
-      "firstName": "Huy"
+      "firstName": "Huy",
+      "studentRank": null
     },
     {
       "id": "st_6a1_02",
@@ -66,7 +79,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Nguyễn Văn",
-      "firstName": "An"
+      "firstName": "An",
+      "studentRank": null
     },
     {
       "id": "st_6a1_03",
@@ -78,7 +92,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Trần Minh",
-      "firstName": "Thư"
+      "firstName": "Thư",
+      "studentRank": null
     },
     {
       "id": "st_6a1_04",
@@ -90,7 +105,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Lê Hoàng",
-      "firstName": "Phúc"
+      "firstName": "Phúc",
+      "studentRank": null
     },
     {
       "id": "st_6a1_05",
@@ -102,7 +118,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Phạm Bảo",
-      "firstName": "Ngọc"
+      "firstName": "Ngọc",
+      "studentRank": null
     },
     {
       "id": "st_6a1_demo",
@@ -114,7 +131,8 @@
       "alwaysBreakReady": true,
       "createdAt": "2026-09-08T08:00:00.000Z",
       "lastName": "Tài khoản Kiểm thử Giải",
-      "firstName": "lao"
+      "firstName": "lao",
+      "studentRank": null
     },
     {
       "id": "st_6a2_01",
@@ -126,7 +144,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-09T08:00:00.000Z",
       "lastName": "Võ Quốc",
-      "firstName": "Khánh"
+      "firstName": "Khánh",
+      "studentRank": null
     },
     {
       "id": "st_6a2_02",
@@ -138,7 +157,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-09T08:00:00.000Z",
       "lastName": "Đặng Thảo",
-      "firstName": "Vy"
+      "firstName": "Vy",
+      "studentRank": null
     },
     {
       "id": "st_7a1_01",
@@ -150,7 +170,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-10T08:00:00.000Z",
       "lastName": "Huỳnh Đức",
-      "firstName": "Thịnh"
+      "firstName": "Thịnh",
+      "studentRank": null
     },
     {
       "id": "st_7a1_02",
@@ -162,7 +183,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-10T08:00:00.000Z",
       "lastName": "Bùi Phương",
-      "firstName": "Linh"
+      "firstName": "Linh",
+      "studentRank": null
     },
     {
       "id": "st_8a1_01",
@@ -174,7 +196,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-11T08:00:00.000Z",
       "lastName": "Ngô Tấn",
-      "firstName": "Tài"
+      "firstName": "Tài",
+      "studentRank": null
     },
     {
       "id": "st_8a1_02",
@@ -186,7 +209,8 @@
       "alwaysBreakReady": false,
       "createdAt": "2026-09-11T08:00:00.000Z",
       "lastName": "Dương Khánh",
-      "firstName": "Linh"
+      "firstName": "Linh",
+      "studentRank": null
     }
   ],
   "teachers": [

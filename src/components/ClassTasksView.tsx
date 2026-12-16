@@ -4,8 +4,10 @@ import {
   ArrowDown,
   ArrowUp,
   Calendar,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Eye,
   FileSpreadsheet,
   Pencil,
@@ -29,8 +31,11 @@ import type {
 import { api, type SafeTeacher } from '../utils/api';
 import {
   buildAutoTaskTitle,
+  buildClassStudentGradebookReport,
+  buildGradebookClipboardText,
   buildStudentTaskBestSubmissions,
   computeAuthoritativeNowMs,
+  computeClassPersistedStudentRanks,
   evaluateTaskCompletion,
   filterClassTaskSubmissions,
   findInactiveTaskPartError,
@@ -38,9 +43,11 @@ import {
   formatSubmissionDateTime,
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
+  getActiveModuleLevelOptions,
   getActiveModulesForTasks,
   getActiveQuestionSetsForTasks,
   getCategoryAggregateQuestionsSorted,
+  getDefaultActiveLevelsForClassGrade,
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
   getSubmissionDateKey,
@@ -48,9 +55,11 @@ import {
   getTeacherPermissions,
   getVisibleSelectionState,
   moveClassTaskInList,
+  normalizeClassPrimaryLevels,
   orderClassTasksNewestFirst,
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
+  resolveClassPrimaryLevels,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   sortStudentsVietnameseAlpha,
@@ -61,11 +70,15 @@ import {
   toggleSelectAllVisibleStudents,
   toggleStudentSelection,
   type BestTaskSubmissionStatusFilter,
+  type GradebookCopyScope,
+  type GradebookUnattemptedMode,
+  type StudentGradeRank,
   type SubmissionSortBy,
   type SubmissionStatusFilter,
   type SubmissionViewMode,
 } from '../utils/ic3Rules';
 import {
+  buildClassStudentGradebookExcelBuffer,
   buildClassSubmissionHistoryExcelBuffer,
   buildStudentTaskBestExcelBuffer,
 } from '../utils/ic3Excel';
@@ -103,6 +116,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 }) => {
   const permissions = getTeacherPermissions(currentTeacher.role);
   const canEdit = permissions.canAssignClassTasks;
+  const canManageGradebookOverrides = permissions.canManageClassesAndStudents;
   const scopedClasses = db.classes;
 
   const [selectedSchoolId, setSelectedSchoolId] = useState(
@@ -192,6 +206,37 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     useState<SubmissionSortBy>('newest');
   const [submissionDateFrom, setSubmissionDateFrom] = useState<string>('');
   const [submissionDateTo, setSubmissionDateTo] = useState<string>('');
+  const [examPartFilter, setExamPartFilter] = useState<string>('all');
+  const [examUnattemptedMode, setExamUnattemptedMode] =
+    useState<GradebookUnattemptedMode>('include_unattempted');
+  const [examRankFilter, setExamRankFilter] = useState<'all' | StudentGradeRank>('all');
+  const [examSortBy, setExamSortBy] = useState<
+    'name_asc' | 'name_desc' | 'score_desc' | 'score_asc'
+  >('name_asc');
+  const activeClassRecord = useMemo(
+    () => db.classes.find((c) => c.id === effectiveClassId) ?? null,
+    [db.classes, effectiveClassId]
+  );
+  const activeModuleLevelOptions = useMemo(
+    () => getActiveModuleLevelOptions(db.modules),
+    [db.modules]
+  );
+  const activeModuleLevels = useMemo(
+    () => activeModuleLevelOptions.map((opt) => opt.level),
+    [activeModuleLevelOptions]
+  );
+  const savedClassPrimaryLevels = useMemo(
+    () => resolveClassPrimaryLevels(activeClassRecord),
+    [activeClassRecord]
+  );
+  const [gradebookLevelDraft, setGradebookLevelDraft] = useState<IC3Level[]>(
+    () => resolveClassPrimaryLevels(activeClassRecord)
+  );
+  const [savingClassLevels, setSavingClassLevels] = useState(false);
+  const [syncingStudentRanks, setSyncingStudentRanks] = useState(false);
+  const [updatingInclusiveStudentId, setUpdatingInclusiveStudentId] =
+    useState<string | null>(null);
+  const [copiedGradebookKey, setCopiedGradebookKey] = useState<string | null>(null);
   const [completionExpanded, setCompletionExpanded] = useState(true);
   const [submissionsExpanded, setSubmissionsExpanded] = useState(true);
 
@@ -215,8 +260,14 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [submissionDeleteError, setSubmissionDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
+    setGradebookLevelDraft(savedClassPrimaryLevels);
+  }, [savedClassPrimaryLevels, effectiveClassId]);
+
+  useEffect(() => {
     setSubmissionStudentFilter('all');
     setSubmissionTaskFilter('all');
+    setExamPartFilter('all');
+    setExamRankFilter('all');
     setSelectedBreakStudentIds([]);
     setBreakResetModal(null);
     setBreakResetError(null);
@@ -459,6 +510,224 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     [bestTaskSubmissions]
   );
 
+  const gradebookLevelsDirty = useMemo(() => {
+    if (gradebookLevelDraft.length !== savedClassPrimaryLevels.length) return true;
+    return gradebookLevelDraft.some((lv, idx) => lv !== savedClassPrimaryLevels[idx]);
+  }, [gradebookLevelDraft, savedClassPrimaryLevels]);
+
+  const gradebookReport = useMemo(
+    () =>
+      buildClassStudentGradebookReport({
+        classId: effectiveClassId,
+        classGrade: activeClassRecord?.grade,
+        primaryLevels: gradebookLevelDraft,
+        students: classStudents,
+        modules: db.modules,
+        knowledgeCategories: db.knowledgeCategories,
+        knowledgeParts: db.knowledgeParts,
+        questions: db.questions,
+        tasks: draft.tasks,
+        submissions: db.submissions,
+        selectedPartKey: examPartFilter,
+        unattemptedMode: examUnattemptedMode,
+        rankFilter: examRankFilter,
+        studentId: submissionStudentFilter,
+        searchQuery: submissionSearchQuery,
+        sortBy: examSortBy,
+      }),
+    [
+      effectiveClassId,
+      activeClassRecord?.grade,
+      gradebookLevelDraft,
+      classStudents,
+      db.modules,
+      db.knowledgeCategories,
+      db.knowledgeParts,
+      db.questions,
+      draft.tasks,
+      db.submissions,
+      examPartFilter,
+      examUnattemptedMode,
+      examRankFilter,
+      submissionStudentFilter,
+      submissionSearchQuery,
+      examSortBy,
+    ]
+  );
+
+  function toggleGradebookLevelDraft(level: IC3Level) {
+    if (!canManageGradebookOverrides) return;
+    const activeSet = new Set(activeModuleLevels);
+    if (activeSet.size > 0 && !activeSet.has(level)) return;
+    setGradebookLevelDraft((prev) => {
+      const currentActive =
+        activeSet.size > 0 ? prev.filter((lv) => activeSet.has(lv)) : prev;
+      if (currentActive.includes(level)) {
+        if (currentActive.length <= 1) return currentActive;
+        return normalizeClassPrimaryLevels(
+          currentActive.filter((lv) => lv !== level),
+          activeClassRecord?.grade
+        );
+      }
+      return normalizeClassPrimaryLevels(
+        [...currentActive, level],
+        activeClassRecord?.grade
+      );
+    });
+  }
+
+  async function handleSaveClassPrimaryLevels(overrideLevels?: IC3Level[]) {
+    if (!canManageGradebookOverrides || !effectiveClassId) return;
+    const activeSet = new Set(activeModuleLevels);
+    const candidate = overrideLevels ?? gradebookLevelDraft;
+    const filteredActive =
+      activeSet.size > 0 ? candidate.filter((lv) => activeSet.has(lv)) : candidate;
+    if (activeModuleLevels.length > 0 && filteredActive.length === 0) {
+      onNotify('Vui lòng chọn ít nhất 1 Module đang active cho lớp.', true);
+      return;
+    }
+    const targetLevels = normalizeClassPrimaryLevels(
+      filteredActive,
+      activeClassRecord?.grade
+    );
+    setSavingClassLevels(true);
+    try {
+      await api.updateClass(effectiveClassId, { primaryLevels: targetLevels });
+      await onRefresh();
+      onNotify(
+        `Đã lưu Level học chính (${targetLevels.join(', ')}) cho lớp ${activeClassRecord?.name ?? ''}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Lỗi lưu Level học chính của lớp.',
+        true
+      );
+    } finally {
+      setSavingClassLevels(false);
+    }
+  }
+
+  async function handleToggleInclusiveStudent(
+    studentId: string,
+    studentName: string,
+    isCurrentlyInclusive: boolean
+  ) {
+    if (!canManageGradebookOverrides) return;
+    setUpdatingInclusiveStudentId(studentId);
+    try {
+      await api.updateStudent(studentId, {
+        studentRank: isCurrentlyInclusive ? null : 'D',
+      });
+      await onRefresh();
+      onNotify(
+        isCurrentlyInclusive
+          ? `${studentName}: Đã bỏ xếp loại D (hoà nhập), tự động tính theo Điểm Tổng.`
+          : `${studentName}: Đã xếp loại D (Học sinh hoà nhập).`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Lỗi cập nhật xếp loại học sinh.',
+        true
+      );
+    } finally {
+      setUpdatingInclusiveStudentId(null);
+    }
+  }
+
+  async function handleSyncClassRanksToDb() {
+    if (!canManageGradebookOverrides || !effectiveClassId) return;
+    if (classStudents.length === 0) {
+      onNotify('Lớp chưa có học sinh nào để đồng bộ xếp loại.', true);
+      return;
+    }
+    setSyncingStudentRanks(true);
+    try {
+      const entries = computeClassPersistedStudentRanks({
+        classId: effectiveClassId,
+        classGrade: activeClassRecord?.grade,
+        primaryLevels: gradebookLevelDraft,
+        students: classStudents,
+        modules: db.modules,
+        knowledgeCategories: db.knowledgeCategories,
+        knowledgeParts: db.knowledgeParts,
+        questions: db.questions,
+        tasks: draft.tasks,
+        submissions: db.submissions,
+        unattemptedMode: examUnattemptedMode,
+      });
+      const result = await api.syncClassStudentRanks(effectiveClassId, entries);
+      await onRefresh();
+      onNotify(
+        `Đã lưu xếp loại (A/B/C/D) của ${result.updatedCount} học sinh lớp ${activeClassRecord?.name ?? ''} vào CSDL.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Lỗi lưu xếp loại học sinh vào CSDL.',
+        true
+      );
+    } finally {
+      setSyncingStudentRanks(false);
+    }
+  }
+
+  async function writeTextToClipboardSafe(text: string): Promise<boolean> {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback to hidden textarea below when clipboard API is blocked in iframe
+    }
+    if (typeof document === 'undefined') return false;
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+    return copied;
+  }
+
+  async function handleCopyGradebookColumn(
+    scopeKey: string,
+    scope: GradebookCopyScope
+  ) {
+    const payload = buildGradebookClipboardText(
+      gradebookReport,
+      scope,
+      examUnattemptedMode
+    );
+    if (payload.rowCount === 0) {
+      onNotify('Chưa có dữ liệu học sinh để copy.', true);
+      return;
+    }
+    const ok = await writeTextToClipboardSafe(payload.text);
+    if (!ok) {
+      onNotify('Trình duyệt không cho phép copy tự động vào bộ nhớ tạm.', true);
+      return;
+    }
+    setCopiedGradebookKey(scopeKey);
+    window.setTimeout(() => {
+      setCopiedGradebookKey((prev) => (prev === scopeKey ? null : prev));
+    }, 2000);
+    onNotify(
+      payload.columnCount > 1
+        ? `Đã copy ${payload.rowCount} dòng × ${payload.columnCount} cột (${payload.label}) — sẵn sàng dán (Ctrl+V) sang Excel.`
+        : `Đã copy ${payload.rowCount} dòng cột "${payload.label}" theo chiều từ trên xuống dưới — sẵn sàng dán (Ctrl+V) sang Excel.`
+    );
+  }
+
   const todayDateKey = useMemo(
     () => getSubmissionDateKey(new Date(authoritativeNowMs).toISOString()),
     [authoritativeNowMs]
@@ -469,16 +738,33 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       ? submissionBestStatusFilter
       : submissionStatusFilter;
 
-  const hasActiveSubmissionFilters =
-    activeStatusValue !== 'all' ||
+  const hasActiveExamFilters =
+    examPartFilter !== 'all' ||
+    examRankFilter !== 'all' ||
     submissionStudentFilter !== 'all' ||
-    submissionTaskFilter !== 'all' ||
     submissionSearchQuery.trim() !== '' ||
-    submissionSortBy !== 'newest' ||
-    submissionDateFrom !== '' ||
-    submissionDateTo !== '';
+    examSortBy !== 'name_asc';
+
+  const hasActiveSubmissionFilters =
+    submissionViewMode === 'exam_average'
+      ? hasActiveExamFilters
+      : activeStatusValue !== 'all' ||
+        submissionStudentFilter !== 'all' ||
+        submissionTaskFilter !== 'all' ||
+        submissionSearchQuery.trim() !== '' ||
+        submissionSortBy !== 'newest' ||
+        submissionDateFrom !== '' ||
+        submissionDateTo !== '';
 
   function resetSubmissionFilters() {
+    if (submissionViewMode === 'exam_average') {
+      setExamPartFilter('all');
+      setExamRankFilter('all');
+      setSubmissionStudentFilter('all');
+      setSubmissionSearchQuery('');
+      setExamSortBy('name_asc');
+      return;
+    }
     setSubmissionStatusFilter('all');
     setSubmissionBestStatusFilter('all');
     setSubmissionStudentFilter('all');
@@ -510,6 +796,70 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       (s) => s.id === (activeCls?.schoolId ?? effectiveSchoolId)
     );
     const className = activeCls?.name ?? effectiveClassId;
+
+    if (submissionViewMode === 'exam_average') {
+      if (gradebookReport.partOptions.length === 0) {
+        onNotify(
+          `Chưa có phần kiến thức active nào thuộc ${gradebookReport.primaryLevels.join(', ')} để xuất bảng điểm.`,
+          true
+        );
+        return;
+      }
+      const filterParts: string[] = [
+        `Level chính: ${gradebookReport.primaryLevels.join(', ')}`,
+        gradebookReport.selectedPartOption?.label ?? 'Tất cả cột điểm chính active',
+        examUnattemptedMode === 'include_unattempted'
+          ? 'Chưa làm = 0'
+          : 'Chỉ tính bài đã làm',
+      ];
+      if (examRankFilter !== 'all') {
+        filterParts.push(
+          examRankFilter === 'D'
+            ? 'Xếp loại D (Hoà nhập)'
+            : examRankFilter === 'none'
+              ? 'Chưa xếp loại'
+              : `Xếp loại ${examRankFilter}`
+        );
+      }
+      if (submissionStudentFilter !== 'all') {
+        const stOpt = classStudents.find((s) => s.id === submissionStudentFilter);
+        if (stOpt) filterParts.push(`Học sinh: ${stOpt.fullName}`);
+      }
+      if (submissionSearchQuery.trim()) {
+        filterParts.push(`Từ khóa: "${submissionSearchQuery.trim()}"`);
+      }
+
+      const bytes = buildClassStudentGradebookExcelBuffer({
+        report: gradebookReport,
+        unattemptedMode: examUnattemptedMode,
+        className,
+        schoolName: activeSch?.name ?? '',
+        filterSummary: filterParts.join(' · '),
+      });
+
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy.buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const partSuffix = gradebookReport.selectedPartOption
+        ? `-${slugifyExcelFilePart(gradebookReport.selectedPartOption.columnCode)}`
+        : '-tat-ca-cot';
+      a.download = `quan-ly-diem-xep-loai-lop-${slugifyExcelFilePart(className)}${partSuffix}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      onNotify(
+        `Đã xuất Excel bảng Quản lý điểm & Xếp loại lớp ${className}.`
+      );
+      return;
+    }
+
     const filterParts: string[] = [];
     if (submissionViewMode === 'best_per_task') {
       filterParts.push('Điểm cao nhất theo từng nhiệm vụ');
@@ -1851,18 +2201,22 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              {submissionViewMode === 'best_per_task'
-                ? `Điểm cao nhất theo Nhiệm vụ (${bestTaskSubmissions.length})`
-                : `Chi tiết Lịch sử Nộp bài (${
-                    hasActiveSubmissionFilters
-                      ? `${classSubmissions.length}/${allClassSubmissionsCount}`
-                      : classSubmissions.length
-                  })`}
+              {submissionViewMode === 'exam_average'
+                ? `Quản lý điểm & Xếp loại (${gradebookReport.rows.length}/${gradebookReport.summary.studentCount})`
+                : submissionViewMode === 'best_per_task'
+                  ? `Điểm cao nhất theo Nhiệm vụ (${bestTaskSubmissions.length})`
+                  : `Chi tiết Lịch sử Nộp bài (${
+                      hasActiveSubmissionFilters
+                        ? `${classSubmissions.length}/${allClassSubmissionsCount}`
+                        : classSubmissions.length
+                    })`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {submissionViewMode === 'best_per_task'
-                ? 'Lấy điểm cao nhất mỗi học sinh đạt được với từng nhiệm vụ (học sinh chưa làm vẫn hiển thị là Chưa làm).'
-                : 'Lọc theo học sinh, nhiệm vụ, ngày nộp, trạng thái đạt điểm sàn và xuất Excel theo sĩ số lớp.'}
+              {submissionViewMode === 'exam_average'
+                ? 'Cột điểm chính là số câu đúng TB (tối đa 5 NV Thi thử gần nhất) của các phần kiến thức active theo Level học chính · Điểm Tổng quy đổi thang 10 để xếp loại A/B/C · Loại D là Học sinh hoà nhập (GV chỉnh sửa thủ công).'
+                : submissionViewMode === 'best_per_task'
+                  ? 'Lấy điểm cao nhất mỗi học sinh đạt được với từng nhiệm vụ (học sinh chưa làm vẫn hiển thị là Chưa làm).'
+                  : 'Lọc theo học sinh, nhiệm vụ, ngày nộp, trạng thái đạt điểm sàn và xuất Excel theo sĩ số lớp.'}
             </p>
           </div>
 
@@ -1889,18 +2243,74 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                 </button>
               )}
 
+            {canManageGradebookOverrides &&
+              submissionViewMode === 'exam_average' && (
+                <button
+                  type="button"
+                  data-testid="sync-student-ranks-btn"
+                  disabled={
+                    !effectiveClassId ||
+                    classStudents.length === 0 ||
+                    syncingStudentRanks
+                  }
+                  onClick={handleSyncClassRanksToDb}
+                  title="Tính và lưu trường xếp loại (A / B / C / D) của học sinh lớp này vào CSDL Supabase"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {syncingStudentRanks ? 'Đang lưu...' : 'Lưu xếp loại về CSDL'}
+                  </span>
+                </button>
+              )}
+
+            {submissionViewMode === 'exam_average' && (
+              <button
+                type="button"
+                data-testid="copy-all-gradebook-cols-btn"
+                disabled={
+                  !effectiveClassId ||
+                  gradebookReport.partOptions.length === 0 ||
+                  gradebookReport.rows.length === 0
+                }
+                onClick={() =>
+                  handleCopyGradebookColumn('all_cols', {
+                    type: 'all_scores_and_rank',
+                  })
+                }
+                title="Copy toàn bộ các cột điểm, Điểm Tổng và cột Xếp loại từ trên xuống dưới (dán Ctrl+V thẳng vào file Excel khác)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedGradebookKey === 'all_cols' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {copiedGradebookKey === 'all_cols'
+                    ? 'Đã copy bảng'
+                    : 'Copy điểm & Xếp loại'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="export-submissions-excel-btn"
               onClick={handleExportSubmissionsExcel}
               disabled={
                 !effectiveClassId ||
-                (classStudents.length === 0 && classSubmissions.length === 0)
+                (submissionViewMode === 'exam_average'
+                  ? gradebookReport.partOptions.length === 0 ||
+                    classStudents.length === 0
+                  : classStudents.length === 0 && classSubmissions.length === 0)
               }
               title={
-                submissionViewMode === 'best_per_task'
-                  ? 'Xuất Excel bảng điểm cao nhất theo từng nhiệm vụ (bao gồm học sinh chưa làm)'
-                  : 'Xuất Excel theo danh sách học sinh của lớp (bao gồm học sinh chưa làm bài)'
+                submissionViewMode === 'exam_average'
+                  ? 'Xuất Excel bảng Quản lý điểm & Xếp loại (cột phần active theo Level, Điểm Tổng thang 10, xếp loại A/B/C/D)'
+                  : submissionViewMode === 'best_per_task'
+                    ? 'Xuất Excel bảng điểm cao nhất theo từng nhiệm vụ (bao gồm học sinh chưa làm)'
+                    : 'Xuất Excel theo danh sách học sinh của lớp (bao gồm học sinh chưa làm bài)'
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -1939,8 +2349,9 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
             >
               <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-700/70">
-                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
+                <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
                   <button
+                    key="attempts"
                     type="button"
                     data-testid="submissions-view-mode-attempts"
                     onClick={() => {
@@ -1959,6 +2370,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                     Tất cả lượt nộp
                   </button>
                   <button
+                    key="best_per_task"
                     type="button"
                     data-testid="submissions-view-mode-best"
                     onClick={() => setSubmissionViewMode('best_per_task')}
@@ -1970,227 +2382,570 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   >
                     Điểm cao nhất theo nhiệm vụ
                   </button>
+                  <button
+                    key="exam_average"
+                    type="button"
+                    data-testid="submissions-view-mode-exam-avg"
+                    onClick={() => setSubmissionViewMode('exam_average')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      submissionViewMode === 'exam_average'
+                        ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Quản lý điểm &amp; Xếp loại
+                  </button>
                 </div>
 
-                <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
-                  {[
-                    {
-                      id: 'all' as BestTaskSubmissionStatusFilter,
-                      label:
-                        submissionViewMode === 'best_per_task'
-                          ? 'Tất cả'
-                          : 'Tất cả lượt',
-                    },
-                    {
-                      id: 'pass' as BestTaskSubmissionStatusFilter,
-                      label: 'Đạt điểm sàn',
-                    },
-                    {
-                      id: 'fail' as BestTaskSubmissionStatusFilter,
-                      label: 'Chưa đạt',
-                    },
-                    ...(submissionViewMode === 'best_per_task'
-                      ? [
-                          {
-                            id: 'unattempted' as BestTaskSubmissionStatusFilter,
-                            label: 'Chưa làm',
-                          },
-                        ]
-                      : []),
-                  ].map((tab) => (
+                {submissionViewMode === 'exam_average' ? (
+                  <div
+                    role="group"
+                    aria-label="Cách tính bài chưa làm"
+                    className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80"
+                  >
                     <button
-                      key={tab.id}
                       type="button"
-                      data-testid={`submissions-status-tab-${tab.id}`}
-                      onClick={() => handleSelectSubmissionStatus(tab.id)}
+                      data-testid="exam-unattempted-include-btn"
+                      onClick={() => setExamUnattemptedMode('include_unattempted')}
                       className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                        activeStatusValue === tab.id
+                        examUnattemptedMode === 'include_unattempted'
                           ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                           : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      {tab.label}
+                      Tất cả NV đã giao (chưa làm = 0)
                     </button>
-                  ))}
-                </div>
-              </div>
-              <div className="lg:col-span-4 relative">
-                <label htmlFor="submissions-search-input" className="sr-only">
-                  Tìm kiếm học sinh hoặc nhiệm vụ
-                </label>
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="submissions-search-input"
-                  data-testid="submissions-search-input"
-                  type="search"
-                  value={submissionSearchQuery}
-                  onChange={(e) => setSubmissionSearchQuery(e.target.value)}
-                  placeholder="Tìm tên, mã HS hoặc nhiệm vụ..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400"
-                />
+                    <button
+                      type="button"
+                      data-testid="exam-unattempted-only-btn"
+                      onClick={() => setExamUnattemptedMode('attempted_only')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        examUnattemptedMode === 'attempted_only'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Chỉ tính bài đã làm
+                    </button>
+                  </div>
+                ) : (
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-900/80">
+                    {[
+                      {
+                        id: 'all' as BestTaskSubmissionStatusFilter,
+                        label:
+                          submissionViewMode === 'best_per_task'
+                            ? 'Tất cả'
+                            : 'Tất cả lượt',
+                      },
+                      {
+                        id: 'pass' as BestTaskSubmissionStatusFilter,
+                        label: 'Đạt điểm sàn',
+                      },
+                      {
+                        id: 'fail' as BestTaskSubmissionStatusFilter,
+                        label: 'Chưa đạt',
+                      },
+                      ...(submissionViewMode === 'best_per_task'
+                        ? [
+                            {
+                              id: 'unattempted' as BestTaskSubmissionStatusFilter,
+                              label: 'Chưa làm',
+                            },
+                          ]
+                        : []),
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`submissions-status-tab-${tab.id}`}
+                        onClick={() => handleSelectSubmissionStatus(tab.id)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          activeStatusValue === tab.id
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="lg:col-span-3">
-                <label htmlFor="submissions-student-filter" className="sr-only">
-                  Lọc theo học sinh
-                </label>
-                <select
-                  id="submissions-student-filter"
-                  data-testid="submissions-student-filter"
-                  value={submissionStudentFilter}
-                  onChange={(e) => setSubmissionStudentFilter(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                >
-                  <option value="all">
-                    Tất cả học sinh ({sortedClassStudentsForFilter.length})
-                  </option>
-                  {sortedClassStudentsForFilter.map((st) => {
-                    const cleanName = resolveStudentNameParts(st).fullName;
-                    const showCode =
-                      st.studentCode &&
-                      st.studentCode.trim().toLowerCase() !==
-                        cleanName.trim().toLowerCase();
-                    return (
-                      <option key={st.id} value={st.id}>
-                        {showCode ? `${st.studentCode} — ${cleanName}` : cleanName}
+              {submissionViewMode === 'exam_average' ? (
+                <>
+                  <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-700/70">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Level học chính ({activeClassRecord?.grade || 'Lớp'}):
+                      </span>
+                      {activeModuleLevelOptions.length === 0 ? (
+                        <span
+                          data-testid="gradebook-no-active-modules"
+                          className="text-xs text-amber-700 dark:text-amber-400"
+                        >
+                          Chưa có Module nào đang active trong Ngân hàng câu hỏi.
+                        </span>
+                      ) : (
+                        (() => {
+                          const activeCheckedCount = activeModuleLevels.filter((mLv) =>
+                            gradebookLevelDraft.includes(mLv)
+                          ).length;
+                          return activeModuleLevelOptions.map((opt) => {
+                            const lv = opt.level;
+                            const checked = gradebookLevelDraft.includes(lv);
+                            const disableUncheck = checked && activeCheckedCount <= 1;
+                            return (
+                              <label
+                                key={lv}
+                                data-testid={`gradebook-level-toggle-${lv}`}
+                                title={opt.title}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono font-semibold transition-colors ${
+                                  checked
+                                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                                } ${
+                                  canManageGradebookOverrides && !disableUncheck
+                                    ? 'cursor-pointer'
+                                    : 'cursor-default opacity-80'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={!canManageGradebookOverrides || disableUncheck || savingClassLevels}
+                                  onChange={() => toggleGradebookLevelDraft(lv)}
+                                  aria-label={`Chọn Level học chính ${lv}`}
+                                  className="accent-blue-600"
+                                />
+                                <span>{lv}</span>
+                              </label>
+                            );
+                          });
+                        })()
+                      )}
+                      {canManageGradebookOverrides &&
+                        activeClassRecord &&
+                        activeModuleLevels.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid="gradebook-level-default-btn"
+                            disabled={savingClassLevels}
+                            onClick={() => {
+                              const defaults = getDefaultActiveLevelsForClassGrade(
+                                activeClassRecord.grade,
+                                db.modules
+                              );
+                              if (defaults.length > 0) {
+                                setGradebookLevelDraft(defaults);
+                              }
+                            }}
+                            className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 underline cursor-pointer"
+                          >
+                            Mặc định (
+                            {getDefaultActiveLevelsForClassGrade(
+                              activeClassRecord.grade,
+                              db.modules
+                            ).join(', ')}
+                            )
+                          </button>
+                        )}
+                    </div>
+
+                    {canManageGradebookOverrides &&
+                      gradebookLevelsDirty &&
+                      activeModuleLevels.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="save-class-primary-levels-btn"
+                          disabled={savingClassLevels}
+                          onClick={() => handleSaveClassPrimaryLevels()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>
+                            {savingClassLevels ? 'Đang lưu...' : 'Lưu Level của lớp'}
+                          </span>
+                        </button>
+                      )}
+                  </div>
+
+                  <div className="lg:col-span-4">
+                    <label htmlFor="exam-part-filter" className="sr-only">
+                      Chọn phần kiến thức trong Level chính
+                    </label>
+                    <select
+                      id="exam-part-filter"
+                      data-testid="exam-part-filter"
+                      value={gradebookReport.selectedPartKey}
+                      onChange={(e) => setExamPartFilter(e.target.value)}
+                      disabled={gradebookReport.partOptions.length === 0}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white disabled:opacity-50"
+                    >
+                      <option value="all">
+                        Tất cả cột kiến thức active ({gradebookReport.partOptions.length} phần)
                       </option>
-                    );
-                  })}
-                </select>
-              </div>
+                      {gradebookReport.partOptions.map((opt) => (
+                        <option key={opt.partKey} value={opt.partKey}>
+                          {opt.label} ({opt.recentTasks.length}/{opt.totalExamTaskCount} NV)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div className="lg:col-span-3">
-                <label htmlFor="submissions-task-filter" className="sr-only">
-                  Lọc theo nhiệm vụ
-                </label>
-                <select
-                  id="submissions-task-filter"
-                  data-testid="submissions-task-filter"
-                  value={submissionTaskFilter}
-                  onChange={(e) => setSubmissionTaskFilter(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                >
-                  <option value="all">
-                    Tất cả nhiệm vụ ({submissionTaskOptions.length})
-                  </option>
-                  {submissionTaskOptions.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {activeTaskIdSet.has(t.id) ? t.title : `${t.title} (đã xóa)`}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="lg:col-span-2 flex items-center gap-1.5">
-                <label htmlFor="submissions-sort-select" className="sr-only">
-                  Sắp xếp danh sách nộp bài
-                </label>
-                <select
-                  id="submissions-sort-select"
-                  data-testid="submissions-sort-select"
-                  value={submissionSortBy}
-                  onChange={(e) =>
-                    setSubmissionSortBy(e.target.value as SubmissionSortBy)
-                  }
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                >
-                  <option value="newest">Mới nhất</option>
-                  <option value="name_asc">Tên A → Z</option>
-                  <option value="name_desc">Tên Z → A</option>
-                  <option value="score_desc">Điểm cao → thấp</option>
-                  <option value="score_asc">Điểm thấp → cao</option>
-                  <option value="duration_asc">Nhanh nhất</option>
-                </select>
-
-                {hasActiveSubmissionFilters && (
-                  <button
-                    type="button"
-                    data-testid="submissions-reset-filters-btn"
-                    title="Đặt lại bộ lọc"
-                    aria-label="Xóa bộ lọc lịch sử nộp bài"
-                    onClick={resetSubmissionFilters}
-                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/70">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mr-1">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Ngày nộp:</span>
-                </span>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                  <span>Từ</span>
-                  <input
-                    id="submissions-date-from"
-                    data-testid="submissions-date-from"
-                    aria-label="Lọc từ ngày nộp"
-                    type="date"
-                    value={submissionDateFrom}
-                    max={submissionDateTo || undefined}
-                    onChange={(e) => setSubmissionDateFrom(e.target.value)}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                  <span>Đến</span>
-                  <input
-                    id="submissions-date-to"
-                    data-testid="submissions-date-to"
-                    aria-label="Lọc đến ngày nộp"
-                    type="date"
-                    value={submissionDateTo}
-                    min={submissionDateFrom || undefined}
-                    onChange={(e) => setSubmissionDateTo(e.target.value)}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                  />
-                </label>
-                {todayDateKey && (
-                  <button
-                    type="button"
-                    data-testid="submissions-date-today-btn"
-                    onClick={() => {
-                      const isToday =
-                        submissionDateFrom === todayDateKey &&
-                        submissionDateTo === todayDateKey;
-                      if (isToday) {
-                        setSubmissionDateFrom('');
-                        setSubmissionDateTo('');
-                      } else {
-                        setSubmissionDateFrom(todayDateKey);
-                        setSubmissionDateTo(todayDateKey);
+                  <div className="lg:col-span-2">
+                    <label htmlFor="exam-rank-filter" className="sr-only">
+                      Lọc theo xếp loại
+                    </label>
+                    <select
+                      id="exam-rank-filter"
+                      data-testid="exam-rank-filter"
+                      value={examRankFilter}
+                      onChange={(e) =>
+                        setExamRankFilter(e.target.value as 'all' | StudentGradeRank)
                       }
-                    }}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
-                      submissionDateFrom === todayDateKey &&
-                      submissionDateTo === todayDateKey
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    Hôm nay
-                  </button>
-                )}
-                {(submissionDateFrom || submissionDateTo) && (
-                  <button
-                    type="button"
-                    data-testid="submissions-date-clear-btn"
-                    onClick={() => {
-                      setSubmissionDateFrom('');
-                      setSubmissionDateTo('');
-                    }}
-                    className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    Xóa ngày
-                  </button>
-                )}
-              </div>
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="all">Tất cả xếp loại</option>
+                      <option value="A">Loại A (≥ 9đ)</option>
+                      <option value="B">Loại B (3.0 – &lt;9đ)</option>
+                      <option value="C">Loại C (&lt; 3.0đ)</option>
+                      <option value="D">Loại D (Hoà nhập)</option>
+                      <option value="none">Chưa xếp loại</option>
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label htmlFor="submissions-student-filter" className="sr-only">
+                      Lọc theo học sinh
+                    </label>
+                    <select
+                      id="submissions-student-filter"
+                      data-testid="submissions-student-filter"
+                      value={submissionStudentFilter}
+                      onChange={(e) => setSubmissionStudentFilter(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="all">
+                        Tất cả HS ({sortedClassStudentsForFilter.length})
+                      </option>
+                      {sortedClassStudentsForFilter.map((st) => {
+                        const cleanName = resolveStudentNameParts(st).fullName;
+                        const showCode =
+                          st.studentCode &&
+                          st.studentCode.trim().toLowerCase() !==
+                            cleanName.trim().toLowerCase();
+                        return (
+                          <option key={st.id} value={st.id}>
+                            {showCode ? `${st.studentCode} — ${cleanName}` : cleanName}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2 relative">
+                    <label htmlFor="submissions-search-input" className="sr-only">
+                      Tìm kiếm học sinh
+                    </label>
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="submissions-search-input"
+                      data-testid="submissions-search-input"
+                      type="search"
+                      value={submissionSearchQuery}
+                      onChange={(e) => setSubmissionSearchQuery(e.target.value)}
+                      placeholder="Tìm tên, mã HS..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2 flex items-center gap-1.5">
+                    <label htmlFor="exam-sort-select" className="sr-only">
+                      Sắp xếp bảng điểm tổng
+                    </label>
+                    <select
+                      id="exam-sort-select"
+                      data-testid="exam-sort-select"
+                      value={examSortBy}
+                      onChange={(e) =>
+                        setExamSortBy(
+                          e.target.value as
+                            | 'name_asc'
+                            | 'name_desc'
+                            | 'score_desc'
+                            | 'score_asc'
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="name_asc">Tên A → Z</option>
+                      <option value="name_desc">Tên Z → A</option>
+                      <option value="score_desc">Điểm Tổng cao → thấp</option>
+                      <option value="score_asc">Điểm Tổng thấp → cao</option>
+                    </select>
+
+                    {hasActiveSubmissionFilters && (
+                      <button
+                        type="button"
+                        data-testid="submissions-reset-filters-btn"
+                        title="Đặt lại bộ lọc"
+                        aria-label="Xóa bộ lọc bảng điểm"
+                        onClick={resetSubmissionFilters}
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="lg:col-span-4 relative">
+                    <label htmlFor="submissions-search-input" className="sr-only">
+                      Tìm kiếm học sinh hoặc nhiệm vụ
+                    </label>
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="submissions-search-input"
+                      data-testid="submissions-search-input"
+                      type="search"
+                      value={submissionSearchQuery}
+                      onChange={(e) => setSubmissionSearchQuery(e.target.value)}
+                      placeholder="Tìm tên, mã HS hoặc nhiệm vụ..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <label htmlFor="submissions-student-filter" className="sr-only">
+                      Lọc theo học sinh
+                    </label>
+                    <select
+                      id="submissions-student-filter"
+                      data-testid="submissions-student-filter"
+                      value={submissionStudentFilter}
+                      onChange={(e) => setSubmissionStudentFilter(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="all">
+                        Tất cả học sinh ({sortedClassStudentsForFilter.length})
+                      </option>
+                      {sortedClassStudentsForFilter.map((st) => {
+                        const cleanName = resolveStudentNameParts(st).fullName;
+                        const showCode =
+                          st.studentCode &&
+                          st.studentCode.trim().toLowerCase() !==
+                            cleanName.trim().toLowerCase();
+                        return (
+                          <option key={st.id} value={st.id}>
+                            {showCode ? `${st.studentCode} — ${cleanName}` : cleanName}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <label htmlFor="submissions-task-filter" className="sr-only">
+                      Lọc theo nhiệm vụ
+                    </label>
+                    <select
+                      id="submissions-task-filter"
+                      data-testid="submissions-task-filter"
+                      value={submissionTaskFilter}
+                      onChange={(e) => setSubmissionTaskFilter(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="all">
+                        Tất cả nhiệm vụ ({submissionTaskOptions.length})
+                      </option>
+                      {submissionTaskOptions.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {activeTaskIdSet.has(t.id) ? t.title : `${t.title} (đã xóa)`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2 flex items-center gap-1.5">
+                    <label htmlFor="submissions-sort-select" className="sr-only">
+                      Sắp xếp danh sách nộp bài
+                    </label>
+                    <select
+                      id="submissions-sort-select"
+                      data-testid="submissions-sort-select"
+                      value={submissionSortBy}
+                      onChange={(e) =>
+                        setSubmissionSortBy(e.target.value as SubmissionSortBy)
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      <option value="newest">Mới nhất</option>
+                      <option value="name_asc">Tên A → Z</option>
+                      <option value="name_desc">Tên Z → A</option>
+                      <option value="score_desc">Điểm cao → thấp</option>
+                      <option value="score_asc">Điểm thấp → cao</option>
+                      <option value="duration_asc">Nhanh nhất</option>
+                    </select>
+
+                    {hasActiveSubmissionFilters && (
+                      <button
+                        type="button"
+                        data-testid="submissions-reset-filters-btn"
+                        title="Đặt lại bộ lọc"
+                        aria-label="Xóa bộ lọc lịch sử nộp bài"
+                        onClick={resetSubmissionFilters}
+                        className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2 lg:col-span-12 flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/70">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mr-1">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Ngày nộp:</span>
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <span>Từ</span>
+                      <input
+                        id="submissions-date-from"
+                        data-testid="submissions-date-from"
+                        aria-label="Lọc từ ngày nộp"
+                        type="date"
+                        value={submissionDateFrom}
+                        max={submissionDateTo || undefined}
+                        onChange={(e) => setSubmissionDateFrom(e.target.value)}
+                        className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <span>Đến</span>
+                      <input
+                        id="submissions-date-to"
+                        data-testid="submissions-date-to"
+                        aria-label="Lọc đến ngày nộp"
+                        type="date"
+                        value={submissionDateTo}
+                        min={submissionDateFrom || undefined}
+                        onChange={(e) => setSubmissionDateTo(e.target.value)}
+                        className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                      />
+                    </label>
+                    {todayDateKey && (
+                      <button
+                        type="button"
+                        data-testid="submissions-date-today-btn"
+                        onClick={() => {
+                          const isToday =
+                            submissionDateFrom === todayDateKey &&
+                            submissionDateTo === todayDateKey;
+                          if (isToday) {
+                            setSubmissionDateFrom('');
+                            setSubmissionDateTo('');
+                          } else {
+                            setSubmissionDateFrom(todayDateKey);
+                            setSubmissionDateTo(todayDateKey);
+                          }
+                        }}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                          submissionDateFrom === todayDateKey &&
+                          submissionDateTo === todayDateKey
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        Hôm nay
+                      </button>
+                    )}
+                    {(submissionDateFrom || submissionDateTo) && (
+                      <button
+                        type="button"
+                        data-testid="submissions-date-clear-btn"
+                        onClick={() => {
+                          setSubmissionDateFrom('');
+                          setSubmissionDateTo('');
+                        }}
+                        className="px-2 py-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        Xóa ngày
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Filtered Result Statistics Strip */}
-            {submissionViewMode === 'best_per_task' ? (
+            {submissionViewMode === 'exam_average' ? (
+              <div
+                data-testid="submissions-summary-strip"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+              >
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Cột điểm chính active ({gradebookReport.primaryLevels.join(' + ')})
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {gradebookReport.summary.activeColumnCount} phần
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      ({gradebookReport.summary.examTaskCountConsidered} bài Thi thử)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Điểm Tổng TB lớp (Thang 10)
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                    {gradebookReport.summary.classAverageScale10 !== null
+                      ? `${gradebookReport.summary.classAverageScale10} / 10`
+                      : '—'}
+                    <span className="ml-1.5 text-xs font-normal font-sans text-slate-500 dark:text-slate-400">
+                      (Không tính loại D)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Phân bố xếp loại lớp
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs font-semibold font-mono tabular-nums">
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      A: {gradebookReport.summary.rankACount}
+                    </span>
+                    <span className="text-blue-700 dark:text-blue-400">
+                      B: {gradebookReport.summary.rankBCount}
+                    </span>
+                    <span className="text-red-600 dark:text-red-400">
+                      C: {gradebookReport.summary.rankCCount}
+                    </span>
+                    <span className="text-violet-700 dark:text-violet-400">
+                      D: {gradebookReport.summary.rankDCount}
+                    </span>
+                    {gradebookReport.summary.unrankedCount > 0 && (
+                      <span className="text-slate-500 dark:text-slate-400 font-normal">
+                        Chưa: {gradebookReport.summary.unrankedCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Quy tắc xếp loại 4 mức
+                  </div>
+                  <div className="mt-0.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                    A: ≥9đ · B: 3–&lt;9đ · C: &lt;3đ · D: Hoà nhập
+                  </div>
+                </div>
+              </div>
+            ) : submissionViewMode === 'best_per_task' ? (
               <div
                 data-testid="submissions-summary-strip"
                 className="grid grid-cols-2 lg:grid-cols-4 gap-3"
@@ -2304,6 +3059,427 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
               id="class-tasks-submissions-panel"
               className="overflow-x-auto overflow-y-auto max-h-[440px]"
             >
+              {submissionViewMode === 'exam_average' ? (
+                loading ? (
+                  <table className="w-full text-left text-sm whitespace-nowrap">
+                    <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                      <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-2 pr-3 font-medium w-10">STT</th>
+                        <th className="py-2 pr-4 font-medium">Học sinh</th>
+                        <th className="py-2 pr-4 font-medium text-right">Đã làm</th>
+                        <th className="py-2 pr-4 font-medium text-right">Điểm Tổng</th>
+                        <th className="py-2 font-medium text-right">Xếp loại</th>
+                      </tr>
+                    </thead>
+                    <TableSkeletonRows
+                      rows={6}
+                      rowHeightClass="h-10"
+                      testId="class-tasks-exam-avg-skeleton"
+                      ariaLabel="Đang tải bảng Quản lý điểm và Xếp loại..."
+                      columns={[
+                        { variant: 'mono', widths: ['w-6'], cellClassName: 'py-2 pr-3' },
+                        { variant: 'text', widths: ['w-40', 'w-44'], cellClassName: 'py-2 pr-4' },
+                        { variant: 'mono', align: 'right', widths: ['w-12'], cellClassName: 'py-2 pr-4' },
+                        { variant: 'mono', align: 'right', widths: ['w-14'], cellClassName: 'py-2 pr-4' },
+                        { variant: 'text', align: 'right', widths: ['w-14'], cellClassName: 'py-2' },
+                      ]}
+                    />
+                  </table>
+                ) : gradebookReport.partOptions.length === 0 ? (
+                  <div
+                    data-testid="exam-average-empty-state"
+                    className="py-10 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
+                  >
+                    Chưa có phần kiến thức nào đang bật (active) thuộc{' '}
+                    <strong>{gradebookReport.primaryLevels.join(', ')}</strong> trong Ngân hàng câu hỏi. Hãy bật ít nhất 1 phần kiến thức trong Ngân hàng câu hỏi hoặc điều chỉnh Level học chính của lớp.
+                  </div>
+                ) : (
+                  <table
+                    data-testid="exam-average-table"
+                    className="w-full text-left text-sm whitespace-nowrap"
+                  >
+                    <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                      <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-2 pr-2 font-medium w-8">STT</th>
+                        <th className="py-2 pr-3 font-medium">Học sinh</th>
+                        {gradebookReport.mode === 'part'
+                          ? gradebookReport.recentTasks.map((task, idx) => {
+                              const copyKey = `task_${task.id}`;
+                              return (
+                                <th
+                                  key={task.id}
+                                  data-testid="exam-average-task-col-header"
+                                  title={`${task.title} (Số câu đúng cao nhất của học sinh)`}
+                                  className="py-2 px-2 font-medium text-right max-w-[140px]"
+                                >
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                      NV {idx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      data-testid={`copy-gradebook-task-btn-${idx + 1}`}
+                                      onClick={() =>
+                                        handleCopyGradebookColumn(copyKey, {
+                                          type: 'task',
+                                          taskId: task.id,
+                                        })
+                                      }
+                                      title={`Copy cột NV ${idx + 1} từ trên xuống dưới để dán vào Excel`}
+                                      aria-label={`Copy cột NV ${idx + 1}`}
+                                      className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      {copiedGradebookKey === copyKey ? (
+                                        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                    </button>
+                                  </div>
+                                  <div className="truncate text-[10px] font-normal text-slate-400">
+                                    {task.title}
+                                  </div>
+                                </th>
+                              );
+                            })
+                          : gradebookReport.partOptions.map((partOpt) => {
+                              const copyKey = `part_${partOpt.partKey}`;
+                              return (
+                                <th
+                                  key={partOpt.partKey}
+                                  data-testid="exam-average-part-col-header"
+                                  className="py-2 px-2 font-medium text-right"
+                                >
+                                  <div className="inline-flex items-start justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      title={`${partOpt.label}: Số câu đúng TB trên tối đa ${partOpt.recentTasks.length} NV Thi thử gần nhất (nhấp để xem chi tiết)`}
+                                      onClick={() => setExamPartFilter(partOpt.partKey)}
+                                      className="inline-flex flex-col items-end text-right hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+                                    >
+                                      <span className="text-[11px] font-semibold">
+                                        {partOpt.columnCode}
+                                      </span>
+                                      <span className="text-[10px] font-normal text-slate-400">
+                                        {partOpt.recentTasks.length > 0
+                                          ? `(${partOpt.recentTasks.length} NV)`
+                                          : '(Chưa giao)'}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`copy-gradebook-part-btn-${partOpt.columnCode}`}
+                                      onClick={() =>
+                                        handleCopyGradebookColumn(copyKey, {
+                                          type: 'part',
+                                          partKey: partOpt.partKey,
+                                        })
+                                      }
+                                      title={`Copy cột ${partOpt.columnCode} từ trên xuống dưới để dán vào Excel`}
+                                      aria-label={`Copy cột ${partOpt.columnCode}`}
+                                      className="p-0.5 mt-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      {copiedGradebookKey === copyKey ? (
+                                        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <Copy className="w-3 h-3" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </th>
+                              );
+                            })}
+                        {gradebookReport.mode === 'part' && (
+                          <th
+                            data-testid="exam-average-part-correct-col-header"
+                            title="Số câu đúng trung bình sau tối đa 5 lần làm Thi thử gần nhất"
+                            className="py-2 px-2 font-semibold text-right text-slate-700 dark:text-slate-200"
+                          >
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <span>TB đúng</span>
+                              <button
+                                type="button"
+                                data-testid="copy-gradebook-part-avg-btn"
+                                onClick={() =>
+                                  handleCopyGradebookColumn('part_avg_correct', {
+                                    type: 'part_avg_correct',
+                                  })
+                                }
+                                title="Copy cột TB đúng từ trên xuống dưới để dán vào Excel"
+                                aria-label="Copy cột TB đúng"
+                                className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                {copiedGradebookKey === 'part_avg_correct' ? (
+                                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </th>
+                        )}
+                        <th className="py-2 px-2 font-medium text-right">Đã làm</th>
+                        <th
+                          data-testid="exam-average-col-header"
+                          title="Cột Điểm Tổng quy đổi trên thang điểm 10 để xếp loại A / B / C"
+                          className="py-2 px-2 font-semibold text-right text-slate-800 dark:text-slate-200"
+                        >
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <span>Điểm Tổng</span>
+                            <button
+                              type="button"
+                              data-testid="copy-gradebook-total-btn"
+                              onClick={() =>
+                                handleCopyGradebookColumn('total_score', {
+                                  type: 'total_score',
+                                })
+                              }
+                              title="Copy cột Điểm Tổng từ trên xuống dưới để dán vào Excel"
+                              aria-label="Copy cột Điểm Tổng"
+                              className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {copiedGradebookKey === 'total_score' ? (
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+                        </th>
+                        <th className="sticky right-0 z-20 bg-white dark:bg-slate-900 border-l border-slate-100 dark:border-slate-800 py-2 pl-3 font-semibold text-right text-slate-800 dark:text-slate-200">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <span>Xếp loại</span>
+                            <button
+                              type="button"
+                              data-testid="copy-gradebook-rank-btn"
+                              onClick={() =>
+                                handleCopyGradebookColumn('rank', {
+                                  type: 'rank',
+                                })
+                              }
+                              title="Copy cột Xếp loại (A/B/C/D) từ trên xuống dưới để dán vào Excel"
+                              aria-label="Copy cột Xếp loại"
+                              className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {copiedGradebookKey === 'rank' ? (
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {gradebookReport.rows.map((row, idx) => (
+                        <tr
+                          key={row.studentId}
+                          data-testid="exam-average-row"
+                          className={`h-11 ${
+                            row.isInclusive
+                              ? 'bg-violet-50/50 dark:bg-violet-950/20'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-2 pr-2 font-mono text-xs tabular-nums text-slate-400">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2 pr-3 max-w-[180px]">
+                            <div
+                              className="font-medium text-slate-900 dark:text-white truncate"
+                              title={row.studentName}
+                            >
+                              {row.studentName}
+                            </div>
+                            {row.studentCode &&
+                              row.studentCode.trim().toLowerCase() !==
+                                row.studentName.trim().toLowerCase() && (
+                                <div className="text-[11px] text-slate-400 font-mono leading-tight">
+                                  {row.studentCode}
+                                </div>
+                              )}
+                          </td>
+
+                          {gradebookReport.mode === 'part'
+                            ? row.taskCells.map((cell) => (
+                                <td
+                                  key={cell.taskId}
+                                  data-testid="exam-average-task-cell"
+                                  title={
+                                    cell.hasSubmitted
+                                      ? `${cell.taskTitle}: Cao nhất ${cell.bestCorrectCount}/${cell.bestTotalCount} câu (${cell.bestScale10}/10đ, ${cell.attemptCount} lượt)`
+                                      : `${cell.taskTitle}: Chưa làm`
+                                  }
+                                  className="py-2 px-2 font-mono text-xs tabular-nums text-right"
+                                >
+                                  {cell.hasSubmitted && cell.bestCorrectCount !== null ? (
+                                    <span className="font-medium text-slate-800 dark:text-slate-100">
+                                      {cell.bestCorrectCount}
+                                      {cell.bestTotalCount ? (
+                                        <span className="text-slate-400 font-normal">
+                                          /{cell.bestTotalCount}
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  ) : examUnattemptedMode === 'include_unattempted' ? (
+                                    <span className="text-slate-400">0</span>
+                                  ) : (
+                                    <span className="text-slate-400 font-sans">Chưa làm</span>
+                                  )}
+                                </td>
+                              ))
+                            : row.partCells.map((pc) => (
+                                <td
+                                  key={pc.partKey}
+                                  data-testid="exam-average-part-cell"
+                                  title={
+                                    pc.assignedCount > 0
+                                      ? `${pc.partLabel}: TB ${pc.averageCorrectCount ?? '—'} câu đúng (${pc.attemptedCount}/${pc.assignedCount} bài đã làm)`
+                                      : `${pc.partLabel}: Chưa có nhiệm vụ Thi thử được giao`
+                                  }
+                                  className="py-2 px-2 font-mono text-xs tabular-nums text-right"
+                                >
+                                  {pc.assignedCount > 0 && pc.averageCorrectCount !== null ? (
+                                    <span className="font-medium text-slate-800 dark:text-slate-100">
+                                      {pc.averageCorrectCount}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                              ))}
+
+                          {gradebookReport.mode === 'part' && (
+                            <td
+                              data-testid="exam-average-part-correct-cell"
+                              className="py-2 px-2 font-mono text-xs font-semibold tabular-nums text-right text-slate-800 dark:text-slate-100"
+                            >
+                              {row.averageCorrectCount !== null ? (
+                                row.averageCorrectCount
+                              ) : (
+                                <span className="font-normal text-slate-400">—</span>
+                              )}
+                            </td>
+                          )}
+
+                          <td className="py-2 px-2 font-mono text-xs tabular-nums text-right text-slate-600 dark:text-slate-300">
+                            {row.attemptedTaskCount}/{row.assignedTaskCount}
+                          </td>
+                          <td
+                            data-testid="exam-average-score"
+                            className="py-2 px-2 font-mono text-sm font-bold tabular-nums text-right text-slate-900 dark:text-white"
+                          >
+                            {row.isInclusive && row.averageScale10 === null ? (
+                              <span className="text-xs font-normal font-sans text-violet-600 dark:text-violet-400">
+                                Miễn xét
+                              </span>
+                            ) : row.averageScale10 !== null ? (
+                              row.averageScale10
+                            ) : (
+                              <span className="font-normal text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td
+                            className={`sticky right-0 z-10 border-l border-slate-100 dark:border-slate-800 py-2 pl-3 text-right ${
+                              row.isInclusive
+                                ? 'bg-violet-50 dark:bg-slate-900'
+                                : 'bg-white dark:bg-slate-900'
+                            }`}
+                          >
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {row.rank === 'A' ? (
+                                <span
+                                  data-testid="exam-average-rank"
+                                  className="inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-mono text-xs font-bold"
+                                >
+                                  A
+                                </span>
+                              ) : row.rank === 'B' ? (
+                                <span
+                                  data-testid="exam-average-rank"
+                                  className="inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-mono text-xs font-bold"
+                                >
+                                  B
+                                </span>
+                              ) : row.rank === 'C' ? (
+                                <span
+                                  data-testid="exam-average-rank"
+                                  className="inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 font-mono text-xs font-bold"
+                                >
+                                  C
+                                </span>
+                              ) : row.rank === 'D' ? (
+                                <span
+                                  data-testid="exam-average-rank"
+                                  title="Học sinh hoà nhập (do giáo viên chỉnh sửa thủ công)"
+                                  className="inline-flex items-center justify-center px-2 py-0.5 rounded bg-violet-100 dark:bg-violet-950/60 text-violet-800 dark:text-violet-300 font-mono text-xs font-bold"
+                                >
+                                  D · Hoà nhập
+                                </span>
+                              ) : (
+                                <span
+                                  data-testid="exam-average-rank"
+                                  className="text-xs text-slate-400"
+                                >
+                                  Chưa xếp loại
+                                </span>
+                              )}
+
+                              {canManageGradebookOverrides && (
+                                <button
+                                  type="button"
+                                  data-testid={`toggle-inclusive-btn-${row.studentId}`}
+                                  disabled={updatingInclusiveStudentId === row.studentId}
+                                  onClick={() =>
+                                    handleToggleInclusiveStudent(
+                                      row.studentId,
+                                      row.studentName,
+                                      row.isInclusive
+                                    )
+                                  }
+                                  title={
+                                    row.isInclusive
+                                      ? 'Bỏ đánh dấu Học sinh hoà nhập (tính lại theo Điểm Tổng)'
+                                      : 'Đánh dấu Học sinh hoà nhập (Loại D)'
+                                  }
+                                  className={`px-1.5 py-0.5 text-[11px] font-medium rounded border cursor-pointer disabled:opacity-50 ${
+                                    row.isInclusive
+                                      ? 'border-violet-300 dark:border-violet-700 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/40'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-violet-700 dark:hover:text-violet-300 hover:border-violet-300'
+                                  }`}
+                                >
+                                  {updatingInclusiveStudentId === row.studentId
+                                    ? '...'
+                                    : row.isInclusive
+                                      ? 'Bỏ D'
+                                      : 'Loại D'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {gradebookReport.rows.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={
+                              gradebookReport.mode === 'part'
+                                ? 6 + gradebookReport.recentTasks.length
+                                : 5 + gradebookReport.partOptions.length
+                            }
+                            className="py-8 text-center text-sm text-slate-500"
+                          >
+                            {gradebookReport.summary.studentCount === 0
+                              ? 'Lớp này chưa có học sinh nào.'
+                              : 'Chưa có học sinh nào khớp bộ lọc đang chọn.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                )
+              ) : (
               <table className="w-full text-left text-sm whitespace-nowrap">
                 <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
                   <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -2613,6 +3789,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </tbody>
                 )}
               </table>
+              )}
             </div>
           </>
         )}

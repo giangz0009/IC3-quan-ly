@@ -9,6 +9,7 @@ import type {
   BattleRoomState,
   ClassBattleConfig,
   ClassTaskConfig,
+  IC3Level,
   IC3ModuleRecord,
   KnowledgeCategoryRecord,
   KnowledgePart,
@@ -18,6 +19,7 @@ import type {
   SchoolClass,
   StudentBreakState,
   StudentProfile,
+  StudentRank,
 } from '../src/types/ic3.js';
 import {
   buildAdminTeachersSupabasePayload,
@@ -30,16 +32,21 @@ import {
   findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
+  getDefaultLevelsForClassGrade,
   getNextTopicOrder,
   getObsoleteQuestionStoragePathsOnUpdate,
   isStudentBreakUnlocked,
   joinStudentFullName,
   normalizeAdminRole,
+  normalizeClassPrimaryLevels,
   normalizeHotspotStoragePath,
+  normalizeStudentDeleteIds,
+  normalizeStudentRank,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
   resolveBreakStateAtTime,
+  resolveClassPrimaryLevels,
   resolveStudentNameParts,
   resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
@@ -682,7 +689,12 @@ export async function deleteSchoolOnSupabase(
 
 export async function createClassOnSupabase(
   client: SupabaseClient,
-  input: { schoolId: string; name: string; grade: string }
+  input: {
+    schoolId: string;
+    name: string;
+    grade: string;
+    primaryLevels?: IC3Level[];
+  }
 ): Promise<SchoolClass> {
   const { data: schoolRow, error: sErr } = await client
     .from('schools')
@@ -693,14 +705,26 @@ export async function createClassOnSupabase(
   if (!schoolRow) {
     throw new SupabaseStoreError(404, 'Trường học không tồn tại.');
   }
+  const primaryLevels = normalizeClassPrimaryLevels(
+    input.primaryLevels,
+    input.grade
+  );
   const cls: SchoolClass = {
     id: makeId('class'),
     schoolId: input.schoolId,
     name: input.name.trim(),
     grade: input.grade.trim(),
+    primaryLevels,
     createdAt: new Date().toISOString(),
   };
-  const { error } = await client.from('classes').insert(mapClassToRow(cls));
+  const fullRow = mapClassToRow(cls);
+  const { error } = await client.from('classes').insert(fullRow);
+  if (error && isMissingColumnError(error)) {
+    const { primary_levels: _pl, ...legacyRow } = fullRow;
+    const { error: legacyErr } = await client.from('classes').insert(legacyRow);
+    assertNoError(legacyErr, 'Lỗi tạo lớp học trên Supabase');
+    return cls;
+  }
   assertNoError(error, 'Lỗi tạo lớp học trên Supabase');
   return cls;
 }
@@ -760,14 +784,20 @@ export async function batchCreateClassesOnSupabase(
       schoolId,
       name,
       grade,
+      primaryLevels: getDefaultLevelsForClassGrade(grade),
       createdAt: new Date().toISOString(),
     });
   }
 
   if (created.length > 0) {
-    const { error: insErr } = await client
-      .from('classes')
-      .insert(created.map(mapClassToRow));
+    const fullRows = created.map(mapClassToRow);
+    const { error: insErr } = await client.from('classes').insert(fullRows);
+    if (insErr && isMissingColumnError(insErr)) {
+      const legacyRows = fullRows.map(({ primary_levels: _pl, ...rest }) => rest);
+      const { error: legacyErr } = await client.from('classes').insert(legacyRows);
+      assertNoError(legacyErr, 'Lỗi nhập hàng loạt lớp học lên Supabase');
+      return { created, skipped };
+    }
     assertNoError(insErr, 'Lỗi nhập hàng loạt lớp học lên Supabase');
   }
 
@@ -777,7 +807,7 @@ export async function batchCreateClassesOnSupabase(
 export async function updateClassOnSupabase(
   client: SupabaseClient,
   id: string,
-  input: { name?: string; grade?: string }
+  input: { name?: string; grade?: string; primaryLevels?: IC3Level[] }
 ): Promise<SchoolClass> {
   const { data: existing, error: fetchErr } = await client
     .from('classes')
@@ -789,15 +819,43 @@ export async function updateClassOnSupabase(
     throw new SupabaseStoreError(404, 'Không tìm thấy lớp.');
   }
   const current = mapClassRowToDomain(existing as Record<string, unknown>);
+  const nextGrade = input.grade?.trim() || current.grade;
+  const nextPrimaryLevels =
+    input.primaryLevels !== undefined
+      ? normalizeClassPrimaryLevels(input.primaryLevels, nextGrade)
+      : resolveClassPrimaryLevels({ ...current, grade: nextGrade });
+
   const next: SchoolClass = {
     ...current,
     name: input.name?.trim() || current.name,
-    grade: input.grade?.trim() || current.grade,
+    grade: nextGrade,
+    primaryLevels: nextPrimaryLevels,
   };
+
   const { error: updErr } = await client
     .from('classes')
-    .update({ name: next.name, grade: next.grade })
+    .update({
+      name: next.name,
+      grade: next.grade,
+      primary_levels: nextPrimaryLevels,
+    })
     .eq('id', id);
+
+  if (updErr && isMissingColumnError(updErr)) {
+    if (input.primaryLevels !== undefined) {
+      throw new SupabaseStoreError(
+        400,
+        'Bảng classes trên Supabase chưa có cột primary_levels. Vui lòng chạy lại kịch bản SQL trong mục Kết nối Supabase.'
+      );
+    }
+    const { error: legacyErr } = await client
+      .from('classes')
+      .update({ name: next.name, grade: next.grade })
+      .eq('id', id);
+    assertNoError(legacyErr, 'Lỗi cập nhật lớp học trên Supabase');
+    return next;
+  }
+
   assertNoError(updErr, 'Lỗi cập nhật lớp học trên Supabase');
   return next;
 }
@@ -819,6 +877,7 @@ export async function createStudentOnSupabase(
     fullName?: string;
     studentCode: string;
     alwaysBreakReady?: boolean;
+    studentRank?: StudentRank | null;
   }
 ): Promise<StudentProfile> {
   const { data: clsRow, error: clsErr } = await client
@@ -864,13 +923,20 @@ export async function createStudentOnSupabase(
     passwordHash: normalizeVietnamesePassword(nameParts.fullName),
     isCustomPassword: false,
     alwaysBreakReady: Boolean(input.alwaysBreakReady),
+    studentRank: normalizeStudentRank(input.studentRank),
     createdAt: new Date().toISOString(),
   };
 
   const fullRow = mapStudentToRow(student);
   const { error: insErr } = await client.from('students').insert(fullRow);
   if (insErr && isMissingColumnError(insErr)) {
-    const { last_name: _ln, first_name: _fn, ...legacyRow } = fullRow;
+    if (student.studentRank === 'D') {
+      throw new SupabaseStoreError(
+        400,
+        'Bảng students trên Supabase chưa có cột student_rank. Vui lòng chạy lại kịch bản SQL trong mục Kết nối Supabase.'
+      );
+    }
+    const { last_name: _ln, first_name: _fn, student_rank: _sr, ...legacyRow } = fullRow;
     const { error: legacyErr } = await client.from('students').insert(legacyRow);
     assertNoError(legacyErr, 'Lỗi thêm học sinh lên Supabase');
     return student;
@@ -946,6 +1012,7 @@ export async function batchCreateStudentsOnSupabase(
       passwordHash: normalizeVietnamesePassword(nameParts.fullName),
       isCustomPassword: false,
       alwaysBreakReady: false,
+      studentRank: null,
       createdAt: new Date().toISOString(),
     });
   }
@@ -955,7 +1022,7 @@ export async function batchCreateStudentsOnSupabase(
     const { error: insErr } = await client.from('students').insert(mappedRows);
     if (insErr && isMissingColumnError(insErr)) {
       const legacyRows = mappedRows.map(
-        ({ last_name: _ln, first_name: _fn, ...rest }) => rest
+        ({ last_name: _ln, first_name: _fn, student_rank: _sr, ...rest }) => rest
       );
       const { error: legacyErr } = await client
         .from('students')
@@ -978,6 +1045,7 @@ export async function updateStudentOnSupabase(
     fullName?: string;
     studentCode?: string;
     alwaysBreakReady?: boolean;
+    studentRank?: StudentRank | null;
   }
 ): Promise<StudentProfile> {
   const { data: existing, error: fetchErr } = await client
@@ -1022,6 +1090,9 @@ export async function updateStudentOnSupabase(
   if (typeof input.alwaysBreakReady === 'boolean') {
     student.alwaysBreakReady = input.alwaysBreakReady;
   }
+  if (input.studentRank !== undefined) {
+    student.studentRank = normalizeStudentRank(input.studentRank);
+  }
 
   const updatePayload = {
     last_name: student.lastName,
@@ -1030,13 +1101,21 @@ export async function updateStudentOnSupabase(
     student_code: student.studentCode,
     password_hash: student.passwordHash,
     always_break_ready: student.alwaysBreakReady,
+    student_rank: student.studentRank ?? null,
   };
   const { error: updErr } = await client
     .from('students')
     .update(updatePayload)
     .eq('id', id);
   if (updErr && isMissingColumnError(updErr)) {
-    const { last_name: _ln, first_name: _fn, ...legacyUpdate } = updatePayload;
+    if (input.studentRank !== undefined) {
+      throw new SupabaseStoreError(
+        400,
+        'Bảng students trên Supabase chưa có cột student_rank. Vui lòng chạy lại kịch bản SQL trong mục Kết nối Supabase.'
+      );
+    }
+    const { last_name: _ln, first_name: _fn, student_rank: _sr, ...legacyUpdate } =
+      updatePayload;
     const { error: legacyErr } = await client
       .from('students')
       .update(legacyUpdate)
@@ -1048,12 +1127,89 @@ export async function updateStudentOnSupabase(
   return student;
 }
 
+export async function syncClassStudentRanksOnSupabase(
+  client: SupabaseClient,
+  classId: string,
+  entries: Array<{ studentId: string; studentRank: StudentRank | null }>
+): Promise<number> {
+  const { data: clsRow, error: clsErr } = await client
+    .from('classes')
+    .select('id')
+    .eq('id', classId)
+    .maybeSingle();
+  assertNoError(clsErr, 'Lỗi kiểm tra lớp học trên Supabase');
+  if (!clsRow) {
+    throw new SupabaseStoreError(404, 'Không tìm thấy lớp học.');
+  }
+
+  const { data: classStudents, error: stErr } = await client
+    .from('students')
+    .select('id')
+    .eq('class_id', classId);
+  assertNoError(stErr, 'Lỗi đọc danh sách học sinh lớp trên Supabase');
+
+  const classStudentIdSet = new Set(
+    (classStudents ?? []).map((r) => String(r.id ?? '')).filter(Boolean)
+  );
+  for (const entry of entries) {
+    if (!classStudentIdSet.has(entry.studentId)) {
+      throw new SupabaseStoreError(
+        400,
+        `Học sinh ${entry.studentId} không thuộc lớp ${classId}.`
+      );
+    }
+  }
+
+  await Promise.all(
+    entries.map(async (entry) => {
+      const { error } = await client
+        .from('students')
+        .update({ student_rank: normalizeStudentRank(entry.studentRank) })
+        .eq('id', entry.studentId)
+        .eq('class_id', classId);
+      if (error && isMissingColumnError(error)) {
+        throw new SupabaseStoreError(
+          400,
+          'Bảng students trên Supabase chưa có cột student_rank. Vui lòng chạy lại kịch bản SQL trong mục Kết nối Supabase.'
+        );
+      }
+      assertNoError(error, 'Lỗi lưu xếp loại học sinh lên Supabase');
+    })
+  );
+
+  return entries.length;
+}
+
 export async function deleteStudentOnSupabase(
   client: SupabaseClient,
   id: string
 ): Promise<void> {
   const { error } = await client.from('students').delete().eq('id', id);
   assertNoError(error, 'Lỗi xóa học sinh trên Supabase');
+}
+
+export async function batchDeleteStudentsOnSupabase(
+  client: SupabaseClient,
+  ids: string[]
+): Promise<number> {
+  const normalizedIds = normalizeStudentDeleteIds(ids);
+  if (normalizedIds.length === 0) return 0;
+
+  let deletedCount = 0;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < normalizedIds.length; i += CHUNK_SIZE) {
+    const chunk = normalizedIds.slice(i, i + CHUNK_SIZE);
+    const { data, error } = await client
+      .from('students')
+      .delete()
+      .in('id', chunk)
+      .select('id');
+    assertNoError(error, 'Lỗi xóa nhiều học sinh trên Supabase');
+    if (Array.isArray(data)) {
+      deletedCount += data.length;
+    }
+  }
+  return deletedCount;
 }
 
 export async function resetStudentPasswordOnSupabase(
@@ -4116,15 +4272,33 @@ export async function seedDatabaseToSupabase(
     assertNoError(error, 'Lỗi seed schools');
   }
   if (payload.classes.length > 0) {
-    const { error } = await client
+    let { error } = await client
       .from('classes')
       .upsert(payload.classes, { onConflict: 'id' });
+    if (isMissingColumnError(error)) {
+      const legacyClasses = payload.classes.map(
+        ({ primary_levels: _pl, ...rest }) => rest
+      );
+      const retry = await client
+        .from('classes')
+        .upsert(legacyClasses, { onConflict: 'id' });
+      error = retry.error;
+    }
     assertNoError(error, 'Lỗi seed classes');
   }
   if (payload.students.length > 0) {
-    const { error } = await client
+    let { error } = await client
       .from('students')
       .upsert(payload.students, { onConflict: 'id' });
+    if (isMissingColumnError(error)) {
+      const legacyStudents = payload.students.map(
+        ({ student_rank: _sr, ...rest }) => rest
+      );
+      const retry = await client
+        .from('students')
+        .upsert(legacyStudents, { onConflict: 'id' });
+      error = retry.error;
+    }
     assertNoError(error, 'Lỗi seed students');
   }
 

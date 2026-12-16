@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildAdminTeachersSupabasePayload,
   buildAutoTaskTitle,
+  buildClassStudentGradebookReport,
   buildClassSubmissionExportRows,
   buildCombinedQuestionSetAutoTitle,
   buildExplanationInsertHtml,
+  buildGradebookClipboardText,
   buildHotspotTargetFromPoints,
   buildQuestionBankExportPackage,
   buildQuestionBankSupabasePayload,
@@ -18,6 +20,8 @@ import {
   calculateIC3Score,
   canBatchToggleKnowledgeParts,
   canDeleteOrDemoteMaster,
+  classifyStudentGradeRank,
+  computeClassPersistedStudentRanks,
   collectHotspotStoragePathsToDelete,
   compareVietnameseStudentNames,
   composeExplanationContent,
@@ -26,6 +30,7 @@ import {
   computeBreakUnlockState,
   computeResetBreakState,
   convertClipboardHtmlToExplanation,
+  convertSubmissionToScale10,
   diffRemovedExplanationStorageUrls,
   evaluateTaskCompletion,
   extractExplanationImageUrls,
@@ -56,10 +61,15 @@ import {
   generateNextStudentCode,
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
+  getActiveModuleLevelOptions,
+  getActiveModuleLevels,
   getActiveModulesForTasks,
   getActiveQuestionSetFilterOptions,
   getActiveQuestionSetsForTasks,
   getCategoriesForModuleWithVirtuals,
+  getClassPrimaryActivePartColumns,
+  getDefaultActiveLevelsForClassGrade,
+  getDefaultLevelsForClassGrade,
   getCombineCandidatePartsByLevel,
   getCategoryAggregateQuestionsSorted,
   getDefaultInstructionForQuestionType,
@@ -97,7 +107,10 @@ import {
   normalizeAdminRole,
   normalizeHotspotStoragePath,
   normalizeHotspotTargets,
+  normalizeClassPrimaryLevels,
   normalizeSchoolClassGrade,
+  normalizeStudentDeleteIds,
+  normalizeStudentRank,
   normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
@@ -116,6 +129,7 @@ import {
   rankBattleParticipants,
   removeClassTaskAtIndex,
   removeExplanationImageUrl,
+  removeStudentsAndRelatedRecords,
   removeSubmissionsByIds,
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
@@ -5337,5 +5351,618 @@ test('orderClassTasksNewestFirst places newest tasks first while preserving rawI
   );
 });
 
+test('getDefaultLevelsForClassGrade, normalizeClassPrimaryLevels, convertSubmissionToScale10, and classifyStudentGradeRank follow new gradebook rules', () => {
+  assert.deepEqual(getDefaultLevelsForClassGrade('Khối 6'), ['LV1']);
+  assert.deepEqual(getDefaultLevelsForClassGrade('Khối 7'), ['LV2']);
+  assert.deepEqual(getDefaultLevelsForClassGrade('Khối 8'), ['LV3']);
+  assert.deepEqual(getDefaultLevelsForClassGrade('Khối 9'), ['LV3']);
+  assert.deepEqual(getDefaultLevelsForClassGrade('6'), ['LV1']);
+  assert.deepEqual(getDefaultLevelsForClassGrade('9'), ['LV3']);
 
+  assert.deepEqual(normalizeClassPrimaryLevels(['LV3', 'LV1', 'LV3'], 'Khối 6'), ['LV1', 'LV3']);
+  assert.deepEqual(normalizeClassPrimaryLevels([], 'Khối 7'), ['LV2']);
+  assert.deepEqual(normalizeClassPrimaryLevels(undefined, 'Khối 9'), ['LV3']);
 
+  // Active module level options reflect enabled Question Bank modules only
+  const mixedModules: IC3ModuleRecord[] = [
+    {
+      id: 'm1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản (LV1)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'm2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'Ứng dụng chủ chốt (LV2)',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'm3',
+      code: 'living_online',
+      level: 'LV3',
+      title: 'Cuộc sống trực tuyến (LV3)',
+      description: '',
+      orderIndex: 3,
+      isEnabled: true,
+    },
+    {
+      id: 'm4',
+      code: 'module_4',
+      level: 'LV4',
+      title: 'Chuyên đề mở rộng (LV4)',
+      description: '',
+      orderIndex: 4,
+      isEnabled: true,
+    },
+  ];
+  assert.deepEqual(getActiveModuleLevels(mixedModules), ['LV1', 'LV3', 'LV4']);
+  assert.deepEqual(
+    getActiveModuleLevelOptions(mixedModules).map((o) => o.title),
+    ['Máy tính căn bản (LV1)', 'Cuộc sống trực tuyến (LV3)', 'Chuyên đề mở rộng (LV4)']
+  );
+  // Khối 7 defaults to LV2, which is disabled -> falls back to first active module (LV1)
+  assert.deepEqual(getDefaultActiveLevelsForClassGrade('Khối 7', mixedModules), ['LV1']);
+  assert.deepEqual(getDefaultActiveLevelsForClassGrade('Khối 8', mixedModules), ['LV3']);
+  // All modules disabled -> []
+  assert.deepEqual(
+    getActiveModuleLevels(mixedModules.map((m) => ({ ...m, isEnabled: false }))),
+    []
+  );
+  // Empty unseeded modules -> fallback to canonical LV1..LV3
+  assert.deepEqual(getActiveModuleLevels([]), ['LV1', 'LV2', 'LV3']);
+
+  assert.equal(convertSubmissionToScale10({ correctCount: 19, totalCount: 20, score: 190 }), 9.5);
+  assert.equal(convertSubmissionToScale10({ correctCount: 5, totalCount: 5, score: 50 }), 10);
+  assert.equal(convertSubmissionToScale10({ correctCount: 1, totalCount: 3, score: 10 }), 3.33);
+  assert.equal(convertSubmissionToScale10({ correctCount: 0, totalCount: 0, score: 0 }, 10), 0);
+  assert.equal(convertSubmissionToScale10({ correctCount: 3, totalCount: 0, score: 30 }, 10), 3);
+
+  assert.equal(classifyStudentGradeRank(10), 'A');
+  assert.equal(classifyStudentGradeRank(9), 'A');
+  assert.equal(classifyStudentGradeRank(8.99), 'B');
+  assert.equal(classifyStudentGradeRank(3), 'B');
+  assert.equal(classifyStudentGradeRank(2.99), 'C');
+  assert.equal(classifyStudentGradeRank(0), 'C');
+  assert.equal(classifyStudentGradeRank(null), 'none');
+  // Inclusive Rank D overrides score-based classification even with null or 10/10 score
+  assert.equal(classifyStudentGradeRank(null, 'D'), 'D');
+  assert.equal(classifyStudentGradeRank(10, 'D'), 'D');
+  assert.equal(classifyStudentGradeRank(1.5, 'D'), 'D');
+  // Non-D persisted values are recomputed from Diem Tong
+  assert.equal(classifyStudentGradeRank(9.2, 'C'), 'A');
+});
+
+test('buildClassStudentGradebookReport merges active parts across class primary levels, computes average correct count + scale-10 Diem Tong, and handles Rank D inclusive students', () => {
+  const mkStudent = (
+    id: string,
+    fullName: string,
+    code: string,
+    studentRank: StudentProfile['studentRank'] = null
+  ): StudentProfile => {
+    const idx = fullName.lastIndexOf(' ');
+    return {
+      id,
+      classId: 'c1',
+      lastName: idx > 0 ? fullName.slice(0, idx) : '',
+      firstName: idx > 0 ? fullName.slice(idx + 1) : fullName,
+      fullName,
+      studentCode: code,
+      passwordHash: '123456',
+      isCustomPassword: false,
+      alwaysBreakReady: false,
+      studentRank,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+  };
+
+  const students = [
+    mkStudent('st_an', 'Nguyễn Văn An', '6A1-01'),
+    mkStudent('st_binh', 'Trần Thị Bình', '6A1-02'),
+    mkStudent('st_chi', 'Lê Minh Chi', '6A1-03'),
+    mkStudent('st_dung', 'Phạm Gia Dũng', '6A1-04', 'D'),
+  ];
+
+  const modules: IC3ModuleRecord[] = [
+    {
+      id: 'mod_lv1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'LV1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'mod_lv2',
+      code: 'key_applications',
+      level: 'LV2',
+      title: 'LV2',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+    {
+      id: 'mod_lv3',
+      code: 'living_online',
+      level: 'LV3',
+      title: 'LV3',
+      description: '',
+      orderIndex: 3,
+      isEnabled: true,
+    },
+  ];
+
+  const knowledgeCategories: KnowledgeCategoryRecord[] = [
+    {
+      id: 'cat_lv1_ot',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Ôn tập',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'cat_lv2_gm',
+      module: 'key_applications',
+      code: 'GM',
+      title: 'GMetrix',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'cat_lv2_disabled',
+      module: 'key_applications',
+      code: 'OFFCAT',
+      title: 'Danh mục tắt',
+      description: '',
+      orderIndex: 2,
+      isEnabled: false,
+    },
+    {
+      id: 'cat_lv3_ot',
+      module: 'living_online',
+      code: 'OT',
+      title: 'Ôn tập',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const knowledgeParts: KnowledgePart[] = [
+    {
+      id: 'kp_lv1_ot1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT1',
+      title: 'Ôn tập 1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'kp_lv1_ot2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT2',
+      title: 'Ôn tập 2',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+    {
+      id: 'kp_lv1_off',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT3',
+      title: 'Ôn tập 3 (Đã tắt)',
+      description: '',
+      orderIndex: 3,
+      isEnabled: false,
+    },
+    {
+      id: 'kp_lv2_gm1',
+      module: 'key_applications',
+      level: 'LV2',
+      category: 'GM',
+      code: 'GM1',
+      title: 'GMetrix 1 (Chưa giao NV)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+    {
+      id: 'kp_lv2_offcat',
+      module: 'key_applications',
+      level: 'LV2',
+      category: 'OFFCAT',
+      code: 'GM9',
+      title: 'Thuộc danh mục tắt',
+      description: '',
+      orderIndex: 2,
+      isEnabled: true,
+    },
+    {
+      id: 'kp_lv3_ot1',
+      module: 'living_online',
+      level: 'LV3',
+      category: 'OT',
+      code: 'OT1',
+      title: 'LV3 Ôn tập 1 (Không thuộc Level lớp)',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+
+  const mkTask = (
+    id: string,
+    orderIndex: number,
+    level: 'LV1' | 'LV2' | 'LV3',
+    quizMode: 'practice' | 'exam',
+    category: string,
+    contentCode: string,
+    questionCount = 10
+  ): ClassTaskItem => ({
+    id,
+    classId: 'c1',
+    orderIndex,
+    title: `${level}-${contentCode} ${quizMode === 'exam' ? 'Thi thử' : 'Luyện'} #${orderIndex}`,
+    description: '',
+    level,
+    category,
+    contentCode,
+    moduleFilter:
+      level === 'LV1'
+        ? 'computing_fundamentals'
+        : level === 'LV2'
+          ? 'key_applications'
+          : 'living_online',
+    quizMode,
+    questionIds: Array.from({ length: questionCount }, (_, i) => `q_${id}_${i}`),
+    estimatedMinutes: 15,
+    requiredAttempts: 1,
+    minScore: 70,
+  });
+
+  const tasks: ClassTaskItem[] = [
+    mkTask('t_ot1_1_old', 1, 'LV1', 'exam', 'OT', 'OT1', 10),
+    mkTask('t_ot1_2', 2, 'LV1', 'exam', 'OT', 'OT1', 10),
+    mkTask('t_ot1_3', 3, 'LV1', 'exam', 'OT', 'OT1', 10),
+    mkTask('t_ot1_4', 4, 'LV1', 'exam', 'OT', 'OT1', 20),
+    mkTask('t_ot1_5', 5, 'LV1', 'exam', 'OT', 'OT1', 10),
+    mkTask('t_ot1_6_new', 6, 'LV1', 'exam', 'OT', 'OT1', 10),
+    mkTask('t_ot1_prac', 7, 'LV1', 'practice', 'OT', 'OT1', 10),
+    mkTask('t_ot2_1', 8, 'LV1', 'exam', 'OT', 'OT2', 10),
+    // Composite / aggregate / non-primary-level tasks must not become gradebook columns
+    mkTask('t_combined', 9, 'LV1', 'exam', 'OT', 'OT1+OT2', 10),
+    mkTask('t_aggregate', 10, 'LV1', 'exam', 'Tổng hợp', 'OT1+OT2', 10),
+    mkTask('t_lv3_outside', 11, 'LV3', 'exam', 'OT', 'OT1', 10),
+  ];
+
+  const mkSub = (
+    id: string,
+    studentId: string,
+    taskId: string,
+    correctCount: number,
+    totalCount: number,
+    attemptNumber = 1
+  ): AdminTaskStatRecord => ({
+    id,
+    studentId,
+    studentName: studentId,
+    studentCode: studentId,
+    schoolId: 'sch1',
+    classId: 'c1',
+    taskId,
+    taskTitle: taskId,
+    score: correctCount * 10,
+    correctCount,
+    totalCount,
+    durationSeconds: 60,
+    completedAt: `2026-12-14T0${attemptNumber}:00:00.000Z`,
+    attemptNumber,
+    requiredAttempts: 1,
+    minScore: 70,
+    metMinScore: correctCount / totalCount >= 0.7,
+  });
+
+  const submissions: AdminTaskStatRecord[] = [
+    mkSub('s1', 'st_an', 't_ot1_2', 4, 10, 1),
+    mkSub('s2', 'st_an', 't_ot1_2', 10, 10, 2),
+    mkSub('s3', 'st_an', 't_ot1_3', 10, 10, 1),
+    mkSub('s4', 'st_an', 't_ot1_4', 19, 20, 1),
+    mkSub('s5', 'st_an', 't_ot1_5', 10, 10, 1),
+    mkSub('s6', 'st_an', 't_ot1_6_new', 10, 10, 1),
+    mkSub('s_prac', 'st_an', 't_ot1_prac', 0, 10, 1),
+    mkSub('s_old', 'st_an', 't_ot1_1_old', 0, 10, 1),
+    mkSub('s_ot2_an', 'st_an', 't_ot2_1', 9, 10, 1),
+    mkSub('s_comb', 'st_an', 't_combined', 1, 10, 1),
+    mkSub('s_lv3', 'st_an', 't_lv3_outside', 1, 10, 1),
+    mkSub('s7', 'st_binh', 't_ot1_6_new', 9, 10, 1),
+    mkSub('s8', 'st_binh', 't_ot1_5', 8, 10, 1),
+    mkSub('s9', 'st_binh', 't_ot1_1_old', 1, 10, 1),
+    // Inclusive student Dung submitted low score, still stays Rank D
+    mkSub('s_dung', 'st_dung', 't_ot1_6_new', 2, 10, 1),
+  ];
+
+  // Multi-level class: LV1 + LV2 -> merges active LV1-OT1, LV1-OT2, LV2-GM1 (even with 0 exam tasks)
+  const cols = getClassPrimaryActivePartColumns({
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+  });
+  assert.deepEqual(
+    cols.map((c) => ({
+      columnCode: c.columnCode,
+      total: c.totalExamTaskCount,
+      recentIds: c.recentTasks.map((t) => t.id),
+    })),
+    [
+      {
+        columnCode: 'LV1-OT1',
+        total: 6,
+        recentIds: ['t_ot1_6_new', 't_ot1_5', 't_ot1_4', 't_ot1_3', 't_ot1_2'],
+      },
+      {
+        columnCode: 'LV1-OT2',
+        total: 1,
+        recentIds: ['t_ot2_1'],
+      },
+      {
+        columnCode: 'LV2-GM1',
+        total: 0,
+        recentIds: [],
+      },
+    ]
+  );
+
+  // Drill down into LV1-OT1
+  const ot1IncludeZero = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    selectedPartKey: 'LV1::OT::OT1',
+    unattemptedMode: 'include_unattempted',
+  });
+  assert.equal(ot1IncludeZero.mode, 'part');
+  assert.equal(ot1IncludeZero.recentTasks.length, 5);
+  assert.deepEqual(
+    ot1IncludeZero.rows.map((r) => ({
+      id: r.studentId,
+      avgCorrect: r.averageCorrectCount,
+      diemTong: r.averageScale10,
+      rank: r.rank,
+      isInclusive: r.isInclusive,
+    })),
+    [
+      { id: 'st_an', avgCorrect: 11.8, diemTong: 9.9, rank: 'A', isInclusive: false },
+      { id: 'st_binh', avgCorrect: 3.4, diemTong: 3.4, rank: 'B', isInclusive: false },
+      { id: 'st_chi', avgCorrect: 0, diemTong: 0, rank: 'C', isInclusive: false },
+      { id: 'st_dung', avgCorrect: 0.4, diemTong: 0.4, rank: 'D', isInclusive: true },
+    ]
+  );
+
+  // Attempted only: Binh = (9+8)/2 = 8.5 -> Rank B (< 9), Chi -> null / 'none', Dung -> 2 / 'D'
+  const ot1AttemptedOnly = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    selectedPartKey: 'LV1::OT::OT1',
+    unattemptedMode: 'attempted_only',
+  });
+  assert.deepEqual(
+    ot1AttemptedOnly.rows.map((r) => ({
+      id: r.studentId,
+      avgCorrect: r.averageCorrectCount,
+      diemTong: r.averageScale10,
+      rank: r.rank,
+    })),
+    [
+      { id: 'st_an', avgCorrect: 11.8, diemTong: 9.9, rank: 'A' },
+      { id: 'st_binh', avgCorrect: 8.5, diemTong: 8.5, rank: 'B' },
+      { id: 'st_chi', avgCorrect: null, diemTong: null, rank: 'none' },
+      { id: 'st_dung', avgCorrect: 2, diemTong: 2, rank: 'D' },
+    ]
+  );
+
+  // All primary columns across LV1 + LV2:
+  // LV2-GM1 has 0 tasks => averageScale10 is null and skipped from Diem Tong denominator.
+  // An: (9.9 + 9.0) / 2 = 9.45 -> Rank A
+  // Binh: (3.4 + 0) / 2 = 1.7 -> Rank C
+  // Chi: (0 + 0) / 2 = 0 -> Rank C
+  // Dung: Rank D (excluded from classAverageScale10!)
+  const allCols = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    selectedPartKey: 'all',
+    unattemptedMode: 'include_unattempted',
+    sortBy: 'score_desc',
+  });
+  assert.equal(allCols.mode, 'all_parts');
+  assert.equal(allCols.partOptions.length, 3);
+  assert.deepEqual(
+    allCols.rows.map((r) => ({
+      id: r.studentId,
+      lv1Ot1: r.partCells[0].averageCorrectCount,
+      lv1Ot2: r.partCells[1].averageCorrectCount,
+      lv2Gm1: r.partCells[2].averageCorrectCount,
+      diemTong: r.averageScale10,
+      rank: r.rank,
+    })),
+    [
+      { id: 'st_an', lv1Ot1: 11.8, lv1Ot2: 9, lv2Gm1: null, diemTong: 9.45, rank: 'A' },
+      { id: 'st_binh', lv1Ot1: 3.4, lv1Ot2: 0, lv2Gm1: null, diemTong: 1.7, rank: 'C' },
+      { id: 'st_chi', lv1Ot1: 0, lv1Ot2: 0, lv2Gm1: null, diemTong: 0, rank: 'C' },
+      { id: 'st_dung', lv1Ot1: 0.4, lv1Ot2: 0, lv2Gm1: null, diemTong: 0.2, rank: 'D' },
+    ]
+  );
+  // Class average excludes Rank D (0.2): (9.45 + 1.7 + 0) / 3 = 3.72
+  assert.equal(allCols.summary.rankACount, 1);
+  assert.equal(allCols.summary.rankBCount, 0);
+  assert.equal(allCols.summary.rankCCount, 2);
+  assert.equal(allCols.summary.rankDCount, 1);
+  assert.equal(allCols.summary.classAverageScale10, 3.72);
+
+  // Sync payload preserves Rank D and computes A/C for others
+  const persistedEntries = computeClassPersistedStudentRanks({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    unattemptedMode: 'include_unattempted',
+  });
+  assert.deepEqual(persistedEntries, [
+    { studentId: 'st_an', studentRank: 'A' },
+    { studentId: 'st_binh', studentRank: 'C' },
+    { studentId: 'st_chi', studentRank: 'C' },
+    { studentId: 'st_dung', studentRank: 'D' },
+  ]);
+
+  // Vertical Excel clipboard export tests (single column & all columns TSV)
+  const copyTotal = buildGradebookClipboardText(
+    allCols,
+    { type: 'total_score' },
+    'include_unattempted'
+  );
+  assert.equal(copyTotal.rowCount, 4);
+  assert.equal(copyTotal.columnCount, 1);
+  assert.equal(copyTotal.text, '9.45\n1.7\n0\n0.2');
+
+  const copyRank = buildGradebookClipboardText(
+    allCols,
+    { type: 'rank' },
+    'include_unattempted'
+  );
+  assert.equal(copyRank.text, 'A\nC\nC\nD');
+
+  const copyPartOt1 = buildGradebookClipboardText(
+    allCols,
+    { type: 'part', partKey: 'LV1::OT::OT1' },
+    'include_unattempted'
+  );
+  assert.equal(copyPartOt1.label, 'LV1-OT1');
+  assert.equal(copyPartOt1.text, '11.8\n3.4\n0\n0.4');
+
+  // Column with 0 assigned tasks produces blank cells so Excel keeps numeric alignment
+  const copyEmptyPart = buildGradebookClipboardText(
+    allCols,
+    { type: 'part', partKey: 'LV2::GM::GM1' },
+    'include_unattempted'
+  );
+  assert.equal(copyEmptyPart.text, '\n\n\n');
+
+  const copyAllMulti = buildGradebookClipboardText(
+    allCols,
+    { type: 'all_scores_and_rank' },
+    'include_unattempted'
+  );
+  assert.equal(copyAllMulti.rowCount, 4);
+  assert.equal(copyAllMulti.columnCount, 5); // LV1-OT1, LV1-OT2, LV2-GM1, Diem Tong, Xep loai
+  assert.equal(
+    copyAllMulti.text,
+    [
+      '11.8\t9\t\t9.45\tA',
+      '3.4\t0\t\t1.7\tC',
+      '0\t0\t\t0\tC',
+      '0.4\t0\t\t0.2\tD',
+    ].join('\n')
+  );
+
+  // Drill-down ('part') mode with attempted_only preserves empty cells for unattempted tasks
+  const copyPartAttempted = buildGradebookClipboardText(
+    ot1AttemptedOnly,
+    { type: 'all_scores_and_rank' },
+    'attempted_only'
+  );
+  assert.equal(copyPartAttempted.rowCount, 4);
+  assert.equal(copyPartAttempted.columnCount, 8); // 5 NV + TB dung + Diem Tong + Xep loai
+  const attemptedLines = copyPartAttempted.text.split('\n');
+  assert.equal(attemptedLines[0], '10\t10\t19\t10\t10\t11.8\t9.9\tA');
+  assert.equal(attemptedLines[2], '\t\t\t\t\t\t\t'); // Chi unattempted -> blank cells
+  assert.equal(attemptedLines[3], '2\t\t\t\t\t2\t2\tD');
+});
+
+test('normalizeStudentDeleteIds and removeStudentsAndRelatedRecords remove selected students and cascade submissions/break states cleanly', () => {
+  assert.deepEqual(normalizeStudentDeleteIds(null), []);
+  assert.deepEqual(
+    normalizeStudentDeleteIds([' st_1 ', '', 'st_2', 'st_1', 123, null, undefined]),
+    ['st_1', 'st_2', '123']
+  );
+
+  const initial = {
+    students: [
+      { id: 'st_1', fullName: 'Nguyễn An' },
+      { id: 'st_2', fullName: 'Trần Bình' },
+      { id: 'st_3', fullName: 'Lê Chi' },
+    ],
+    submissions: [
+      { id: 'sub_1', studentId: 'st_1' },
+      { id: 'sub_2', studentId: 'st_2' },
+      { id: 'sub_3', studentId: 'st_3' },
+    ],
+    breakStates: [
+      { studentId: 'st_1', unlockedUntil: '2026-01-01T00:00:00Z' },
+      { studentId: 'st_3', unlockedUntil: '2026-01-01T00:00:00Z' },
+    ],
+  };
+
+  const unchanged = removeStudentsAndRelatedRecords(initial, []);
+  assert.equal(unchanged.deletedCount, 0);
+  assert.equal(unchanged.students.length, 3);
+  assert.equal(unchanged.submissions.length, 3);
+
+  const result = removeStudentsAndRelatedRecords(initial, ['st_1', 'st_2', 'missing']);
+  assert.equal(result.deletedCount, 2);
+  assert.deepEqual(
+    result.students.map((s) => s.id),
+    ['st_3']
+  );
+  assert.deepEqual(
+    result.submissions.map((s) => s.id),
+    ['sub_3']
+  );
+  assert.deepEqual(
+    result.breakStates.map((b) => b.studentId),
+    ['st_3']
+  );
+});

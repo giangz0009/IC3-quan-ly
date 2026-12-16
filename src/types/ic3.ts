@@ -21,6 +21,7 @@ export type BattleRoomStatus = 'lobby' | 'playing' | 'finished';
 export type BreakStatus = 'locked' | 'active' | 'expired';
 export type AdminRole = 'teacher_lv1' | 'teacher_lv2' | 'master';
 export type TeacherAccountStatus = 'active' | 'locked';
+export type StudentRank = 'A' | 'B' | 'C' | 'D';
 
 export interface School {
   id: string;
@@ -34,6 +35,7 @@ export interface SchoolClass {
   schoolId: string;
   name: string;
   grade: string;
+  primaryLevels?: IC3Level[];
   createdAt: string;
 }
 
@@ -47,6 +49,7 @@ export interface StudentProfile {
   passwordHash: string;
   isCustomPassword: boolean;
   alwaysBreakReady: boolean;
+  studentRank?: StudentRank | null;
   createdAt: string;
 }
 

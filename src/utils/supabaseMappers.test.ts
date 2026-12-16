@@ -241,3 +241,56 @@ test('buildFullDatabaseSupabasePayload and mapSubmissionsFromRows preserve submi
   assert.equal(roundTripped[0].completedAt, '2026-12-10T08:30:00.000Z');
 });
 
+test('class primary_levels and student_rank round-trip cleanly and fall back safely on legacy rows', () => {
+  const seed = createSeedDatabase();
+  const customClass = {
+    ...seed.classes[0],
+    grade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'] as Array<'LV1' | 'LV2' | 'LV3'>,
+  };
+  const customStudent = {
+    ...seed.students[0],
+    studentRank: 'D' as const,
+  };
+  const payload = buildFullDatabaseSupabasePayload({
+    ...seed,
+    classes: [customClass],
+    students: [customStudent],
+  });
+
+  assert.deepEqual(payload.classes[0].primary_levels, ['LV1', 'LV2']);
+  assert.equal(payload.students[0].student_rank, 'D');
+
+  const mappedClass = mapClassRowToDomain(
+    payload.classes[0] as unknown as Record<string, unknown>
+  );
+  assert.deepEqual(mappedClass.primaryLevels, ['LV1', 'LV2']);
+
+  const mappedStudent = mapStudentRowToDomain(
+    payload.students[0] as unknown as Record<string, unknown>
+  );
+  assert.equal(mappedStudent.studentRank, 'D');
+
+  // Legacy rows without primary_levels or student_rank
+  const legacyClass = mapClassRowToDomain({
+    id: 'cls_legacy',
+    school_id: seed.schools[0].id,
+    name: '8A9',
+    grade: 'Khối 8',
+    created_at: '2026-12-01T00:00:00.000Z',
+  });
+  assert.deepEqual(legacyClass.primaryLevels, ['LV3']);
+
+  const legacyStudent = mapStudentRowToDomain({
+    id: 'st_legacy',
+    class_id: 'cls_legacy',
+    full_name: 'Trần Văn Nam',
+    student_code: '8A9-01',
+    password_hash: 'tranvannam',
+    is_custom_password: false,
+    always_break_ready: false,
+    created_at: '2026-12-01T00:00:00.000Z',
+  });
+  assert.equal(legacyStudent.studentRank, null);
+});
+

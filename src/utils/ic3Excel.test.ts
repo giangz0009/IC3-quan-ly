@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import type { Question } from '../types/ic3';
 import {
+  buildClassStudentGradebookReport,
   buildQuestionBankExportPackage,
   buildStudentTaskBestSubmissions,
   gradeQuestion,
 } from './ic3Rules';
 import {
+  buildClassStudentGradebookExcelBuffer,
   buildClassSubmissionHistoryExcelBuffer,
   buildClassesExcelBuffer,
   buildClassesSampleExcelBuffer,
@@ -558,6 +560,154 @@ test('Student-task best score Excel export generates DiemCaoNhatTheoNV and Thong
   assert.equal(sheet[2][8], 0);
   assert.equal(sheet[2][14], 'Chưa làm');
 });
+
+test('Class student gradebook Excel export generates BangDiem_XepLoai with multi-level columns, Diem Tong scale 10, and A/B/C/D ranks', () => {
+  const report = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV3'],
+    students: [
+      {
+        id: 'st_a',
+        classId: 'c1',
+        lastName: 'Đỗ Gia',
+        firstName: 'Huy',
+        fullName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        passwordHash: 'dogiahuy',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        studentRank: null,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      {
+        id: 'st_b',
+        classId: 'c1',
+        lastName: 'Trần Minh',
+        firstName: 'Thư',
+        fullName: 'Trần Minh Thư',
+        studentCode: '6A1-02',
+        passwordHash: 'tranminhthu',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        studentRank: null,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      {
+        id: 'st_d',
+        classId: 'c1',
+        lastName: 'Lê Hoàng',
+        firstName: 'Vũ',
+        fullName: 'Lê Hoàng Vũ',
+        studentCode: '6A1-03',
+        passwordHash: 'lehoangvu',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        studentRank: 'D',
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+    ],
+    knowledgeParts: [
+      {
+        id: 'kp_lv1_gm1',
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'GM',
+        code: 'GM1',
+        title: 'GMetrix 1',
+        description: '',
+        orderIndex: 1,
+        isEnabled: true,
+      },
+      {
+        id: 'kp_lv3_ot1',
+        module: 'living_online',
+        level: 'LV3',
+        category: 'OT',
+        code: 'OT1',
+        title: 'Ôn tập 1',
+        description: '',
+        orderIndex: 1,
+        isEnabled: true,
+      },
+    ],
+    tasks: [
+      {
+        id: 'task_exam_1',
+        classId: 'c1',
+        orderIndex: 1,
+        title: 'OT1 Thi thử 1',
+        description: '',
+        level: 'LV3',
+        category: 'OT',
+        contentCode: 'OT1',
+        moduleFilter: 'living_online',
+        quizMode: 'exam',
+        questionIds: Array.from({ length: 20 }, (_, idx) => `q${idx + 1}`),
+        estimatedMinutes: 15,
+        requiredAttempts: 1,
+        minScore: 70,
+      },
+    ],
+    submissions: [
+      {
+        id: 'sub_1',
+        studentId: 'st_a',
+        studentName: 'Đỗ Gia Huy',
+        studentCode: '6A1-01',
+        schoolId: 'sch1',
+        classId: 'c1',
+        taskId: 'task_exam_1',
+        taskTitle: 'OT1 Thi thử 1',
+        score: 90,
+        correctCount: 18,
+        totalCount: 20,
+        durationSeconds: 95,
+        completedAt: '2026-12-13T02:15:00.000Z',
+        attemptNumber: 1,
+        requiredAttempts: 1,
+        minScore: 70,
+        metMinScore: true,
+      },
+    ],
+    selectedPartKey: 'all',
+    unattemptedMode: 'include_unattempted',
+  });
+
+  const bytes = buildClassStudentGradebookExcelBuffer({
+    report,
+    unattemptedMode: 'include_unattempted',
+    className: '6A1',
+    schoolName: 'THCS Nguyễn Du',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+
+  const wb = readTabularExcelWorkbookBuffer(bytes, ['bangdiemxeploai']);
+  assert.deepEqual(wb.sheetNames, ['BangDiem_XepLoai', 'ThongTinLoc']);
+  const sheet = wb.sheets['BangDiem_XepLoai'];
+  assert.equal(sheet.length, 4);
+  assert.equal(sheet[0][6], 'LV1-GM1 (TB câu đúng · Chưa giao NV)');
+  assert.equal(sheet[0][7], 'LV3-OT1 (TB câu đúng / 1 NV)');
+  assert.equal(sheet[0][9], 'Điểm Tổng (Thang 10)');
+  assert.equal(sheet[0][10], 'Xếp loại');
+
+  // Sorted Vietnamese alpha: Huy -> Thư -> Vũ
+  assert.equal(sheet[1][4], 'Đỗ Gia Huy');
+  assert.equal(sheet[1][6], '—'); // LV1-GM1 has 0 assigned tasks
+  assert.equal(sheet[1][7], 18); // LV3-OT1 avg correct count
+  assert.equal(sheet[1][9], 9); // Diem Tong scale 10
+  assert.equal(sheet[1][10], 'A');
+
+  assert.equal(sheet[2][4], 'Trần Minh Thư');
+  assert.equal(sheet[2][7], 0);
+  assert.equal(sheet[2][9], 0);
+  assert.equal(sheet[2][10], 'C');
+
+  assert.equal(sheet[3][4], 'Lê Hoàng Vũ');
+  assert.equal(sheet[3][9], 0);
+  assert.equal(sheet[3][10], 'D (Hoà nhập)');
+});
+
 
 
 

@@ -357,7 +357,11 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
   assert.equal(schoolRes.status, 201);
   const schoolId = schoolRes.data.id;
 
-  const classRes = await apiFetch<{ id: string; schoolId: string }>(
+  const classRes = await apiFetch<{
+    id: string;
+    schoolId: string;
+    primaryLevels: string[];
+  }>(
     '/api/classes',
     {
       method: 'POST',
@@ -366,10 +370,39 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
     }
   );
   assert.equal(classRes.status, 201);
+  assert.deepEqual(classRes.data.primaryLevels, ['LV1']);
   const classId = classRes.data.id;
 
+  // Reject empty or invalid primaryLevels on class update
+  const badLevelsRes = await apiFetch<{ error: string }>(
+    `/api/classes/${classId}`,
+    {
+      method: 'PUT',
+      token: lv2Token,
+      body: { primaryLevels: [] },
+    }
+  );
+  assert.equal(badLevelsRes.status, 400);
+
+  // Update class primaryLevels to multi-level ['LV1', 'LV2']
+  const multiLevelClassRes = await apiFetch<{
+    id: string;
+    primaryLevels: string[];
+  }>(`/api/classes/${classId}`, {
+    method: 'PUT',
+    token: lv2Token,
+    body: { primaryLevels: ['LV2', 'LV1'] },
+  });
+  assert.equal(multiLevelClassRes.status, 200);
+  assert.deepEqual(multiLevelClassRes.data.primaryLevels, ['LV1', 'LV2']);
+
   const batchClassRes = await apiFetch<{
-    created: Array<{ id: string; name: string; grade: string }>;
+    created: Array<{
+      id: string;
+      name: string;
+      grade: string;
+      primaryLevels: string[];
+    }>;
     skipped: string[];
   }>('/api/classes/batch', {
     method: 'POST',
@@ -380,14 +413,19 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
         { name: '6A9', grade: 'Khối 6' }, // duplicate
         { name: '7A5', grade: '7' },
         { name: '8A2', grade: '' },
+        { name: '9A1', grade: 'Khối 9' },
       ],
     },
   });
   assert.equal(batchClassRes.status, 201);
   assert.deepEqual(batchClassRes.data.skipped, ['6A9']);
-  assert.equal(batchClassRes.data.created.length, 2);
+  assert.equal(batchClassRes.data.created.length, 3);
   assert.equal(batchClassRes.data.created[0].grade, 'Khối 7');
+  assert.deepEqual(batchClassRes.data.created[0].primaryLevels, ['LV2']);
   assert.equal(batchClassRes.data.created[1].grade, 'Khối 8');
+  assert.deepEqual(batchClassRes.data.created[1].primaryLevels, ['LV3']);
+  assert.equal(batchClassRes.data.created[2].grade, 'Khối 9');
+  assert.deepEqual(batchClassRes.data.created[2].primaryLevels, ['LV3']);
 
   const singleStudentRes = await apiFetch<{
     id: string;
@@ -396,6 +434,7 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
     fullName: string;
     studentCode: string;
     passwordHash: string;
+    studentRank: string | null;
   }>('/api/students', {
     method: 'POST',
     token: lv2Token,
@@ -411,6 +450,30 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
   assert.equal(singleStudentRes.data.firstName, 'Long');
   assert.equal(singleStudentRes.data.fullName, 'Hoàng Đức Long');
   assert.equal(singleStudentRes.data.passwordHash, 'hoangduclong');
+  assert.equal(singleStudentRes.data.studentRank, null);
+
+  // Reject invalid studentRank
+  const invalidRankRes = await apiFetch<{ error: string }>(
+    `/api/students/${singleStudentRes.data.id}`,
+    {
+      method: 'PUT',
+      token: lv2Token,
+      body: { studentRank: 'Z' },
+    }
+  );
+  assert.equal(invalidRankRes.status, 400);
+
+  // Set inclusive Rank D then clear back to null
+  const markRankDRes = await apiFetch<{
+    id: string;
+    studentRank: string | null;
+  }>(`/api/students/${singleStudentRes.data.id}`, {
+    method: 'PUT',
+    token: lv2Token,
+    body: { studentRank: 'D' },
+  });
+  assert.equal(markRankDRes.status, 200);
+  assert.equal(markRankDRes.data.studentRank, 'D');
 
   const updatedStudentRes = await apiFetch<{
     id: string;
@@ -418,12 +481,14 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
     firstName: string;
     fullName: string;
     passwordHash: string;
+    studentRank: string | null;
   }>(`/api/students/${singleStudentRes.data.id}`, {
     method: 'PUT',
     token: lv2Token,
     body: {
       lastName: 'Hoàng Minh',
       firstName: 'Khôi',
+      studentRank: null,
     },
   });
   assert.equal(updatedStudentRes.status, 200);
@@ -431,6 +496,54 @@ test('Schools -> Classes -> Students full CRUD & cascade delete (authorized for 
   assert.equal(updatedStudentRes.data.firstName, 'Khôi');
   assert.equal(updatedStudentRes.data.fullName, 'Hoàng Minh Khôi');
   assert.equal(updatedStudentRes.data.passwordHash, 'hoangminhkhoi');
+  assert.equal(updatedStudentRes.data.studentRank, null);
+
+  // Bulk sync student ranks endpoint: LV1 forbidden, foreign student rejected, LV2 succeeds
+  const lv1SyncRes = await apiFetch<{ error: string }>(
+    `/api/classes/${classId}/sync-student-ranks`,
+    {
+      method: 'POST',
+      token: lv1Token,
+      body: {
+        entries: [{ studentId: singleStudentRes.data.id, studentRank: 'A' }],
+      },
+    }
+  );
+  assert.equal(lv1SyncRes.status, 403);
+
+  const foreignSyncRes = await apiFetch<{ error: string }>(
+    `/api/classes/${classId}/sync-student-ranks`,
+    {
+      method: 'POST',
+      token: lv2Token,
+      body: {
+        entries: [{ studentId: 'st_not_in_class', studentRank: 'A' }],
+      },
+    }
+  );
+  assert.equal(foreignSyncRes.status, 400);
+
+  const okSyncRes = await apiFetch<{ ok: boolean; updatedCount: number }>(
+    `/api/classes/${classId}/sync-student-ranks`,
+    {
+      method: 'POST',
+      token: lv2Token,
+      body: {
+        entries: [{ studentId: singleStudentRes.data.id, studentRank: 'A' }],
+      },
+    }
+  );
+  assert.equal(okSyncRes.status, 200);
+  assert.equal(okSyncRes.data.ok, true);
+  assert.equal(okSyncRes.data.updatedCount, 1);
+
+  const dbAfterSync = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const syncedStudent = dbAfterSync.data.students.find(
+    (s) => s.id === singleStudentRes.data.id
+  );
+  assert.equal(syncedStudent?.studentRank, 'A');
 
   const batchRes = await apiFetch<{
     created: Array<{
@@ -2647,6 +2760,90 @@ test('DELETE /api/submissions/:id and POST /api/submissions/batch-delete enforce
   assert.equal(remainingIds.has(sub1.data.id), false);
   assert.equal(remainingIds.has(sub2.data.id), false);
   assert.equal(remainingIds.has(sub3.data.id), false);
+});
+
+test('POST /api/students/batch-delete enforces RBAC, deletes multiple students, and cascades submissions', async () => {
+  const boot0 = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(boot0.status, 200);
+  const targetClass = boot0.data.classes[0];
+  assert.ok(targetClass);
+
+  const batchCreate = await apiFetch<{
+    created: Array<{ id: string; fullName: string; studentCode: string }>;
+  }>('/api/students/batch', {
+    method: 'POST',
+    token: lv2Token,
+    body: {
+      classId: targetClass.id,
+      rows: [
+        { lastName: 'Phạm Minh', firstName: 'Tâm' },
+        { lastName: 'Đinh Thị', firstName: 'Hương' },
+        { lastName: 'Vũ Gia', firstName: 'Khang' },
+      ],
+    },
+  });
+  assert.equal(batchCreate.status, 201);
+  assert.equal(batchCreate.data.created.length, 3);
+  const [st1, st2, st3] = batchCreate.data.created;
+
+  const task = boot0.data.classTaskConfigs.find(
+    (c) => c.classId === targetClass.id
+  )?.tasks[0];
+  if (task) {
+    const subRes = await apiFetch<{ id: string }>('/api/submissions', {
+      method: 'POST',
+      token: lv2Token,
+      body: {
+        studentId: st1.id,
+        taskId: task.id,
+        correctCount: 3,
+        totalCount: 5,
+        durationSeconds: 40,
+      },
+    });
+    assert.equal(subRes.status, 201);
+  }
+
+  const lv1BatchDel = await apiFetch('/api/students/batch-delete', {
+    method: 'POST',
+    token: lv1Token,
+    body: { ids: [st1.id, st2.id] },
+  });
+  assert.equal(lv1BatchDel.status, 403);
+
+  const emptyBatchDel = await apiFetch('/api/students/batch-delete', {
+    method: 'POST',
+    token: lv2Token,
+    body: { ids: [] },
+  });
+  assert.equal(emptyBatchDel.status, 400);
+
+  const delRes = await apiFetch<{ ok: boolean; deletedCount: number }>(
+    '/api/students/batch-delete',
+    {
+      method: 'POST',
+      token: lv2Token,
+      body: { ids: [st1.id, st2.id, st1.id, 'nonexistent_student'] },
+    }
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(delRes.data.ok, true);
+  assert.equal(delRes.data.deletedCount, 2);
+
+  const bootAfter = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(bootAfter.status, 200);
+  const studentIdsAfter = new Set(bootAfter.data.students.map((s) => s.id));
+  assert.equal(studentIdsAfter.has(st1.id), false);
+  assert.equal(studentIdsAfter.has(st2.id), false);
+  assert.equal(studentIdsAfter.has(st3.id), true);
+  assert.equal(
+    bootAfter.data.submissions.some((s) => s.studentId === st1.id || s.studentId === st2.id),
+    false
+  );
 });
 
 

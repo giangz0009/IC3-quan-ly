@@ -22,24 +22,30 @@ import {
 } from 'lucide-react';
 import type {
   AdminDatabase,
+  IC3Level,
   School,
   SchoolClass,
   StudentProfile,
+  StudentRank,
 } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  CANONICAL_IC3_LEVELS,
   filterClassesByGradeAndQuery,
   filterSchools,
   filterStudentsByStatusAndQuery,
   formatClassesToCsv,
   formatStudentsToCsv,
+  getDefaultLevelsForClassGrade,
   getTeacherPermissions,
   getVisibleSelectionState,
   joinStudentFullName,
+  normalizeClassPrimaryLevels,
   normalizeVietnamesePassword,
   parseClassesCsv,
   parseStudentsCsv,
   pruneSelectedStudentIds,
+  resolveClassPrimaryLevels,
   resolveStudentNameParts,
   summarizeClassStudentStats,
   summarizeSchoolHierarchyStats,
@@ -106,6 +112,7 @@ type ConfirmAction =
   | { type: 'delete_school'; school: School; classCount: number; studentCount: number }
   | { type: 'delete_class'; schoolClass: SchoolClass; studentCount: number }
   | { type: 'delete_student'; student: StudentProfile }
+  | { type: 'delete_selected_students'; schoolClass: SchoolClass; students: StudentProfile[] }
   | { type: 'reset_class_passwords'; schoolClass: SchoolClass; studentCount: number }
   | { type: 'reset_selected_passwords'; schoolClass: SchoolClass; students: StudentProfile[] };
 
@@ -141,15 +148,32 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
 
   const [showClassModal, setShowClassModal] = useState(false);
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null);
-  const [classForm, setClassForm] = useState({ name: '', grade: 'Khối 6' });
+  const [classForm, setClassForm] = useState<{
+    name: string;
+    grade: string;
+    primaryLevels: IC3Level[];
+    levelsCustomized: boolean;
+  }>({
+    name: '',
+    grade: 'Khối 6',
+    primaryLevels: ['LV1'],
+    levelsCustomized: false,
+  });
 
   const [showStudentModal, setShowStudentModal] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
-  const [studentForm, setStudentForm] = useState({
+  const [studentForm, setStudentForm] = useState<{
+    lastName: string;
+    firstName: string;
+    studentCode: string;
+    alwaysBreakReady: boolean;
+    studentRank: StudentRank | null;
+  }>({
     lastName: '',
     firstName: '',
     studentCode: '',
     alwaysBreakReady: false,
+    studentRank: null,
   });
 
   // Class Import / Export state
@@ -436,15 +460,49 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   function openCreateClassModal() {
     if (!permissions.canManageClassesAndStudents || !activeSchool) return;
     setEditingClass(null);
-    setClassForm({ name: '', grade: 'Khối 6' });
+    setClassForm({
+      name: '',
+      grade: 'Khối 6',
+      primaryLevels: getDefaultLevelsForClassGrade('Khối 6'),
+      levelsCustomized: false,
+    });
     setShowClassModal(true);
   }
 
   function openEditClassModal(cls: SchoolClass) {
     if (!permissions.canManageClassesAndStudents) return;
+    const resolvedLevels = resolveClassPrimaryLevels(cls);
+    const defaultLevels = getDefaultLevelsForClassGrade(cls.grade);
+    const isCustomized =
+      resolvedLevels.length !== defaultLevels.length ||
+      resolvedLevels.some((lv, idx) => lv !== defaultLevels[idx]);
     setEditingClass(cls);
-    setClassForm({ name: cls.name, grade: cls.grade });
+    setClassForm({
+      name: cls.name,
+      grade: cls.grade,
+      primaryLevels: resolvedLevels,
+      levelsCustomized: isCustomized,
+    });
     setShowClassModal(true);
+  }
+
+  function toggleClassFormPrimaryLevel(level: IC3Level) {
+    setClassForm((prev) => {
+      const exists = prev.primaryLevels.includes(level);
+      if (exists) {
+        if (prev.primaryLevels.length <= 1) return prev;
+        const nextLevels = normalizeClassPrimaryLevels(
+          prev.primaryLevels.filter((lv) => lv !== level),
+          prev.grade
+        );
+        return { ...prev, primaryLevels: nextLevels, levelsCustomized: true };
+      }
+      const nextLevels = normalizeClassPrimaryLevels(
+        [...prev.primaryLevels, level],
+        prev.grade
+      );
+      return { ...prev, primaryLevels: nextLevels, levelsCustomized: true };
+    });
   }
 
   async function handleSaveClass(e: React.FormEvent) {
@@ -453,22 +511,46 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
     if (!activeSchool && !editingClass) return;
     setBusy(true);
     try {
+      const payloadLevels = normalizeClassPrimaryLevels(
+        classForm.primaryLevels,
+        classForm.grade
+      );
       if (editingClass) {
-        const updated = await api.updateClass(editingClass.id, classForm);
-        await onRefresh();
-        setShowClassModal(false);
-        setEditingClass(null);
-        setClassForm({ name: '', grade: 'Khối 6' });
-        onNotify(`Đã cập nhật lớp ${updated.name}.`);
-      } else if (activeSchool) {
-        const created = await api.createClass({
-          schoolId: activeSchool.id,
-          ...classForm,
+        const updated = await api.updateClass(editingClass.id, {
+          name: classForm.name,
+          grade: classForm.grade,
+          primaryLevels: payloadLevels,
         });
         await onRefresh();
         setShowClassModal(false);
-        setClassForm({ name: '', grade: 'Khối 6' });
-        onNotify(`Đã thêm lớp ${created.name}.`);
+        setEditingClass(null);
+        setClassForm({
+          name: '',
+          grade: 'Khối 6',
+          primaryLevels: ['LV1'],
+          levelsCustomized: false,
+        });
+        onNotify(
+          `Đã cập nhật lớp ${updated.name} (Level: ${resolveClassPrimaryLevels(updated).join(', ')}).`
+        );
+      } else if (activeSchool) {
+        const created = await api.createClass({
+          schoolId: activeSchool.id,
+          name: classForm.name,
+          grade: classForm.grade,
+          primaryLevels: payloadLevels,
+        });
+        await onRefresh();
+        setShowClassModal(false);
+        setClassForm({
+          name: '',
+          grade: 'Khối 6',
+          primaryLevels: ['LV1'],
+          levelsCustomized: false,
+        });
+        onNotify(
+          `Đã thêm lớp ${created.name} (Level: ${resolveClassPrimaryLevels(created).join(', ')}).`
+        );
       }
     } catch (err) {
       onNotify(
@@ -487,7 +569,13 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
   function openCreateStudentModal() {
     if (!permissions.canManageClassesAndStudents || !activeClass) return;
     setEditingStudent(null);
-    setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
+    setStudentForm({
+      lastName: '',
+      firstName: '',
+      studentCode: '',
+      alwaysBreakReady: false,
+      studentRank: null,
+    });
     setShowStudentModal(true);
   }
 
@@ -500,6 +588,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       firstName: nameParts.firstName,
       studentCode: student.studentCode,
       alwaysBreakReady: Boolean(student.alwaysBreakReady),
+      studentRank: student.studentRank ?? null,
     });
     setShowStudentModal(true);
   }
@@ -525,11 +614,18 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
           fullName: nameParts.fullName,
           studentCode: studentForm.studentCode,
           alwaysBreakReady: studentForm.alwaysBreakReady,
+          studentRank: studentForm.studentRank,
         });
         await onRefresh();
         setShowStudentModal(false);
         setEditingStudent(null);
-        setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
+        setStudentForm({
+          lastName: '',
+          firstName: '',
+          studentCode: '',
+          alwaysBreakReady: false,
+          studentRank: null,
+        });
         onNotify(`Đã cập nhật thông tin học sinh ${updated.fullName}.`);
       } else if (activeClass) {
         const created = await api.createStudent({
@@ -539,10 +635,17 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
           fullName: nameParts.fullName,
           studentCode: studentForm.studentCode,
           alwaysBreakReady: studentForm.alwaysBreakReady,
+          studentRank: studentForm.studentRank,
         });
         await onRefresh();
         setShowStudentModal(false);
-        setStudentForm({ lastName: '', firstName: '', studentCode: '', alwaysBreakReady: false });
+        setStudentForm({
+          lastName: '',
+          firstName: '',
+          studentCode: '',
+          alwaysBreakReady: false,
+          studentRank: null,
+        });
         onNotify(
           `Đã thêm học sinh ${created.fullName} (mật khẩu mặc định: ${created.passwordHash}).`
         );
@@ -944,7 +1047,19 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
       } else if (confirmAction.type === 'delete_student') {
         await api.deleteStudent(confirmAction.student.id);
         await onRefresh();
+        setSelectedStudentIds((prev) =>
+          prev.filter((id) => id !== confirmAction.student.id)
+        );
         onNotify(`Đã xóa học sinh ${confirmAction.student.fullName}.`);
+      } else if (confirmAction.type === 'delete_selected_students') {
+        const targetIds = confirmAction.students.map((s) => s.id);
+        const res = await api.batchDeleteStudents(targetIds);
+        await onRefresh();
+        const targetSet = new Set(targetIds);
+        setSelectedStudentIds((prev) => prev.filter((id) => !targetSet.has(id)));
+        onNotify(
+          `Đã xóa ${res.deletedCount} học sinh đã chọn khỏi lớp ${confirmAction.schoolClass.name}.`
+        );
       } else if (confirmAction.type === 'reset_class_passwords') {
         const res = await api.resetClassPasswords(confirmAction.schoolClass.id);
         await onRefresh();
@@ -1446,7 +1561,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
-                          {cls.grade}
+                          {cls.grade} · {resolveClassPrimaryLevels(cls).join(' + ')}
                         </span>
                         <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
                           {stats.studentCount} học sinh
@@ -1523,7 +1638,11 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {activeSchool.name} · {activeClass.grade} · Lớp{' '}
+                {activeSchool.name} · {activeClass.grade} · Level chính:{' '}
+                <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                  {resolveClassPrimaryLevels(activeClass).join(' + ')}
+                </span>{' '}
+                · Lớp{' '}
                 <span className="font-semibold text-blue-600 dark:text-blue-400">
                   {activeClass.name}
                 </span>{' '}
@@ -1603,6 +1722,25 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                       : 'Reset mật khẩu cả lớp'}
                   </span>
                 </button>
+
+                {selectedStudentsInClass.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="batch-delete-students-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      setConfirmAction({
+                        type: 'delete_selected_students',
+                        schoolClass: activeClass,
+                        students: selectedStudentsInClass,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa đã chọn ({selectedStudentsInClass.length})</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1633,6 +1771,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
               <option value="default_pw">Dùng mật khẩu mặc định</option>
               <option value="custom_pw">Đã tự đổi mật khẩu</option>
               <option value="break_ready">Đang bật giải lao demo</option>
+              <option value="inclusive_d">Học sinh hoà nhập (Loại D)</option>
             </select>
           </div>
 
@@ -1736,7 +1875,15 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                             {nameParts.lastName || '—'}
                           </td>
                           <td className="py-2.5 pr-4 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            {nameParts.firstName || '—'}
+                            <span>{nameParts.firstName || '—'}</span>
+                            {st.studentRank === 'D' && (
+                              <span
+                                title="Học sinh hoà nhập (Loại D — không đánh giá xếp loại dựa trên Điểm Tổng)"
+                                className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950/60 text-violet-800 dark:text-violet-300 font-mono text-[10px] font-semibold"
+                              >
+                                Loại D · Hoà nhập
+                              </span>
+                            )}
                           </td>
                           <td className="py-2.5 pr-4 text-xs whitespace-nowrap">
                             {st.isCustomPassword ? (
@@ -2049,9 +2196,16 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 <select
                   id="class-grade"
                   value={classForm.grade}
-                  onChange={(e) =>
-                    setClassForm({ ...classForm, grade: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextGrade = e.target.value;
+                    setClassForm((prev) => ({
+                      ...prev,
+                      grade: nextGrade,
+                      primaryLevels: prev.levelsCustomized
+                        ? prev.primaryLevels
+                        : getDefaultLevelsForClassGrade(nextGrade),
+                    }));
+                  }}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 >
                   <option value="Khối 6">Khối 6</option>
@@ -2059,6 +2213,55 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                   <option value="Khối 8">Khối 8</option>
                   <option value="Khối 9">Khối 9</option>
                 </select>
+              </div>
+              <div className="space-y-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Cấp độ Module (Level) học chính
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setClassForm((prev) => ({
+                        ...prev,
+                        primaryLevels: getDefaultLevelsForClassGrade(prev.grade),
+                        levelsCustomized: false,
+                      }))
+                    }
+                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Mặc định theo khối
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {CANONICAL_IC3_LEVELS.map((lv) => {
+                    const checked = classForm.primaryLevels.includes(lv);
+                    const disableUncheck = checked && classForm.primaryLevels.length <= 1;
+                    return (
+                      <label
+                        key={lv}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                        } ${disableUncheck ? 'opacity-80' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disableUncheck}
+                          onChange={() => toggleClassFormPrimaryLevel(lv)}
+                          aria-label={`Chọn Level chính ${lv}`}
+                          className="accent-blue-600"
+                        />
+                        <span>{lv}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Mặc định: Khối 6 → LV1 · Khối 7 → LV2 · Khối 8/9 → LV3. Có thể chọn đồng thời 2 hoặc 3 Level để gộp cột điểm trong bảng Quản lý điểm &amp; Xếp loại.
+                </p>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -2219,6 +2422,28 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                   }
                 />
                 <span>Bật cờ always_break_ready (tài khoản kiểm thử giải lao)</span>
+              </label>
+
+              <label className="flex items-start gap-2 p-3 rounded-lg bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/70 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={studentForm.studentRank === 'D'}
+                  onChange={(e) =>
+                    setStudentForm({
+                      ...studentForm,
+                      studentRank: e.target.checked ? 'D' : null,
+                    })
+                  }
+                  className="mt-0.5 accent-violet-600"
+                />
+                <span>
+                  <span className="font-semibold text-violet-800 dark:text-violet-300">
+                    Học sinh hoà nhập (Xếp loại D)
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Giáo viên chỉ định thủ công; học sinh hoà nhập không đánh giá xếp loại A/B/C dựa trên Điểm Tổng.
+                  </span>
+                </span>
               </label>
 
               <div className="flex justify-end gap-2 pt-2">
@@ -3065,6 +3290,8 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                       'Xác nhận xóa Lớp học'}
                     {confirmAction.type === 'delete_student' &&
                       'Xác nhận xóa Học sinh'}
+                    {confirmAction.type === 'delete_selected_students' &&
+                      'Xác nhận xóa nhiều Học sinh'}
                     {confirmAction.type === 'reset_class_passwords' &&
                       'Xác nhận Reset mật khẩu cả lớp'}
                     {confirmAction.type === 'reset_selected_passwords' &&
@@ -3112,6 +3339,29 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                           {confirmAction.student.studentCode}
                         </span>
                         ) khỏi lớp?
+                      </>
+                    )}
+                    {confirmAction.type === 'delete_selected_students' && (
+                      <>
+                        Bạn có chắc chắn muốn xóa{' '}
+                        <strong className="tabular-nums text-slate-900 dark:text-white">
+                          {confirmAction.students.length} học sinh
+                        </strong>{' '}
+                        đã chọn khỏi{' '}
+                        <strong className="text-slate-900 dark:text-white">
+                          Lớp {confirmAction.schoolClass.name}
+                        </strong>
+                        ? Toàn bộ kết quả làm bài và dữ liệu giải lao của các học sinh này sẽ bị xóa vĩnh viễn:{' '}
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {confirmAction.students
+                            .slice(0, 5)
+                            .map((s) => `${s.fullName} (${s.studentCode})`)
+                            .join(', ')}
+                          {confirmAction.students.length > 5
+                            ? ` và ${confirmAction.students.length - 5} học sinh khác`
+                            : ''}
+                          .
+                        </span>
                       </>
                     )}
                     {confirmAction.type === 'reset_class_passwords' && (
@@ -3165,6 +3415,7 @@ export const SchoolsStudentsView: React.FC<SchoolsStudentsViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-testid="schools-confirm-action-btn"
                   disabled={busy}
                   onClick={handleExecuteConfirmAction}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-white disabled:opacity-50 cursor-pointer ${

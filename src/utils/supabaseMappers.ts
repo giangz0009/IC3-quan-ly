@@ -31,7 +31,10 @@ import {
   buildQuestionBankSupabasePayload,
   getDefaultInstructionForQuestionType,
   normalizeAdminRole,
+  normalizeClassPrimaryLevels,
+  normalizeStudentRank,
   normalizeTeacherStatus,
+  resolveClassPrimaryLevels,
   resolveStudentNameParts,
 } from './ic3Rules.js';
 
@@ -96,11 +99,13 @@ export function mapSchoolToRow(school: School) {
 }
 
 export function mapClassRowToDomain(row: Record<string, unknown>): SchoolClass {
+  const grade = String(row.grade ?? '');
   return {
     id: String(row.id),
     schoolId: String(row.school_id ?? ''),
     name: String(row.name ?? ''),
-    grade: String(row.grade ?? ''),
+    grade,
+    primaryLevels: normalizeClassPrimaryLevels(row.primary_levels, grade),
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -111,6 +116,7 @@ export function mapClassToRow(cls: SchoolClass) {
     school_id: cls.schoolId,
     name: cls.name,
     grade: cls.grade,
+    primary_levels: resolveClassPrimaryLevels(cls),
     created_at: cls.createdAt,
   };
 }
@@ -131,6 +137,7 @@ export function mapStudentRowToDomain(row: Record<string, unknown>): StudentProf
     passwordHash: String(row.password_hash ?? ''),
     isCustomPassword: Boolean(row.is_custom_password),
     alwaysBreakReady: Boolean(row.always_break_ready),
+    studentRank: normalizeStudentRank(row.student_rank),
     createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }
@@ -147,6 +154,7 @@ export function mapStudentToRow(st: StudentProfile) {
     password_hash: st.passwordHash,
     is_custom_password: st.isCustomPassword,
     always_break_ready: st.alwaysBreakReady,
+    student_rank: normalizeStudentRank(st.studentRank),
     created_at: st.createdAt,
   };
 }

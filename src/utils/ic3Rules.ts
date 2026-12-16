@@ -22,6 +22,7 @@ import {
   type SchoolClass,
   type StudentBreakState,
   type StudentProfile,
+  type StudentRank,
   type TeacherAccountStatus,
 } from '../types/ic3.js';
 
@@ -2472,7 +2473,8 @@ export type StudentStatusFilter =
   | 'all'
   | 'default_pw'
   | 'custom_pw'
-  | 'break_ready';
+  | 'break_ready'
+  | 'inclusive_d';
 
 export function filterStudentsByStatusAndQuery(
   students: StudentProfile[],
@@ -2484,6 +2486,9 @@ export function filterStudentsByStatusAndQuery(
     if (statusFilter === 'default_pw' && st.isCustomPassword) return false;
     if (statusFilter === 'custom_pw' && !st.isCustomPassword) return false;
     if (statusFilter === 'break_ready' && !st.alwaysBreakReady) return false;
+    if (statusFilter === 'inclusive_d' && normalizeStudentRank(st.studentRank) !== 'D') {
+      return false;
+    }
     const nameParts = resolveStudentNameParts(st);
     if (
       q &&
@@ -4958,7 +4963,7 @@ export type BestTaskSubmissionStatusFilter =
   | 'fail'
   | 'unattempted';
 
-export type SubmissionViewMode = 'attempts' | 'best_per_task';
+export type SubmissionViewMode = 'attempts' | 'best_per_task' | 'exam_average';
 
 export type SubmissionSortBy =
   | 'newest'
@@ -7909,3 +7914,1026 @@ export function buildCombinedQuestionSetAutoTitle(params: {
   });
 }
 
+export const CANONICAL_IC3_LEVELS: readonly IC3Level[] = ['LV1', 'LV2', 'LV3'];
+
+export interface ActiveModuleLevelOption {
+  level: IC3Level;
+  title: string;
+  moduleCode: string;
+  orderIndex: number;
+}
+
+/**
+ * Lấy danh sách Level học chính dựa trên các Module đang được bật (active) trong Ngân hàng câu hỏi.
+ * Nếu danh sách modules chưa được khởi tạo (mảng rỗng), fallback về danh sách chuẩn LV1, LV2, LV3.
+ * Nếu đã có danh sách modules nhưng tất cả đang tắt, trả về [] để phản ánh đúng trạng thái.
+ */
+export function getActiveModuleLevelOptions(
+  modules: IC3ModuleRecord[] = []
+): ActiveModuleLevelOption[] {
+  if (modules.length === 0) {
+    return CANONICAL_IC3_LEVELS.map((lv, idx) => ({
+      level: lv,
+      title: lv,
+      moduleCode: lv,
+      orderIndex: idx + 1,
+    }));
+  }
+
+  const activeModules = [...modules]
+    .filter((mod) => isIC3ModuleEnabled(mod))
+    .sort((a, b) => {
+      const orderDiff = (a.orderIndex ?? 999) - (b.orderIndex ?? 999);
+      if (orderDiff !== 0) return orderDiff;
+      const lvA = (a.level || defaultLevelForModule(a.code)).trim().toUpperCase();
+      const lvB = (b.level || defaultLevelForModule(b.code)).trim().toUpperCase();
+      return lvA.localeCompare(lvB, 'en', { numeric: true, sensitivity: 'base' });
+    });
+
+  const seenLevels = new Set<string>();
+  const options: ActiveModuleLevelOption[] = [];
+
+  for (const mod of activeModules) {
+    const rawLevel = (mod.level || defaultLevelForModule(mod.code))
+      .trim()
+      .toUpperCase();
+    if (!rawLevel || !/^LV[1-9]\d*$/.test(rawLevel) || seenLevels.has(rawLevel)) {
+      continue;
+    }
+    seenLevels.add(rawLevel);
+    options.push({
+      level: rawLevel,
+      title: mod.title?.trim() || MODULE_LABELS[mod.code] || rawLevel,
+      moduleCode: mod.code,
+      orderIndex: mod.orderIndex ?? options.length + 1,
+    });
+  }
+
+  return options;
+}
+
+export function getActiveModuleLevels(
+  modules: IC3ModuleRecord[] = []
+): IC3Level[] {
+  return getActiveModuleLevelOptions(modules).map((opt) => opt.level);
+}
+
+/**
+ * Xác định cấp độ Module (Level) học chính mặc định theo Khối lớp:
+ * - Khối 6 -> LV1
+ * - Khối 7 -> LV2
+ * - Khối 8 -> LV3
+ * - Khối 9 -> LV3 (tạm mặc định vì đa số trường không học IC3 ở khối 9)
+ */
+export function getDefaultLevelsForClassGrade(grade: string): IC3Level[] {
+  const normalized = normalizeSchoolClassGrade(grade, '');
+  const match = normalized.match(/\d+/);
+  const gradeNum = match ? Number(match[0]) : 6;
+  if (gradeNum === 7) return ['LV2'];
+  if (gradeNum === 8 || gradeNum === 9) return ['LV3'];
+  return ['LV1'];
+}
+
+/**
+ * Xác định Level mặc định theo Khối lớp nhưng giới hạn trong các Module đang active.
+ * Nếu Level mặc định của khối đang tắt, tự fallback về Module active đầu tiên (hoặc [] nếu không có Module active).
+ */
+export function getDefaultActiveLevelsForClassGrade(
+  grade: string,
+  modules: IC3ModuleRecord[] = []
+): IC3Level[] {
+  const activeLevels = getActiveModuleLevels(modules);
+  if (activeLevels.length === 0) return [];
+  const activeSet = new Set(activeLevels);
+  const canonicalDefaults = getDefaultLevelsForClassGrade(grade).filter((lv) =>
+    activeSet.has(lv)
+  );
+  if (canonicalDefaults.length > 0) return canonicalDefaults;
+  return [activeLevels[0]];
+}
+
+/**
+ * Chuẩn hóa danh sách Level học chính của lớp (hỗ trợ chọn 1 hoặc đồng thời nhiều Level như LV1, LV2, LV3).
+ * Luôn trả về ít nhất 1 Level hợp lệ (tự fallback theo Khối nếu rỗng).
+ */
+export function normalizeClassPrimaryLevels(
+  rawLevels: unknown,
+  fallbackGrade?: string
+): IC3Level[] {
+  const rawList: unknown[] = Array.isArray(rawLevels)
+    ? rawLevels
+    : typeof rawLevels === 'string'
+      ? rawLevels.split(/[,\s;]+/)
+      : [];
+
+  const seen = new Set<string>();
+  const cleaned: IC3Level[] = [];
+  for (const item of rawList) {
+    const val = String(item ?? '').trim().toUpperCase();
+    if (!val || !/^LV[1-9]\d*$/.test(val) || seen.has(val)) continue;
+    seen.add(val);
+    cleaned.push(val);
+  }
+
+  if (cleaned.length === 0) {
+    return getDefaultLevelsForClassGrade(fallbackGrade ?? '');
+  }
+
+  return cleaned.sort((a, b) =>
+    a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' })
+  );
+}
+
+export function resolveClassPrimaryLevels(
+  cls?: Pick<SchoolClass, 'grade' | 'primaryLevels'> | null
+): IC3Level[] {
+  if (!cls) return ['LV1'];
+  return normalizeClassPrimaryLevels(cls.primaryLevels, cls.grade);
+}
+
+/**
+ * Chuẩn hóa giá trị xếp loại học sinh lưu trong CSDL ('A' | 'B' | 'C' | 'D' | null).
+ */
+export function normalizeStudentRank(raw: unknown): StudentRank | null {
+  if (raw === null || raw === undefined) return null;
+  const upper = String(raw).trim().toUpperCase();
+  if (upper === 'A' || upper === 'B' || upper === 'C' || upper === 'D') {
+    return upper;
+  }
+  return null;
+}
+
+export function isValidStudentRankInput(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim().toUpperCase();
+  return trimmed === '' || trimmed === 'A' || trimmed === 'B' || trimmed === 'C' || trimmed === 'D';
+}
+
+export type GradebookUnattemptedMode = 'include_unattempted' | 'attempted_only';
+
+export type StudentGradeRank = StudentRank | 'none';
+
+export interface ClassPrimaryPartColumn {
+  partKey: string;
+  columnCode: string;
+  level: IC3Level;
+  category: KnowledgeCategory;
+  contentCode: string;
+  partTitle: string;
+  label: string;
+  totalExamTaskCount: number;
+  recentTasks: ClassTaskItem[];
+}
+
+export interface StudentGradebookTaskCell {
+  taskId: string;
+  taskTitle: string;
+  taskQuestionCount: number;
+  hasSubmitted: boolean;
+  attemptCount: number;
+  bestScale10: number | null;
+  effectiveScale10: number | null;
+  bestCorrectCount: number | null;
+  effectiveCorrectCount: number | null;
+  bestTotalCount: number | null;
+  bestRawScore: number | null;
+  latestCompletedAt: string | null;
+}
+
+export interface StudentGradebookPartCell {
+  partKey: string;
+  columnCode: string;
+  contentCode: string;
+  level: IC3Level;
+  partLabel: string;
+  assignedCount: number;
+  attemptedCount: number;
+  averageCorrectCount: number | null;
+  averageScale10: number | null;
+  rank: StudentGradeRank;
+  taskCells: StudentGradebookTaskCell[];
+}
+
+export interface StudentGradebookRow {
+  studentId: string;
+  studentCode: string;
+  lastName: string;
+  firstName: string;
+  studentName: string;
+  classId: string;
+  persistedRank: StudentRank | null;
+  isInclusive: boolean;
+  assignedTaskCount: number;
+  attemptedTaskCount: number;
+  taskCells: StudentGradebookTaskCell[];
+  partCells: StudentGradebookPartCell[];
+  averageCorrectCount: number | null;
+  averageScale10: number | null;
+  rank: StudentGradeRank;
+}
+
+export interface ClassGradebookSummary {
+  studentCount: number;
+  filteredStudentCount: number;
+  activeColumnCount: number;
+  examTaskCountConsidered: number;
+  rankACount: number;
+  rankBCount: number;
+  rankCCount: number;
+  rankDCount: number;
+  unrankedCount: number;
+  classAverageScale10: number | null;
+}
+
+export interface ClassStudentGradebookReport {
+  mode: 'part' | 'all_parts';
+  classGrade: string;
+  primaryLevels: IC3Level[];
+  selectedPartKey: string;
+  selectedPartOption: ClassPrimaryPartColumn | null;
+  partOptions: ClassPrimaryPartColumn[];
+  recentTasks: ClassTaskItem[];
+  rows: StudentGradebookRow[];
+  summary: ClassGradebookSummary;
+}
+
+function roundScale10(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function isCompositeOrAggregatePartCode(category: string, code: string): boolean {
+  const catUpper = (category || '').trim().toUpperCase();
+  const codeUpper = (code || '').trim().toUpperCase();
+  if (!codeUpper) return true;
+  if (catUpper === 'TỔNG HỢP' || codeUpper === 'TỔNG HỢP') return true;
+  if (codeUpper.includes('+')) return true;
+  return false;
+}
+
+export function buildGradebookPartKey(
+  part: Pick<ClassTaskItem, 'level' | 'category' | 'contentCode'>
+): string {
+  const level = (part.level || 'LV1').trim().toUpperCase();
+  const category = (part.category || '').trim().toUpperCase();
+  const contentCode = (part.contentCode || category || 'KHAC').trim().toUpperCase();
+  return `${level}::${category}::${contentCode}`;
+}
+
+/**
+ * Quy đổi kết quả một lượt nộp bài sang thang điểm 10 (làm tròn 2 chữ số thập phân).
+ */
+export function convertSubmissionToScale10(
+  sub: Pick<AdminTaskStatRecord, 'correctCount' | 'totalCount' | 'score'>,
+  fallbackQuestionCount?: number
+): number {
+  const rawTotal =
+    typeof sub.totalCount === 'number' && Number.isFinite(sub.totalCount) && sub.totalCount > 0
+      ? sub.totalCount
+      : typeof fallbackQuestionCount === 'number' &&
+          Number.isFinite(fallbackQuestionCount) &&
+          fallbackQuestionCount > 0
+        ? fallbackQuestionCount
+        : 0;
+  if (rawTotal <= 0) return 0;
+
+  const rawCorrect =
+    typeof sub.correctCount === 'number' && Number.isFinite(sub.correctCount)
+      ? Math.max(0, sub.correctCount)
+      : 0;
+  const scaled = Math.min(10, Math.max(0, (rawCorrect / rawTotal) * 10));
+  return roundScale10(scaled);
+}
+
+/**
+ * Xếp loại học sinh theo cơ chế 4 loại:
+ * - D: Học sinh hoà nhập (do GV chỉnh sửa thủ công, không đánh giá dựa trên Điểm Tổng)
+ * - A: Điểm Tổng >= 9.0
+ * - B: Điểm Tổng >= 3.0 và < 9.0
+ * - C: Điểm Tổng < 3.0
+ * - 'none': Chưa có dữ liệu điểm để xếp loại
+ */
+export function classifyStudentGradeRank(
+  averageScale10: number | null,
+  persistedRank?: StudentRank | null
+): StudentGradeRank {
+  if (persistedRank === 'D') {
+    return 'D';
+  }
+  if (averageScale10 === null || !Number.isFinite(averageScale10)) {
+    return 'none';
+  }
+  const normalized = roundScale10(averageScale10);
+  if (normalized >= 9) return 'A';
+  if (normalized >= 3) return 'B';
+  return 'C';
+}
+
+/**
+ * Lấy danh sách các cột điểm chính cho bảng điểm lớp:
+ * Là tất cả các phần kiến thức đang ở trạng thái active (không phải bộ đề ghép) thuộc các Level học chính của lớp,
+ * ghép kèm tối đa 5 nhiệm vụ "Thi thử" (quizMode === 'exam') mới nhất tương ứng với từng phần.
+ */
+export function getClassPrimaryActivePartColumns(params: {
+  classGrade?: string;
+  primaryLevels?: IC3Level[];
+  modules?: IC3ModuleRecord[];
+  knowledgeCategories?: KnowledgeCategoryRecord[];
+  knowledgeParts?: KnowledgePart[];
+  questions?: Question[];
+  tasks: ClassTaskItem[];
+  maxRecentTasksPerPart?: number;
+}): ClassPrimaryPartColumn[] {
+  const limit =
+    typeof params.maxRecentTasksPerPart === 'number' && params.maxRecentTasksPerPart > 0
+      ? Math.floor(params.maxRecentTasksPerPart)
+      : 5;
+
+  const targetLevels = normalizeClassPrimaryLevels(
+    params.primaryLevels,
+    params.classGrade
+  );
+  const targetLevelSet = new Set(targetLevels.map((lv) => lv.toUpperCase()));
+
+  const activeParts = getActiveKnowledgePartsForTasks({
+    modules: params.modules,
+    knowledgeCategories: params.knowledgeCategories,
+    knowledgeParts: params.knowledgeParts,
+    questions: params.questions,
+  });
+
+  const examTasksNewestFirst = orderClassTasksNewestFirst(
+    params.tasks.filter((t) => t.quizMode === 'exam')
+  ).map((entry) => entry.task);
+
+  const tasksByPartKey = new Map<string, ClassTaskItem[]>();
+  for (const task of examTasksNewestFirst) {
+    if (isCompositeOrAggregatePartCode(task.category, task.contentCode)) {
+      continue;
+    }
+    const key = buildGradebookPartKey(task);
+    const list = tasksByPartKey.get(key);
+    if (list) {
+      list.push(task);
+    } else {
+      tasksByPartKey.set(key, [task]);
+    }
+  }
+
+  const columns: ClassPrimaryPartColumn[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const part of activeParts) {
+    if (isCompositeOrAggregatePartCode(part.category, part.code)) continue;
+    const partLevel = (part.level || '').trim().toUpperCase();
+    if (!partLevel || !targetLevelSet.has(partLevel)) continue;
+
+    const cleanCategory = (part.category || '').trim().toUpperCase();
+    const cleanCode = (part.code || '').trim().toUpperCase();
+    const partKey = buildGradebookPartKey({
+      level: partLevel,
+      category: cleanCategory,
+      contentCode: cleanCode,
+    });
+    if (seenKeys.has(partKey)) continue;
+    seenKeys.add(partKey);
+
+    const matchingTasks = tasksByPartKey.get(partKey) ?? [];
+    const columnCode = `${partLevel}-${cleanCode}`;
+    const partTitle = part.title?.trim() || '';
+    const label = partTitle ? `${columnCode} — ${partTitle}` : columnCode;
+
+    columns.push({
+      partKey,
+      columnCode,
+      level: partLevel,
+      category: cleanCategory,
+      contentCode: cleanCode,
+      partTitle,
+      label,
+      totalExamTaskCount: matchingTasks.length,
+      recentTasks: matchingTasks.slice(0, limit),
+    });
+  }
+
+  columns.sort((a, b) => {
+    const lvlCmp = a.level.localeCompare(b.level, 'en', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (lvlCmp !== 0) return lvlCmp;
+    const catCmp = a.category.localeCompare(b.category, 'vi', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (catCmp !== 0) return catCmp;
+    return a.contentCode.localeCompare(b.contentCode, 'vi', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  });
+
+  return columns;
+}
+
+/**
+ * Tổng hợp bảng Quản lý điểm và Xếp loại của học sinh theo cơ chế mới:
+ * - Cột điểm chính: tất cả phần kiến thức đang active thuộc các Level học chính của lớp (gộp nếu học nhiều Level: LV1-OT1, LV1-OT2, LV2-OT1...).
+ * - Giá trị mỗi cột phần kiến thức: số câu đúng trung bình sau tối đa 5 nhiệm vụ Thi thử gần nhất (điểm cao nhất mỗi NV).
+ * - Cột "Điểm Tổng": quy đổi thang điểm 10 để xếp loại A (>=9), B (3-<9), C (<3).
+ * - Loại D (Học sinh hoà nhập): do GV chỉnh sửa thủ công, không đánh giá xếp loại dựa trên Điểm Tổng.
+ */
+export function buildClassStudentGradebookReport(params: {
+  classId: string;
+  classGrade?: string;
+  primaryLevels?: IC3Level[];
+  students: StudentProfile[];
+  modules?: IC3ModuleRecord[];
+  knowledgeCategories?: KnowledgeCategoryRecord[];
+  knowledgeParts?: KnowledgePart[];
+  questions?: Question[];
+  tasks: ClassTaskItem[];
+  submissions: AdminTaskStatRecord[];
+  selectedPartKey?: string;
+  unattemptedMode?: GradebookUnattemptedMode;
+  rankFilter?: 'all' | StudentGradeRank;
+  studentId?: string;
+  searchQuery?: string;
+  sortBy?: 'name_asc' | 'name_desc' | 'score_desc' | 'score_asc';
+  maxRecentTasksPerPart?: number;
+}): ClassStudentGradebookReport {
+  const unattemptedMode: GradebookUnattemptedMode =
+    params.unattemptedMode ?? 'include_unattempted';
+  const rankFilter = params.rankFilter ?? 'all';
+  const studentIdFilter =
+    params.studentId && params.studentId !== 'all' ? params.studentId : '';
+  const query = (params.searchQuery ?? '').trim().toLowerCase();
+  const sortBy = params.sortBy ?? 'name_asc';
+  const classGrade = normalizeSchoolClassGrade(params.classGrade || '', '');
+  const primaryLevels = normalizeClassPrimaryLevels(
+    params.primaryLevels,
+    params.classGrade
+  );
+
+  const partOptions = getClassPrimaryActivePartColumns({
+    classGrade: params.classGrade,
+    primaryLevels,
+    modules: params.modules,
+    knowledgeCategories: params.knowledgeCategories,
+    knowledgeParts: params.knowledgeParts,
+    questions: params.questions,
+    tasks: params.tasks,
+    maxRecentTasksPerPart: params.maxRecentTasksPerPart,
+  });
+
+  const requestedKey = (params.selectedPartKey ?? '').trim();
+  const matchedPart =
+    requestedKey && requestedKey !== 'all'
+      ? partOptions.find((p) => p.partKey === requestedKey) ?? null
+      : null;
+
+  const selectedPartOption = matchedPart;
+  const effectiveMode: 'part' | 'all_parts' =
+    selectedPartOption !== null ? 'part' : 'all_parts';
+  const effectiveSelectedPartKey =
+    selectedPartOption !== null ? selectedPartOption.partKey : 'all';
+
+  const activeColumnsToCompute =
+    effectiveMode === 'part' && selectedPartOption
+      ? [selectedPartOption]
+      : partOptions;
+
+  const consideredTaskIds = new Set<string>();
+  for (const col of activeColumnsToCompute) {
+    for (const t of col.recentTasks) {
+      consideredTaskIds.add(t.id);
+    }
+  }
+
+  const groupedSubs = new Map<string, AdminTaskStatRecord[]>();
+  if (params.classId && consideredTaskIds.size > 0) {
+    for (const sub of params.submissions) {
+      if (sub.classId !== params.classId) continue;
+      if (!consideredTaskIds.has(sub.taskId)) continue;
+      const key = `${sub.taskId}::${sub.studentId}`;
+      const list = groupedSubs.get(key);
+      if (list) {
+        list.push(sub);
+      } else {
+        groupedSubs.set(key, [sub]);
+      }
+    }
+  }
+
+  const sortedStudents = sortStudentsVietnameseAlpha(
+    params.students.filter((st) => !params.classId || st.classId === params.classId)
+  );
+
+  const allRows: StudentGradebookRow[] = sortedStudents.map((st) => {
+    const parts = resolveStudentNameParts(st);
+    const persistedRank = normalizeStudentRank(st.studentRank);
+    const isInclusive = persistedRank === 'D';
+
+    const partCells: StudentGradebookPartCell[] = activeColumnsToCompute.map(
+      (col) => {
+        const taskCells: StudentGradebookTaskCell[] = col.recentTasks.map(
+          (task) => {
+            const list = groupedSubs.get(`${task.id}::${st.id}`) ?? [];
+            if (list.length === 0) {
+              return {
+                taskId: task.id,
+                taskTitle: task.title,
+                taskQuestionCount: task.questionIds.length,
+                hasSubmitted: false,
+                attemptCount: 0,
+                bestScale10: null,
+                effectiveScale10:
+                  unattemptedMode === 'include_unattempted' ? 0 : null,
+                bestCorrectCount: null,
+                effectiveCorrectCount:
+                  unattemptedMode === 'include_unattempted' ? 0 : null,
+                bestTotalCount:
+                  task.questionIds.length > 0 ? task.questionIds.length : null,
+                bestRawScore: null,
+                latestCompletedAt: null,
+              };
+            }
+
+            let bestSub = list[0];
+            let bestScale10 = convertSubmissionToScale10(
+              bestSub,
+              task.questionIds.length
+            );
+            let latestCompletedAt = bestSub.completedAt || null;
+
+            for (let i = 1; i < list.length; i += 1) {
+              const candidate = list[i];
+              const candidateScale10 = convertSubmissionToScale10(
+                candidate,
+                task.questionIds.length
+              );
+              if (
+                candidateScale10 > bestScale10 ||
+                (candidateScale10 === bestScale10 &&
+                  compareBestAttemptCandidate(candidate, bestSub) < 0)
+              ) {
+                bestSub = candidate;
+                bestScale10 = candidateScale10;
+              }
+              if (
+                candidate.completedAt &&
+                (!latestCompletedAt || candidate.completedAt > latestCompletedAt)
+              ) {
+                latestCompletedAt = candidate.completedAt;
+              }
+            }
+
+            const bestCorrectCount =
+              typeof bestSub.correctCount === 'number' &&
+              Number.isFinite(bestSub.correctCount)
+                ? Math.max(0, bestSub.correctCount)
+                : 0;
+            const resolvedTotalCount =
+              bestSub.totalCount > 0
+                ? bestSub.totalCount
+                : task.questionIds.length;
+
+            return {
+              taskId: task.id,
+              taskTitle: task.title,
+              taskQuestionCount: resolvedTotalCount,
+              hasSubmitted: true,
+              attemptCount: list.length,
+              bestScale10,
+              effectiveScale10: bestScale10,
+              bestCorrectCount,
+              effectiveCorrectCount: bestCorrectCount,
+              bestTotalCount: resolvedTotalCount,
+              bestRawScore: bestSub.score,
+              latestCompletedAt,
+            };
+          }
+        );
+
+        const attemptedCells = taskCells.filter((c) => c.hasSubmitted);
+        let partAvgScale10: number | null = null;
+        let partAvgCorrect: number | null = null;
+
+        if (col.recentTasks.length > 0) {
+          if (unattemptedMode === 'include_unattempted') {
+            const sumScale = taskCells.reduce(
+              (acc, c) => acc + (c.effectiveScale10 ?? 0),
+              0
+            );
+            const sumCorrect = taskCells.reduce(
+              (acc, c) => acc + (c.effectiveCorrectCount ?? 0),
+              0
+            );
+            partAvgScale10 = roundScale10(sumScale / taskCells.length);
+            partAvgCorrect = roundScale10(sumCorrect / taskCells.length);
+          } else if (attemptedCells.length > 0) {
+            const sumScale = attemptedCells.reduce(
+              (acc, c) => acc + (c.bestScale10 ?? 0),
+              0
+            );
+            const sumCorrect = attemptedCells.reduce(
+              (acc, c) => acc + (c.bestCorrectCount ?? 0),
+              0
+            );
+            partAvgScale10 = roundScale10(sumScale / attemptedCells.length);
+            partAvgCorrect = roundScale10(sumCorrect / attemptedCells.length);
+          }
+        }
+
+        return {
+          partKey: col.partKey,
+          columnCode: col.columnCode,
+          contentCode: col.contentCode,
+          level: col.level,
+          partLabel: col.label,
+          assignedCount: taskCells.length,
+          attemptedCount: attemptedCells.length,
+          averageCorrectCount: partAvgCorrect,
+          averageScale10: partAvgScale10,
+          rank: classifyStudentGradeRank(partAvgScale10, persistedRank),
+          taskCells,
+        };
+      }
+    );
+
+    const assignedTaskCount = partCells.reduce(
+      (sum, pc) => sum + pc.assignedCount,
+      0
+    );
+    const attemptedTaskCount = partCells.reduce(
+      (sum, pc) => sum + pc.attemptedCount,
+      0
+    );
+
+    let overallAvgScale10: number | null = null;
+    let overallAvgCorrect: number | null = null;
+
+    if (effectiveMode === 'part') {
+      overallAvgScale10 = partCells[0]?.averageScale10 ?? null;
+      overallAvgCorrect = partCells[0]?.averageCorrectCount ?? null;
+    } else {
+      const validScaleAverages = partCells
+        .map((pc) => pc.averageScale10)
+        .filter((v): v is number => v !== null);
+      if (validScaleAverages.length > 0) {
+        const sum = validScaleAverages.reduce((acc, v) => acc + v, 0);
+        overallAvgScale10 = roundScale10(sum / validScaleAverages.length);
+      }
+
+      const validCorrectAverages = partCells
+        .map((pc) => pc.averageCorrectCount)
+        .filter((v): v is number => v !== null);
+      if (validCorrectAverages.length > 0) {
+        const sum = validCorrectAverages.reduce((acc, v) => acc + v, 0);
+        overallAvgCorrect = roundScale10(sum / validCorrectAverages.length);
+      }
+    }
+
+    const rowRank = classifyStudentGradeRank(overallAvgScale10, persistedRank);
+
+    return {
+      studentId: st.id,
+      studentCode: st.studentCode,
+      lastName: parts.lastName,
+      firstName: parts.firstName,
+      studentName: parts.fullName,
+      classId: st.classId,
+      persistedRank,
+      isInclusive,
+      assignedTaskCount,
+      attemptedTaskCount,
+      taskCells: effectiveMode === 'part' ? (partCells[0]?.taskCells ?? []) : [],
+      partCells,
+      averageCorrectCount: overallAvgCorrect,
+      averageScale10: overallAvgScale10,
+      rank: rowRank,
+    };
+  });
+
+  let rankACount = 0;
+  let rankBCount = 0;
+  let rankCCount = 0;
+  let rankDCount = 0;
+  let unrankedCount = 0;
+  let avgSum = 0;
+  let avgCount = 0;
+
+  for (const row of allRows) {
+    if (row.rank === 'D') {
+      rankDCount += 1;
+      continue;
+    }
+    if (row.rank === 'A') rankACount += 1;
+    else if (row.rank === 'B') rankBCount += 1;
+    else if (row.rank === 'C') rankCCount += 1;
+    else unrankedCount += 1;
+
+    if (row.averageScale10 !== null) {
+      avgSum += row.averageScale10;
+      avgCount += 1;
+    }
+  }
+
+  let filteredRows = allRows.filter((row) => {
+    if (studentIdFilter && row.studentId !== studentIdFilter) return false;
+    if (rankFilter !== 'all' && row.rank !== rankFilter) return false;
+    if (query) {
+      const hay = `${row.studentName} ${row.studentCode}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  filteredRows = [...filteredRows].sort((a, b) => {
+    if (sortBy === 'name_desc') {
+      return compareVietnameseStudentNames(b, a);
+    }
+    if (sortBy === 'score_desc' || sortBy === 'score_asc') {
+      if (a.isInclusive !== b.isInclusive) {
+        return a.isInclusive ? 1 : -1;
+      }
+      if (a.averageScale10 === null && b.averageScale10 === null) {
+        return compareVietnameseStudentNames(a, b);
+      }
+      if (a.averageScale10 === null) return 1;
+      if (b.averageScale10 === null) return -1;
+      if (a.averageScale10 !== b.averageScale10) {
+        return sortBy === 'score_desc'
+          ? b.averageScale10 - a.averageScale10
+          : a.averageScale10 - b.averageScale10;
+      }
+      return compareVietnameseStudentNames(a, b);
+    }
+    return compareVietnameseStudentNames(a, b);
+  });
+
+  return {
+    mode: effectiveMode,
+    classGrade,
+    primaryLevels,
+    selectedPartKey: effectiveSelectedPartKey,
+    selectedPartOption,
+    partOptions,
+    recentTasks:
+      effectiveMode === 'part' && selectedPartOption
+        ? selectedPartOption.recentTasks
+        : [],
+    rows: filteredRows,
+    summary: {
+      studentCount: allRows.length,
+      filteredStudentCount: filteredRows.length,
+      activeColumnCount: partOptions.length,
+      examTaskCountConsidered: consideredTaskIds.size,
+      rankACount,
+      rankBCount,
+      rankCCount,
+      rankDCount,
+      unrankedCount,
+      classAverageScale10: avgCount > 0 ? roundScale10(avgSum / avgCount) : null,
+    },
+  };
+}
+
+/**
+ * Tính danh sách giá trị `studentRank` ('A' | 'B' | 'C' | 'D' | null) để đồng bộ/lưu vào cột `student_rank` trên Supabase.
+ * Luôn giữ nguyên học sinh hoà nhập ('D').
+ */
+export function computeClassPersistedStudentRanks(params: {
+  classId: string;
+  classGrade?: string;
+  primaryLevels?: IC3Level[];
+  students: StudentProfile[];
+  modules?: IC3ModuleRecord[];
+  knowledgeCategories?: KnowledgeCategoryRecord[];
+  knowledgeParts?: KnowledgePart[];
+  questions?: Question[];
+  tasks: ClassTaskItem[];
+  submissions: AdminTaskStatRecord[];
+  unattemptedMode?: GradebookUnattemptedMode;
+}): Array<{ studentId: string; studentRank: StudentRank | null }> {
+  const report = buildClassStudentGradebookReport({
+    classId: params.classId,
+    classGrade: params.classGrade,
+    primaryLevels: params.primaryLevels,
+    students: params.students,
+    modules: params.modules,
+    knowledgeCategories: params.knowledgeCategories,
+    knowledgeParts: params.knowledgeParts,
+    questions: params.questions,
+    tasks: params.tasks,
+    submissions: params.submissions,
+    selectedPartKey: 'all',
+    unattemptedMode: params.unattemptedMode ?? 'include_unattempted',
+  });
+
+  return report.rows.map((row) => ({
+    studentId: row.studentId,
+    studentRank: row.rank === 'none' ? null : row.rank,
+  }));
+}
+
+export type GradebookCopyScope =
+  | { type: 'all_scores_and_rank' }
+  | { type: 'total_score' }
+  | { type: 'rank' }
+  | { type: 'part'; partKey: string }
+  | { type: 'part_avg_correct' }
+  | { type: 'task'; taskId: string };
+
+/**
+ * Tạo chuỗi văn bản dạng cột dọc (ngăn cách dòng bằng \n, nhiều cột bằng \t)
+ * theo đúng thứ tự hàng đang hiển thị trong bảng Quản lý điểm & Xếp loại để dán (Ctrl+V) sang Excel khác.
+ */
+export function buildGradebookClipboardText(
+  report: ClassStudentGradebookReport,
+  scope: GradebookCopyScope,
+  unattemptedMode: GradebookUnattemptedMode = 'include_unattempted'
+): { text: string; rowCount: number; columnCount: number; label: string } {
+  const rows = report.rows;
+  if (rows.length === 0) {
+    return { text: '', rowCount: 0, columnCount: 0, label: '' };
+  }
+
+  const formatTaskCell = (cell?: StudentGradebookTaskCell): string => {
+    if (!cell) return '';
+    if (cell.hasSubmitted && cell.bestCorrectCount !== null) {
+      return String(cell.bestCorrectCount);
+    }
+    return unattemptedMode === 'include_unattempted' ? '0' : '';
+  };
+
+  const formatPartCell = (pc?: StudentGradebookPartCell): string => {
+    if (!pc || pc.assignedCount === 0 || pc.averageCorrectCount === null) {
+      return '';
+    }
+    return String(pc.averageCorrectCount);
+  };
+
+  const formatTotalScore = (row: StudentGradebookRow): string =>
+    row.averageScale10 !== null ? String(row.averageScale10) : '';
+
+  const formatRank = (row: StudentGradebookRow): string =>
+    row.rank === 'none' ? '' : row.rank;
+
+  if (scope.type === 'total_score') {
+    return {
+      text: rows.map(formatTotalScore).join('\n'),
+      rowCount: rows.length,
+      columnCount: 1,
+      label: 'Điểm Tổng',
+    };
+  }
+
+  if (scope.type === 'rank') {
+    return {
+      text: rows.map(formatRank).join('\n'),
+      rowCount: rows.length,
+      columnCount: 1,
+      label: 'Xếp loại',
+    };
+  }
+
+  if (scope.type === 'part_avg_correct') {
+    return {
+      text: rows
+        .map((r) => (r.averageCorrectCount !== null ? String(r.averageCorrectCount) : ''))
+        .join('\n'),
+      rowCount: rows.length,
+      columnCount: 1,
+      label: 'TB đúng',
+    };
+  }
+
+  if (scope.type === 'part') {
+    const colIndex = report.partOptions.findIndex(
+      (opt) => opt.partKey === scope.partKey
+    );
+    const col = colIndex >= 0 ? report.partOptions[colIndex] : undefined;
+    return {
+      text: rows
+        .map((r) =>
+          colIndex >= 0 ? formatPartCell(r.partCells[colIndex]) : ''
+        )
+        .join('\n'),
+      rowCount: rows.length,
+      columnCount: 1,
+      label: col?.columnCode || 'Cột điểm',
+    };
+  }
+
+  if (scope.type === 'task') {
+    const taskIndex = report.recentTasks.findIndex((t) => t.id === scope.taskId);
+    return {
+      text: rows
+        .map((r) =>
+          taskIndex >= 0 ? formatTaskCell(r.taskCells[taskIndex]) : ''
+        )
+        .join('\n'),
+      rowCount: rows.length,
+      columnCount: 1,
+      label: taskIndex >= 0 ? `NV ${taskIndex + 1}` : 'Nhiệm vụ',
+    };
+  }
+
+  // scope.type === 'all_scores_and_rank': copy all active score columns + Diem Tong + Xep loai (TSV)
+  if (report.mode === 'part') {
+    const columnCount = report.recentTasks.length + 3;
+    const lines = rows.map((r) =>
+      [
+        ...r.taskCells.map((c) => formatTaskCell(c)),
+        r.averageCorrectCount !== null ? String(r.averageCorrectCount) : '',
+        formatTotalScore(r),
+        formatRank(r),
+      ].join('\t')
+    );
+    return {
+      text: lines.join('\n'),
+      rowCount: rows.length,
+      columnCount,
+      label: 'Các cột điểm & Xếp loại',
+    };
+  }
+
+  const columnCount = report.partOptions.length + 2;
+  const lines = rows.map((r) =>
+    [
+      ...r.partCells.map((pc) => formatPartCell(pc)),
+      formatTotalScore(r),
+      formatRank(r),
+    ].join('\t')
+  );
+  return {
+    text: lines.join('\n'),
+    rowCount: rows.length,
+    columnCount,
+    label: 'Các cột điểm & Xếp loại',
+  };
+}
+
+/**
+ * Chuẩn hóa danh sách ID học sinh cần xóa (loại bỏ giá trị rỗng, trùng lặp, phần tử không hợp lệ).
+ */
+export function normalizeStudentDeleteIds(rawIds: unknown): string[] {
+  if (!Array.isArray(rawIds)) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawIds) {
+    if (typeof item !== 'string' && typeof item !== 'number') continue;
+    const trimmed = String(item).trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  return unique;
+}
+
+/**
+ * Xóa danh sách học sinh theo ID cùng toàn bộ lượt nộp bài và trạng thái giải lao liên quan.
+ */
+export function removeStudentsAndRelatedRecords<
+  TStudent extends { id: string },
+  TSubmission extends { studentId: string },
+  TBreakState extends { studentId: string },
+>(
+  data: {
+    students: TStudent[];
+    submissions: TSubmission[];
+    breakStates: TBreakState[];
+  },
+  idsToRemove: Iterable<string>
+): {
+  students: TStudent[];
+  submissions: TSubmission[];
+  breakStates: TBreakState[];
+  deletedCount: number;
+} {
+  const idSet = new Set(
+    Array.from(idsToRemove, (id) => String(id).trim()).filter(Boolean)
+  );
+  if (idSet.size === 0) {
+    return {
+      students: data.students,
+      submissions: data.submissions,
+      breakStates: data.breakStates,
+      deletedCount: 0,
+    };
+  }
+  const remainingStudents = data.students.filter((st) => !idSet.has(st.id));
+  const remainingSubmissions = data.submissions.filter(
+    (sub) => !idSet.has(sub.studentId)
+  );
+  const remainingBreakStates = data.breakStates.filter(
+    (b) => !idSet.has(b.studentId)
+  );
+  return {
+    students: remainingStudents,
+    submissions: remainingSubmissions,
+    breakStates: remainingBreakStates,
+    deletedCount: data.students.length - remainingStudents.length,
+  };
+}

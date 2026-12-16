@@ -8,6 +8,7 @@ import type {
   BattleRoomState,
   ClassBattleConfig,
   ClassTaskConfig,
+  IC3Level,
   IC3ModuleRecord,
   KnowledgeCategoryRecord,
   KnowledgePart,
@@ -16,6 +17,7 @@ import type {
   School,
   SchoolClass,
   StudentProfile,
+  StudentRank,
   TeacherAccountStatus,
 } from '../src/types/ic3.js';
 import {
@@ -26,20 +28,27 @@ import {
   findInactiveTaskPartError,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
+  getDefaultLevelsForClassGrade,
   getNextTopicOrder,
   isSafeRemoteSupabaseUrl,
   isStudentBreakUnlocked,
+  isValidStudentRankInput,
   joinStudentFullName,
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
+  normalizeClassPrimaryLevels,
   normalizeSchoolClassGrade,
+  normalizeStudentDeleteIds,
+  normalizeStudentRank,
   normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   rankBattleParticipants,
+  removeStudentsAndRelatedRecords,
   removeSubmissionsByIds,
   resolveBreakStateAtTime,
+  resolveClassPrimaryLevels,
   resolveStudentNameParts,
   resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
@@ -72,6 +81,7 @@ import {
   type SupabaseSyncStatus,
   batchCreateClassesOnSupabase,
   batchDeleteQuestionsOnSupabaseServer,
+  batchDeleteStudentsOnSupabase,
   batchDeleteSubmissionsOnSupabase,
   batchCreateStudentsOnSupabase,
   batchUpdatePartsReadinessOnSupabase,
@@ -98,6 +108,7 @@ import {
   deleteTeacherOnSupabaseServer,
   fetchAdminDatabaseFromSupabase,
   fetchSupabaseSampleQuestionsOnServer,
+  syncClassStudentRanksOnSupabase,
   findAdminTeacherInSupabaseByEmail,
   finishBattleRoomOnSupabase,
   getTeacherFromSupabaseById,
@@ -1427,16 +1438,32 @@ export function createApp(): express.Express {
     '/api/classes',
     requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
-      const { schoolId, name, grade } = req.body ?? {};
+      const { schoolId, name, grade, primaryLevels } = req.body ?? {};
       if (!schoolId || !name || !grade) {
         return res.status(400).json({ error: 'Thiếu thông tin lớp học.' });
       }
+      if (primaryLevels !== undefined) {
+        const validLevels =
+          Array.isArray(primaryLevels) &&
+          primaryLevels.length > 0 &&
+          primaryLevels.every((lv) => /^LV[1-9]\d*$/i.test(String(lv ?? '').trim()));
+        if (!validLevels) {
+          return res
+            .status(400)
+            .json({ error: 'Danh sách Level học chính không hợp lệ.' });
+        }
+      }
+      const normalizedLevels = normalizeClassPrimaryLevels(
+        primaryLevels,
+        String(grade)
+      );
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
         const cls = await createClassOnSupabase(client, {
           schoolId: String(schoolId),
           name: String(name),
           grade: String(grade),
+          primaryLevels: normalizedLevels,
         });
         return res.status(201).json(cls);
       }
@@ -1450,6 +1477,7 @@ export function createApp(): express.Express {
         schoolId: String(schoolId),
         name: String(name).trim(),
         grade: String(grade).trim(),
+        primaryLevels: normalizedLevels,
         createdAt: new Date().toISOString(),
       };
       db.classes.push(newClass);
@@ -1508,6 +1536,7 @@ export function createApp(): express.Express {
           schoolId: String(schoolId),
           name,
           grade,
+          primaryLevels: getDefaultLevelsForClassGrade(grade),
           createdAt: new Date().toISOString(),
         };
         db.classes.push(cls);
@@ -1523,22 +1552,107 @@ export function createApp(): express.Express {
     '/api/classes/:id',
     requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
-      const { name, grade } = req.body ?? {};
+      const { name, grade, primaryLevels } = req.body ?? {};
+      let validatedLevels: IC3Level[] | undefined;
+      if (primaryLevels !== undefined) {
+        const validLevels =
+          Array.isArray(primaryLevels) &&
+          primaryLevels.length > 0 &&
+          primaryLevels.every((lv) => /^LV[1-9]\d*$/i.test(String(lv ?? '').trim()));
+        if (!validLevels) {
+          return res
+            .status(400)
+            .json({ error: 'Vui lòng chọn ít nhất 1 Level học chính hợp lệ (LV1, LV2, LV3).' });
+        }
+        validatedLevels = normalizeClassPrimaryLevels(
+          primaryLevels,
+          typeof grade === 'string' ? grade : undefined
+        );
+      }
+
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
         const cls = await updateClassOnSupabase(client, req.params.id, {
           name: typeof name === 'string' ? name : undefined,
           grade: typeof grade === 'string' ? grade : undefined,
+          primaryLevels: validatedLevels,
         });
         return res.json(cls);
       }
       const db = getLocalDb();
       const cls = db.classes.find((c) => c.id === req.params.id);
       if (!cls) return res.status(404).json({ error: 'Không tìm thấy lớp.' });
-      if (name) cls.name = String(name).trim();
-      if (grade) cls.grade = String(grade).trim();
+      if (typeof name === 'string' && name.trim()) cls.name = name.trim();
+      if (typeof grade === 'string' && grade.trim()) cls.grade = grade.trim();
+      if (validatedLevels !== undefined) {
+        cls.primaryLevels = normalizeClassPrimaryLevels(validatedLevels, cls.grade);
+      } else {
+        cls.primaryLevels = resolveClassPrimaryLevels(cls);
+      }
       saveLocalDb();
       return res.json(cls);
+    })
+  );
+
+  app.post(
+    '/api/classes/:id/sync-student-ranks',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const { entries } = req.body ?? {};
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return res
+          .status(400)
+          .json({ error: 'Danh sách cập nhật xếp loại học sinh không hợp lệ.' });
+      }
+      const deduped = new Map<string, StudentRank | null>();
+      for (const raw of entries) {
+        const studentId =
+          typeof raw?.studentId === 'string' ? raw.studentId.trim() : '';
+        if (!studentId || !isValidStudentRankInput(raw?.studentRank)) {
+          return res.status(400).json({
+            error: 'Dữ liệu xếp loại học sinh không hợp lệ (chỉ chấp nhận A, B, C, D hoặc trống).',
+          });
+        }
+        deduped.set(studentId, normalizeStudentRank(raw?.studentRank));
+      }
+      const normalizedEntries = Array.from(deduped.entries()).map(
+        ([studentId, studentRank]) => ({ studentId, studentRank })
+      );
+
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const updatedCount = await syncClassStudentRanksOnSupabase(
+          client,
+          req.params.id,
+          normalizedEntries
+        );
+        return res.json({ ok: true, updatedCount });
+      }
+
+      const db = getLocalDb();
+      const cls = db.classes.find((c) => c.id === req.params.id);
+      if (!cls) return res.status(404).json({ error: 'Không tìm thấy lớp.' });
+
+      const studentMap = new Map(
+        db.students
+          .filter((s) => s.classId === req.params.id)
+          .map((s) => [s.id, s])
+      );
+      for (const entry of normalizedEntries) {
+        if (!studentMap.has(entry.studentId)) {
+          return res.status(400).json({
+            error: `Học sinh ${entry.studentId} không thuộc lớp ${req.params.id}.`,
+          });
+        }
+      }
+      for (const entry of normalizedEntries) {
+        const st = studentMap.get(entry.studentId);
+        if (st) {
+          st.studentRank = entry.studentRank;
+        }
+      }
+      saveLocalDb();
+      return res.json({ ok: true, updatedCount: normalizedEntries.length });
     })
   );
 
@@ -1577,14 +1691,27 @@ export function createApp(): express.Express {
     '/api/students',
     requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
-      const { classId, lastName, firstName, fullName, studentCode, alwaysBreakReady } =
-        req.body ?? {};
+      const {
+        classId,
+        lastName,
+        firstName,
+        fullName,
+        studentCode,
+        alwaysBreakReady,
+        studentRank,
+      } = req.body ?? {};
       const nameParts = resolveStudentNameParts({ lastName, firstName, fullName });
       if (!classId || !nameParts.fullName || !studentCode) {
         return res
           .status(400)
           .json({ error: 'Thiếu lớp, họ tên hoặc mã học sinh.' });
       }
+      if (!isValidStudentRankInput(studentRank)) {
+        return res
+          .status(400)
+          .json({ error: 'Giá trị xếp loại học sinh không hợp lệ.' });
+      }
+      const normalizedRank = normalizeStudentRank(studentRank);
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
         const student = await createStudentOnSupabase(client, {
@@ -1594,6 +1721,7 @@ export function createApp(): express.Express {
           fullName: nameParts.fullName,
           studentCode: String(studentCode),
           alwaysBreakReady: Boolean(alwaysBreakReady),
+          studentRank: normalizedRank,
         });
         return res.status(201).json(student);
       }
@@ -1620,6 +1748,7 @@ export function createApp(): express.Express {
         passwordHash: normalizeVietnamesePassword(nameParts.fullName),
         isCustomPassword: false,
         alwaysBreakReady: Boolean(alwaysBreakReady),
+        studentRank: normalizedRank,
         createdAt: new Date().toISOString(),
       };
       db.students.push(student);
@@ -1692,6 +1821,7 @@ export function createApp(): express.Express {
           passwordHash: normalizeVietnamesePassword(nameParts.fullName),
           isCustomPassword: false,
           alwaysBreakReady: false,
+          studentRank: null,
           createdAt: new Date().toISOString(),
         };
         db.students.push(student);
@@ -1707,8 +1837,18 @@ export function createApp(): express.Express {
     '/api/students/:id',
     requireRoles('teacher_lv2', 'master'),
     asyncHandler(async (req, res) => {
-      const { lastName, firstName, fullName, studentCode, alwaysBreakReady } =
-        req.body ?? {};
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const { lastName, firstName, fullName, studentCode, alwaysBreakReady } = body;
+      const hasRankField = Object.prototype.hasOwnProperty.call(body, 'studentRank');
+      if (hasRankField && !isValidStudentRankInput(body.studentRank)) {
+        return res
+          .status(400)
+          .json({ error: 'Giá trị xếp loại học sinh không hợp lệ.' });
+      }
+      const nextRank = hasRankField
+        ? normalizeStudentRank(body.studentRank)
+        : undefined;
+
       const { client } = resolveSupabaseFromRequest(req);
       if (client) {
         const updated = await updateStudentOnSupabase(client, req.params.id, {
@@ -1718,6 +1858,7 @@ export function createApp(): express.Express {
           studentCode: typeof studentCode === 'string' ? studentCode : undefined,
           alwaysBreakReady:
             typeof alwaysBreakReady === 'boolean' ? alwaysBreakReady : undefined,
+          studentRank: nextRank,
         });
         return res.json(updated);
       }
@@ -1753,11 +1894,14 @@ export function createApp(): express.Express {
           student.passwordHash = normalizeVietnamesePassword(student.fullName);
         }
       }
-      if (studentCode) {
-        student.studentCode = String(studentCode).trim().toUpperCase();
+      if (typeof studentCode === 'string' && studentCode.trim()) {
+        student.studentCode = studentCode.trim().toUpperCase();
       }
       if (typeof alwaysBreakReady === 'boolean') {
         student.alwaysBreakReady = alwaysBreakReady;
+      }
+      if (hasRankField) {
+        student.studentRank = nextRank ?? null;
       }
       saveLocalDb();
       return res.json(student);
@@ -1780,6 +1924,52 @@ export function createApp(): express.Express {
       db.breakStates = db.breakStates.filter((b) => b.studentId !== id);
       saveLocalDb();
       return res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/students/batch-delete',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const { ids } = (req.body ?? {}) as { ids?: unknown };
+      if (!Array.isArray(ids)) {
+        return res
+          .status(400)
+          .json({ error: 'Danh sách học sinh cần xóa không hợp lệ.' });
+      }
+      const cleanIds = normalizeStudentDeleteIds(ids);
+      if (cleanIds.length === 0) {
+        return res
+          .status(400)
+          .json({ error: 'Chưa chọn học sinh nào để xóa.' });
+      }
+      if (cleanIds.length > 1000) {
+        return res
+          .status(400)
+          .json({ error: 'Chỉ hỗ trợ xóa tối đa 1000 học sinh mỗi lần.' });
+      }
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const deletedCount = await batchDeleteStudentsOnSupabase(
+          client,
+          cleanIds
+        );
+        return res.json({ ok: true, deletedCount });
+      }
+      const db = getLocalDb();
+      const result = removeStudentsAndRelatedRecords(
+        {
+          students: db.students,
+          submissions: db.submissions,
+          breakStates: db.breakStates,
+        },
+        cleanIds
+      );
+      db.students = result.students;
+      db.submissions = result.submissions;
+      db.breakStates = result.breakStates;
+      saveLocalDb();
+      return res.json({ ok: true, deletedCount: result.deletedCount });
     })
   );
 

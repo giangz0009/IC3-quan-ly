@@ -5,6 +5,8 @@ import { createSeedDatabase } from '../src/data/seedData.js';
 import type { AdminDatabase, AdminTeacher } from '../src/types/ic3.js';
 import {
   normalizeAdminRole,
+  normalizeClassPrimaryLevels,
+  normalizeStudentRank,
   normalizeTeacherStatus,
   resolveStudentNameParts,
 } from '../src/utils/ic3Rules.js';
@@ -145,20 +147,42 @@ function loadLocalDb(): AdminDatabase {
         changed = true;
       }
     }
+    if (!Array.isArray(parsed.classes)) {
+      parsed.classes = seed.classes;
+      changed = true;
+    } else {
+      for (const cls of parsed.classes) {
+        const normalizedLevels = normalizeClassPrimaryLevels(
+          cls.primaryLevels,
+          cls.grade
+        );
+        if (
+          !Array.isArray(cls.primaryLevels) ||
+          cls.primaryLevels.length !== normalizedLevels.length ||
+          cls.primaryLevels.some((lv, idx) => lv !== normalizedLevels[idx])
+        ) {
+          cls.primaryLevels = normalizedLevels;
+          changed = true;
+        }
+      }
+    }
     if (!Array.isArray(parsed.students)) {
       parsed.students = seed.students;
       changed = true;
     } else {
       for (const st of parsed.students) {
         const nameParts = resolveStudentNameParts(st);
+        const normalizedRank = normalizeStudentRank(st.studentRank);
         if (
           typeof st.lastName !== 'string' ||
           typeof st.firstName !== 'string' ||
-          st.fullName !== nameParts.fullName
+          st.fullName !== nameParts.fullName ||
+          st.studentRank !== normalizedRank
         ) {
           st.lastName = nameParts.lastName;
           st.firstName = nameParts.firstName;
           st.fullName = nameParts.fullName;
+          st.studentRank = normalizedRank;
           changed = true;
         }
       }

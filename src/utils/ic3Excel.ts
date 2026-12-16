@@ -17,6 +17,8 @@ import {
   parseQuestionBankTabularRows,
   parseStudentsTabularRows,
   resolveStudentNameParts,
+  type ClassStudentGradebookReport,
+  type GradebookUnattemptedMode,
   type ParsedClassRow,
   type ParsedStudentRow,
   type QuestionBankExportPackage,
@@ -954,3 +956,153 @@ export function buildStudentTaskBestExcelBuffer(params: {
   return new Uint8Array(out);
 }
 
+/**
+ * Xuất Excel Bảng Quản lý điểm & Xếp loại theo Level học chính của lớp:
+ * - Cột điểm chính: tất cả phần kiến thức đang active thuộc các Level học chính của lớp (LV1-OT1, LV2-OT1...).
+ * - Cột từng phần hiển thị số câu đúng trung bình sau tối đa 5 nhiệm vụ Thi thử gần nhất.
+ * - Cột "Điểm Tổng (Thang 10)" quy đổi thang điểm 10 để xếp loại (A: >= 9; B: 3 - < 9; C: < 3; D: Học sinh hoà nhập).
+ */
+export function buildClassStudentGradebookExcelBuffer(params: {
+  report: ClassStudentGradebookReport;
+  unattemptedMode: GradebookUnattemptedMode;
+  className: string;
+  schoolName?: string;
+  filterSummary?: string;
+  timeZone?: string;
+}): Uint8Array {
+  const { report, unattemptedMode } = params;
+  const wb = XLSX.utils.book_new();
+
+  const dynamicHeaders =
+    report.mode === 'part'
+      ? [
+          ...report.recentTasks.map((t, idx) => `NV${idx + 1}: ${t.title} (Câu đúng)`),
+          `TB câu đúng (${report.recentTasks.length} NV)`,
+        ]
+      : report.partOptions.map((p) =>
+          p.recentTasks.length > 0
+            ? `${p.columnCode} (TB câu đúng / ${p.recentTasks.length} NV)`
+            : `${p.columnCode} (TB câu đúng · Chưa giao NV)`
+        );
+
+  const headers = [
+    'STT',
+    'Mã HS',
+    'Họ',
+    'Tên',
+    'Họ và tên',
+    'Lớp',
+    ...dynamicHeaders,
+    'Số bài đã làm',
+    'Điểm Tổng (Thang 10)',
+    'Xếp loại',
+  ];
+
+  const matrix: unknown[][] = [
+    headers,
+    ...report.rows.map((r, idx) => {
+      const dynamicCells =
+        report.mode === 'part'
+          ? [
+              ...r.taskCells.map((cell) =>
+                cell.bestCorrectCount !== null
+                  ? cell.bestCorrectCount
+                  : unattemptedMode === 'include_unattempted'
+                    ? 0
+                    : 'Chưa làm'
+              ),
+              r.averageCorrectCount !== null ? r.averageCorrectCount : '—',
+            ]
+          : r.partCells.map((pc) => {
+              if (pc.assignedCount === 0) return '—';
+              return pc.averageCorrectCount !== null ? pc.averageCorrectCount : 'Chưa làm';
+            });
+
+      const totalScoreCell =
+        r.isInclusive && r.averageScale10 === null
+          ? 'Miễn xét (Hoà nhập)'
+          : r.averageScale10 !== null
+            ? r.averageScale10
+            : '—';
+
+      const rankCell =
+        r.rank === 'D'
+          ? 'D (Hoà nhập)'
+          : r.rank === 'none'
+            ? 'Chưa xếp loại'
+            : r.rank;
+
+      return [
+        idx + 1,
+        r.studentCode,
+        r.lastName,
+        r.firstName,
+        r.studentName,
+        params.className,
+        ...dynamicCells,
+        `${r.attemptedTaskCount}/${r.assignedTaskCount}`,
+        totalScoreCell,
+        rankCell,
+      ];
+    }),
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(matrix);
+  ws['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 14 },
+    { wch: 26 },
+    { wch: 10 },
+    ...dynamicHeaders.map(() => ({ wch: 26 })),
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 16 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'BangDiem_XepLoai');
+
+  const partLabel =
+    report.selectedPartOption?.label ??
+    `Tất cả cột kiến thức active (${report.primaryLevels.join(', ')})`;
+  const calcModeLabel =
+    unattemptedMode === 'include_unattempted'
+      ? 'Tính trên tất cả nhiệm vụ đã giao (chưa làm = 0)'
+      : 'Chỉ tính trên các nhiệm vụ học sinh đã làm';
+
+  const wsInfo = XLSX.utils.aoa_to_sheet([
+    ['BÁO CÁO QUẢN LÝ ĐIỂM & XẾP LOẠI HỌC SINH'],
+    ['Trường học', params.schoolName || '—'],
+    ['Lớp học', params.className || '—'],
+    ['Khối lớp', report.classGrade || '—'],
+    ['Level học chính', report.primaryLevels.join(', ') || '—'],
+    ['Phạm vi cột điểm', partLabel],
+    [
+      'Cách tính điểm',
+      'Cột phần kiến thức active theo Level học chính của lớp (số câu đúng TB sau tối đa 5 NV Thi thử gần nhất) · Cột Điểm Tổng tính theo thang điểm 10',
+    ],
+    ['Cách xử lý bài chưa làm', calcModeLabel],
+    [
+      'Quy tắc xếp loại',
+      'A: >= 9.0đ | B: 3.0đ đến < 9.0đ | C: < 3.0đ | D: Học sinh hoà nhập (GV chỉnh sửa thủ công)',
+    ],
+    ['Sĩ số xuất / Tổng lớp', `${report.rows.length}/${report.summary.studentCount}`],
+    [
+      'Phân bố xếp loại',
+      `Loại A: ${report.summary.rankACount} · Loại B: ${report.summary.rankBCount} · Loại C: ${report.summary.rankCCount} · Loại D (Hoà nhập): ${report.summary.rankDCount} · Chưa xếp loại: ${report.summary.unrankedCount}`,
+    ],
+    [
+      'Điểm Tổng TB cả lớp (không tính loại D)',
+      report.summary.classAverageScale10 !== null
+        ? report.summary.classAverageScale10
+        : '—',
+    ],
+    ['Bộ lọc đang áp dụng', params.filterSummary || partLabel],
+    ['Thời điểm xuất tệp', formatSubmissionDateTime(new Date().toISOString(), params.timeZone)],
+  ]);
+  wsInfo['!cols'] = [{ wch: 34 }, { wch: 78 }];
+  XLSX.utils.book_append_sheet(wb, wsInfo, 'ThongTinLoc');
+
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
