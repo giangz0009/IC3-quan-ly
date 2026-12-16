@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpenCheck,
@@ -34,6 +34,8 @@ import { ToastContainer, type ToastItem } from './components/ToastContainer';
 import type { AdminDatabase } from './types/ic3';
 import { ApiError, api, setAuthToken, type SafeTeacher } from './utils/api';
 import {
+  findNewlyArrivedSubmissions,
+  formatNewSubmissionsToast,
   formatSupabaseLoadingStatus,
   getTeacherPermissions,
   resolveToastVariant,
@@ -41,6 +43,7 @@ import {
   type ToastVariant,
 } from './utils/ic3Rules';
 import {
+  createBrowserSupabaseClient,
   fetchQuestionBankFromSupabase,
   getActiveSupabaseTasks,
   getQuestionBankSupabaseEnabled,
@@ -155,11 +158,19 @@ export default function App() {
     []
   );
 
+  const knownSubmissionIdsRef = useRef<Set<string>>(new Set());
+  const hasInitializedSubmissionsRef = useRef(false);
+  const liveSyncInFlightRef = useRef(false);
+  const lastFocusSyncPerfRef = useRef(0);
+  const [realtimeConfigRev, setRealtimeConfigRev] = useState(0);
+
   const refreshData = useCallback(async () => {
     setLoadingDb(true);
     setLoadError(null);
     try {
       const data = await api.bootstrap();
+      knownSubmissionIdsRef.current = new Set(data.submissions.map((s) => s.id));
+      hasInitializedSubmissionsRef.current = true;
       setServerSyncedPerfMs(
         typeof performance !== 'undefined' ? performance.now() : 0
       );
@@ -178,6 +189,178 @@ export default function App() {
       setLoadingDb(false);
     }
   }, []);
+
+  const syncLiveActivity = useCallback(
+    async (options?: { notifyNewSubmission?: boolean }) => {
+      if (!teacher || liveSyncInFlightRef.current) return;
+      liveSyncInFlightRef.current = true;
+      try {
+        const live = await api.getLiveActivity();
+        const newlyArrived = hasInitializedSubmissionsRef.current
+          ? findNewlyArrivedSubmissions(
+              knownSubmissionIdsRef.current,
+              live.submissions
+            )
+          : [];
+        knownSubmissionIdsRef.current = new Set(
+          live.submissions.map((s) => s.id)
+        );
+        hasInitializedSubmissionsRef.current = true;
+
+        setServerSyncedPerfMs(
+          typeof performance !== 'undefined' ? performance.now() : 0
+        );
+        setDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                serverNow: live.serverNow,
+                submissions: live.submissions,
+                breakStates: live.breakStates,
+              }
+            : prev
+        );
+
+        if (options?.notifyNewSubmission && newlyArrived.length > 0) {
+          notify(formatNewSubmissionsToast(newlyArrived), 'success');
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthToken(null);
+          setTeacher(null);
+          setDb(null);
+        }
+      } finally {
+        liveSyncInFlightRef.current = false;
+      }
+    },
+    [teacher, notify]
+  );
+
+  useEffect(() => {
+    const onConfigChanged = () => {
+      setRealtimeConfigRev((prev) => prev + 1);
+    };
+    window.addEventListener('ic3-supabase-config-changed', onConfigChanged);
+    return () => {
+      window.removeEventListener('ic3-supabase-config-changed', onConfigChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!teacher) return;
+    let cancelled = false;
+    let debounceTimer: number | null = null;
+    let activeChannel: { unsubscribe?: () => void } | null = null;
+    let activeSbClient: ReturnType<typeof createBrowserSupabaseClient> = null;
+    let eventSource: EventSource | null = null;
+    let pendingNotify = false;
+
+    const scheduleLiveSync = (shouldNotify: boolean) => {
+      if (shouldNotify) {
+        pendingNotify = true;
+      }
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        const notifyFlag = pendingNotify;
+        pendingNotify = false;
+        void syncLiveActivity({ notifyNewSubmission: notifyFlag });
+      }, 350);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const nowPerf =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (nowPerf - lastFocusSyncPerfRef.current < 3000) return;
+      lastFocusSyncPerfRef.current = nowPerf;
+      void syncLiveActivity({ notifyNewSubmission: true });
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    (async () => {
+      const rtConfig = await api.getSupabaseRealtimeConfig().catch(() => null);
+      if (cancelled) return;
+
+      if (rtConfig?.configured && rtConfig.url && rtConfig.anonKey) {
+        const sbClient = createBrowserSupabaseClient({
+          url: rtConfig.url,
+          anonKey: rtConfig.anonKey,
+        });
+        if (sbClient) {
+          activeSbClient = sbClient;
+          let hasSubscribedOnce = false;
+          const channel = sbClient
+            .channel(`ic3-admin-live-${Date.now()}`)
+            .on(
+              'postgres_changes',
+              {
+                event: '*',
+                schema: 'public',
+                table: 'student_task_submissions',
+              },
+              () => scheduleLiveSync(true)
+            )
+            .on(
+              'postgres_changes',
+              {
+                event: '*',
+                schema: 'public',
+                table: 'student_break_states',
+              },
+              () => scheduleLiveSync(false)
+            )
+            .subscribe((status) => {
+              if (status === 'SUBSCRIBED') {
+                if (hasSubscribedOnce) {
+                  scheduleLiveSync(true);
+                }
+                hasSubscribedOnce = true;
+              }
+            });
+          activeChannel = channel;
+          return;
+        }
+      }
+
+      if (typeof EventSource !== 'undefined') {
+        try {
+          eventSource = new EventSource('/api/live-events');
+          eventSource.addEventListener('activity', () => {
+            scheduleLiveSync(true);
+          });
+        } catch {
+          // Fallback to focus/visibility sync
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      if (activeChannel) {
+        if (activeSbClient) {
+          void activeSbClient.removeChannel(
+            activeChannel as Parameters<typeof activeSbClient.removeChannel>[0]
+          );
+        } else {
+          activeChannel.unsubscribe?.();
+        }
+      }
+      if (eventSource) {
+        eventSource.close();
+      }
+    };
+  }, [teacher, realtimeConfigRev, syncLiveActivity]);
 
   // Restore HttpOnly cookie session on F5/reload, or ?autostart=1 for automated inspection
   useEffect(() => {
@@ -278,6 +461,8 @@ export default function App() {
     setAuthToken(null);
     setTeacher(null);
     setDb(null);
+    knownSubmissionIdsRef.current = new Set();
+    hasInitializedSubmissionsRef.current = false;
     setActiveTab('overview');
     try {
       window.sessionStorage.removeItem(ACTIVE_TAB_KEY);

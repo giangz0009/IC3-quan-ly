@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BookOpenCheck,
   Calendar,
   Check,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Copy,
   Eye,
   FileSpreadsheet,
+  Layers,
   Pencil,
   Plus,
   RotateCcw,
@@ -30,6 +32,7 @@ import type {
 } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  applyQuestionSetToTaskDraft,
   buildAutoTaskTitle,
   buildClassStudentGradebookReport,
   buildGradebookClipboardText,
@@ -60,6 +63,7 @@ import {
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
   resolveClassPrimaryLevels,
+  resolveDefaultBankPartForModal,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
   sortStudentsVietnameseAlpha,
@@ -76,6 +80,7 @@ import {
   type SubmissionSortBy,
   type SubmissionStatusFilter,
   type SubmissionViewMode,
+  type TaskSourceMode,
 } from '../utils/ic3Rules';
 import {
   buildClassStudentGradebookExcelBuffer,
@@ -173,6 +178,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [showTaskModal, setShowTaskModal] = useState(false);
   const [editingTaskIdx, setEditingTaskIdx] = useState<number | null>(null);
   const [taskForm, setTaskForm] = useState<ClassTaskItem | null>(null);
+  const [taskSourceMode, setTaskSourceMode] =
+    useState<TaskSourceMode>('default_bank');
   const [selectedSetId, setSelectedSetId] = useState<string>('');
   const [titleTouched, setTitleTouched] = useState<boolean>(false);
   const [minScoreTouched, setMinScoreTouched] = useState<boolean>(false);
@@ -1048,7 +1055,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         ).map((q) => q.id)
       : [];
 
-    if (defaultSet) {
+    if (firstPart) {
+      initialTitle = buildAutoTaskTitle(
+        `${firstPart.level} — ${firstPart.title} (${firstPart.code})`
+      );
+    } else if (defaultSet) {
       const matchedMod = activeModules.find(
         (m) => m.level.toUpperCase() === (defaultSet.level ?? '').toUpperCase()
       );
@@ -1061,10 +1072,6 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           ? 'all'
           : matchedMod?.code ?? initialModuleFilter;
       initialQuestionIds = [...defaultSet.questionIds];
-    } else if (firstPart) {
-      initialTitle = buildAutoTaskTitle(
-        `${firstPart.level} — ${firstPart.title} (${firstPart.code})`
-      );
     }
 
     const nextTask: ClassTaskItem = {
@@ -1084,7 +1091,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       minScore: suggestDefaultMinScore(initialQuestionIds.length),
     };
     setEditingTaskIdx(null);
-    setSelectedSetId(defaultSet?.id ?? '');
+    setTaskSourceMode(firstPart ? 'default_bank' : defaultSet ? 'question_set' : 'default_bank');
+    setSelectedSetId(firstPart ? '' : defaultSet?.id ?? '');
     setTitleTouched(false);
     setMinScoreTouched(false);
     setTaskModalError(null);
@@ -1103,6 +1111,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         qs.questionIds.length === target.questionIds.length &&
         qs.questionIds.every((id, qIdx) => id === target.questionIds[qIdx])
     );
+    setTaskSourceMode(matchingSet ? 'question_set' : 'default_bank');
     setSelectedSetId(matchingSet?.id ?? '');
     setTitleTouched(true);
     setMinScoreTouched(true);
@@ -1111,87 +1120,65 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     setShowTaskModal(true);
   }
 
-  function handleSelectQuestionSetInModal(setId: string) {
-    if (!taskForm) return;
-    setSelectedSetId(setId);
+  function handleSwitchTaskSourceMode(nextMode: TaskSourceMode) {
+    if (!taskForm || nextMode === taskSourceMode) return;
     setTaskModalError(null);
-    if (!setId) {
-      const currentCodeUpper = taskForm.contentCode.trim().toUpperCase();
-      if (
-        currentCodeUpper === 'TỔNG HỢP' ||
-        currentCodeUpper.endsWith('-NGẪU NHIÊN') ||
-        currentCodeUpper.includes('+')
-      ) {
-        const currentMod =
-          activeModules.find(
-            (m) => m.level.toUpperCase() === taskForm.level.toUpperCase()
-          ) ?? activeModules[0];
-        if (currentMod) {
-          const cats = getActiveCategoriesForModuleInTasks(
-            currentMod.code,
-            activeParts,
-            db.knowledgeCategories
-          );
-          const matchedCat =
-            cats.find((c) => c.code === taskForm.category.toUpperCase()) ??
-            cats[0];
-          const nextPart = activeParts.find(
-            (p) => p.module === currentMod.code && p.category === matchedCat?.code
-          );
-          if (nextPart) {
-            const qIds = getPartQuestionsSorted(
-              db.questions,
-              nextPart.module,
-              nextPart.category,
-              nextPart.code
-            ).map((q) => q.id);
-            setTaskForm({
-              ...taskForm,
-              level: nextPart.level,
-              category: nextPart.category,
-              contentCode: nextPart.code,
-              moduleFilter: nextPart.module,
-              questionIds: qIds,
-              minScore: minScoreTouched
-                ? taskForm.minScore
-                : suggestDefaultMinScore(qIds.length),
-              title: titleTouched
-                ? taskForm.title
-                : editingTaskIdx === null
-                  ? buildAutoTaskTitle(
-                      `${nextPart.level} — ${nextPart.title} (${nextPart.code})`
-                    )
-                  : `${nextPart.level} — ${nextPart.title} (${nextPart.code})`,
-            });
-          }
-        }
+    setTaskSourceMode(nextMode);
+    const isEditing = editingTaskIdx !== null;
+
+    if (nextMode === 'question_set') {
+      const targetSet =
+        activeQuestionSets.find((qs) => qs.id === selectedSetId) ??
+        activeQuestionSets[0];
+      if (targetSet) {
+        setSelectedSetId(targetSet.id);
+        setTaskForm(
+          applyQuestionSetToTaskDraft(taskForm, targetSet, activeModules, {
+            isEditing,
+            titleTouched,
+            minScoreTouched,
+          })
+        );
+      } else {
+        setSelectedSetId('');
       }
       return;
     }
 
+    setSelectedSetId('');
+    setTaskForm(
+      resolveDefaultBankPartForModal(
+        taskForm,
+        {
+          activeModules,
+          activeParts,
+          knowledgeCategories: db.knowledgeCategories,
+          questions: db.questions,
+        },
+        {
+          isEditing,
+          titleTouched,
+          minScoreTouched,
+        }
+      )
+    );
+  }
+
+  function handleSelectQuestionSetInModal(setId: string) {
+    if (!taskForm) return;
+    setSelectedSetId(setId);
+    setTaskModalError(null);
+    if (!setId) return;
+
     const set = activeQuestionSets.find((qs) => qs.id === setId);
     if (!set) return;
-    const matchedMod = activeModules.find(
-      (m) => m.level.toUpperCase() === (set.level ?? '').toUpperCase()
+    setTaskForm(
+      applyQuestionSetToTaskDraft(taskForm, set, activeModules, {
+        isEditing: editingTaskIdx !== null,
+        titleTouched,
+        minScoreTouched,
+      })
     );
-    const nextCode = set.contentCode ?? taskForm.contentCode;
-    setTitleTouched(false);
-    setTaskForm({
-      ...taskForm,
-      title:
-        editingTaskIdx === null ? buildAutoTaskTitle(set.title) : set.title,
-      level: set.level ?? matchedMod?.level ?? taskForm.level,
-      category: set.category ?? taskForm.category,
-      contentCode: nextCode,
-      moduleFilter:
-        nextCode.trim().toUpperCase() === 'TỔNG HỢP'
-          ? 'all'
-          : matchedMod?.code ?? taskForm.moduleFilter,
-      questionIds: [...set.questionIds],
-      minScore: minScoreTouched
-        ? taskForm.minScore
-        : suggestDefaultMinScore(set.questionIds.length),
-    });
   }
 
   function handleChangeLevelInModal(nextLevel: IC3Level) {
@@ -1366,6 +1353,17 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   async function handleSaveTaskModal(e: React.FormEvent) {
     e.preventDefault();
     if (!canEdit || !effectiveClassId || !taskForm) return;
+
+    if (
+      taskSourceMode === 'question_set' &&
+      (!selectedSetId || !activeQuestionSets.some((qs) => qs.id === selectedSetId))
+    ) {
+      const msg =
+        'Vui lòng chọn một Bộ đề đang active hoặc chuyển sang cách giao từ Bộ đề mặc định.';
+      setTaskModalError(msg);
+      onNotify(msg, true);
+      return;
+    }
 
     const existingOriginal =
       editingTaskIdx !== null ? draft.tasks[editingTaskIdx] : null;
@@ -1901,292 +1899,6 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   : 'Lớp này chưa có nhiệm vụ nào.'}
               </div>
             )}
-          </>
-        )}
-      </section>
-
-      {/* Class Student Completion & Break Monitor */}
-      <section
-        data-testid="class-tasks-completion-section"
-        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 ${
-          completionExpanded ? 'space-y-4' : ''
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh ({classStudents.length})
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Chỉ tính các lượt nộp bài có điểm ≥ điểm sàn ({draft.tasks.length} nhiệm vụ ·{' '}
-              <span className="font-mono tabular-nums">
-                {unlockedStudentCount}/{classStudents.length}
-              </span>{' '}
-              HS mở giải lao).
-            </p>
-          </div>
-
-          <button
-            type="button"
-            data-testid="toggle-completion-section-btn"
-            aria-expanded={completionExpanded}
-            aria-controls="class-tasks-completion-panel"
-            onClick={() => setCompletionExpanded((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {completionExpanded ? (
-              <>
-                <ChevronUp className="w-3.5 h-3.5" />
-                <span>Thu gọn</span>
-              </>
-            ) : (
-              <>
-                <ChevronDown className="w-3.5 h-3.5" />
-                <span>Mở rộng</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {completionExpanded && (
-          <>
-            {canEdit && !loading && classStudents.length > 0 && (
-              <div
-                data-testid="break-reset-toolbar"
-                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
-              >
-                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                  {selectedBreakStudentIds.length > 0 ? (
-                    <>
-                      <span>
-                        Đã chọn{' '}
-                        <strong className="font-mono text-slate-900 dark:text-white">
-                          {selectedBreakStudentIds.length}
-                        </strong>{' '}
-                        học sinh
-                      </span>
-                      <button
-                        type="button"
-                        data-testid="clear-break-selection-btn"
-                        onClick={() => setSelectedBreakStudentIds([])}
-                        className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
-                      >
-                        Bỏ chọn
-                      </button>
-                    </>
-                  ) : (
-                    <span>
-                      Tích chọn học sinh để reset riêng, hoặc reset cả lớp về 0 giây.
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {selectedBreakStudentIds.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="reset-selected-break-btn"
-                      disabled={breakResetBusy}
-                      onClick={() =>
-                        openBreakResetModal({
-                          mode: 'selected',
-                          studentIds: selectedBreakStudentIds,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>
-                        Reset giải lao đã chọn ({selectedBreakStudentIds.length})
-                      </span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid="reset-class-break-btn"
-                    disabled={breakResetBusy || selectableBreakStudentIds.length === 0}
-                    onClick={() => openBreakResetModal({ mode: 'class' })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset giải lao cả lớp</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div
-              id="class-tasks-completion-panel"
-              className="overflow-x-auto overflow-y-auto max-h-[440px]"
-            >
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
-                  <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                    {canEdit && (
-                      <th className="py-2 pr-3 w-8 font-medium">
-                        <input
-                          type="checkbox"
-                          data-testid="select-all-break-students-checkbox"
-                          aria-label="Chọn tất cả học sinh để reset giờ giải lao"
-                          disabled={loading || selectableBreakStudentIds.length === 0}
-                          checked={breakSelectionState.allVisibleSelected}
-                          ref={(el) => {
-                            if (el) {
-                              el.indeterminate =
-                                breakSelectionState.someVisibleSelected;
-                            }
-                          }}
-                          onChange={() =>
-                            setSelectedBreakStudentIds((prev) =>
-                              toggleSelectAllVisibleStudents(
-                                prev,
-                                selectableBreakStudentIds
-                              )
-                            )
-                          }
-                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
-                        />
-                      </th>
-                    )}
-                    <th className="py-2 pr-4 font-medium">Mã HS</th>
-                    <th className="py-2 pr-4 font-medium">Họ và tên</th>
-                    <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
-                    <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
-                    <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
-                  </tr>
-                </thead>
-                {loading ? (
-                  <TableSkeletonRows
-                    rows={6}
-                    ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
-                    columns={[
-                      ...(canEdit
-                        ? [{ variant: 'mono' as const, widths: ['w-4'], cellClassName: 'py-2 pr-3' }]
-                        : []),
-                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                      { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
-                      { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
-                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
-                      { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
-                    ]}
-                  />
-                ) : (
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {classStudents.map((st) => {
-                      const completedTasks = draft.tasks.filter(
-                        (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
-                      ).length;
-                      const breakState = breakStateByStudent.get(st.id);
-                      const breakInfo = getStudentBreakDisplayInfo({
-                        student: st,
-                        tasks: draft.tasks,
-                        submissions: db.submissions,
-                        breakState,
-                        breakRewardMinutes: draft.breakRewardMinutes,
-                        nowMs: authoritativeNowMs,
-                      });
-                      const bestScore = db.submissions
-                        .filter((s) => s.studentId === st.id)
-                        .reduce((max, s) => Math.max(max, s.score), 0);
-                      const isDemo = Boolean(st.alwaysBreakReady);
-                      const isChecked =
-                        !isDemo && selectedBreakStudentIds.includes(st.id);
-
-                      return (
-                        <tr key={st.id} className="h-11">
-                          {canEdit && (
-                            <td className="py-2 pr-3">
-                              <input
-                                type="checkbox"
-                                data-testid={`select-break-student-${st.id}`}
-                                aria-label={`Chọn học sinh ${st.fullName} để reset giờ giải lao`}
-                                disabled={isDemo || breakResetBusy}
-                                title={
-                                  isDemo
-                                    ? 'Tài khoản Demo luôn mở giải lao'
-                                    : `Chọn ${st.fullName}`
-                                }
-                                checked={isChecked}
-                                onChange={() =>
-                                  setSelectedBreakStudentIds((prev) =>
-                                    toggleStudentSelection(prev, st.id)
-                                  )
-                                }
-                                className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
-                              />
-                            </td>
-                          )}
-                          <td className="py-2 pr-4 font-mono text-xs text-slate-500">
-                            {st.studentCode}
-                          </td>
-                          <td className="py-2 pr-4 font-medium">{st.fullName}</td>
-                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                            {completedTasks}/{draft.tasks.length} nhiệm vụ
-                          </td>
-                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
-                            {bestScore > 0 ? `${bestScore} điểm` : '—'}
-                          </td>
-                          <td
-                            className="py-2 text-right text-xs"
-                            data-testid={`student-break-status-${st.id}`}
-                          >
-                            {breakInfo.mode === 'demo' ? (
-                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                                Luôn mở (Demo)
-                              </span>
-                            ) : breakInfo.mode === 'active' ? (
-                              <div className="inline-flex items-center justify-end gap-2">
-                                <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
-                                  Đang mở ({formatDuration(breakInfo.remainingSeconds)})
-                                </span>
-                                {canEdit && (
-                                  <button
-                                    type="button"
-                                    data-testid={`reset-student-break-btn-${st.id}`}
-                                    aria-label={`Reset giờ giải lao của ${st.fullName} về 0`}
-                                    disabled={breakResetBusy}
-                                    onClick={() =>
-                                      openBreakResetModal({
-                                        mode: 'single',
-                                        studentIds: [st.id],
-                                        studentName: st.fullName,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 cursor-pointer"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>Reset 0s</span>
-                                  </button>
-                                )}
-                              </div>
-                            ) : breakInfo.mode === 'expired' ? (
-                              <span className="text-amber-700 dark:text-amber-400 font-medium">
-                                Đã hết giờ giải lao
-                              </span>
-                            ) : (
-                              <span className="text-slate-500 dark:text-slate-400">
-                                Đang khóa
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {classStudents.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={canEdit ? 6 : 5}
-                          className="py-8 text-center text-sm text-slate-500"
-                        >
-                          Lớp này chưa có học sinh nào.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                )}
-              </table>
-            </div>
           </>
         )}
       </section>
@@ -3795,6 +3507,292 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         )}
       </section>
 
+      {/* Class Student Completion & Break Monitor */}
+      <section
+        data-testid="class-tasks-completion-section"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 ${
+          completionExpanded ? 'space-y-4' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh ({classStudents.length})
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Chỉ tính các lượt nộp bài có điểm ≥ điểm sàn ({draft.tasks.length} nhiệm vụ ·{' '}
+              <span className="font-mono tabular-nums">
+                {unlockedStudentCount}/{classStudents.length}
+              </span>{' '}
+              HS mở giải lao).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="toggle-completion-section-btn"
+            aria-expanded={completionExpanded}
+            aria-controls="class-tasks-completion-panel"
+            onClick={() => setCompletionExpanded((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {completionExpanded ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Thu gọn</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Mở rộng</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {completionExpanded && (
+          <>
+            {canEdit && !loading && classStudents.length > 0 && (
+              <div
+                data-testid="break-reset-toolbar"
+                className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40"
+              >
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  {selectedBreakStudentIds.length > 0 ? (
+                    <>
+                      <span>
+                        Đã chọn{' '}
+                        <strong className="font-mono text-slate-900 dark:text-white">
+                          {selectedBreakStudentIds.length}
+                        </strong>{' '}
+                        học sinh
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="clear-break-selection-btn"
+                        onClick={() => setSelectedBreakStudentIds([])}
+                        className="text-blue-600 dark:text-blue-400 hover:underline font-medium cursor-pointer"
+                      >
+                        Bỏ chọn
+                      </button>
+                    </>
+                  ) : (
+                    <span>
+                      Tích chọn học sinh để reset riêng, hoặc reset cả lớp về 0 giây.
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedBreakStudentIds.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="reset-selected-break-btn"
+                      disabled={breakResetBusy}
+                      onClick={() =>
+                        openBreakResetModal({
+                          mode: 'selected',
+                          studentIds: selectedBreakStudentIds,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        Reset giải lao đã chọn ({selectedBreakStudentIds.length})
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="reset-class-break-btn"
+                    disabled={breakResetBusy || selectableBreakStudentIds.length === 0}
+                    onClick={() => openBreakResetModal({ mode: 'class' })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset giải lao cả lớp</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              id="class-tasks-completion-panel"
+              className="overflow-x-auto overflow-y-auto max-h-[440px]"
+            >
+              <table className="w-full text-left text-sm">
+                <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
+                  <tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    {canEdit && (
+                      <th className="py-2 pr-3 w-8 font-medium">
+                        <input
+                          type="checkbox"
+                          data-testid="select-all-break-students-checkbox"
+                          aria-label="Chọn tất cả học sinh để reset giờ giải lao"
+                          disabled={loading || selectableBreakStudentIds.length === 0}
+                          checked={breakSelectionState.allVisibleSelected}
+                          ref={(el) => {
+                            if (el) {
+                              el.indeterminate =
+                                breakSelectionState.someVisibleSelected;
+                            }
+                          }}
+                          onChange={() =>
+                            setSelectedBreakStudentIds((prev) =>
+                              toggleSelectAllVisibleStudents(
+                                prev,
+                                selectableBreakStudentIds
+                              )
+                            )
+                          }
+                          className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                        />
+                      </th>
+                    )}
+                    <th className="py-2 pr-4 font-medium">Mã HS</th>
+                    <th className="py-2 pr-4 font-medium">Họ và tên</th>
+                    <th className="py-2 pr-4 font-medium">Tiến độ nhiệm vụ</th>
+                    <th className="py-2 pr-4 font-medium">Điểm cao nhất</th>
+                    <th className="py-2 font-medium text-right">Khu vực Giải lao</th>
+                  </tr>
+                </thead>
+                {loading ? (
+                  <TableSkeletonRows
+                    rows={6}
+                    ariaLabel="Đang tải tiến độ hoàn thành nhiệm vụ của học sinh..."
+                    columns={[
+                      ...(canEdit
+                        ? [{ variant: 'mono' as const, widths: ['w-4'], cellClassName: 'py-2 pr-3' }]
+                        : []),
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', widths: ['w-36', 'w-44', 'w-32'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', widths: ['w-24', 'w-28'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'mono', widths: ['w-16', 'w-20'], cellClassName: 'py-2 pr-4' },
+                      { variant: 'text', align: 'right', widths: ['w-24', 'w-28'], cellClassName: 'py-2 text-right' },
+                    ]}
+                  />
+                ) : (
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {classStudents.map((st) => {
+                      const completedTasks = draft.tasks.filter(
+                        (t) => evaluateTaskCompletion(db.submissions, st.id, t).completed
+                      ).length;
+                      const breakState = breakStateByStudent.get(st.id);
+                      const breakInfo = getStudentBreakDisplayInfo({
+                        student: st,
+                        tasks: draft.tasks,
+                        submissions: db.submissions,
+                        breakState,
+                        breakRewardMinutes: draft.breakRewardMinutes,
+                        nowMs: authoritativeNowMs,
+                      });
+                      const bestScore = db.submissions
+                        .filter((s) => s.studentId === st.id)
+                        .reduce((max, s) => Math.max(max, s.score), 0);
+                      const isDemo = Boolean(st.alwaysBreakReady);
+                      const isChecked =
+                        !isDemo && selectedBreakStudentIds.includes(st.id);
+
+                      return (
+                        <tr key={st.id} className="h-11">
+                          {canEdit && (
+                            <td className="py-2 pr-3">
+                              <input
+                                type="checkbox"
+                                data-testid={`select-break-student-${st.id}`}
+                                aria-label={`Chọn học sinh ${st.fullName} để reset giờ giải lao`}
+                                disabled={isDemo || breakResetBusy}
+                                title={
+                                  isDemo
+                                    ? 'Tài khoản Demo luôn mở giải lao'
+                                    : `Chọn ${st.fullName}`
+                                }
+                                checked={isChecked}
+                                onChange={() =>
+                                  setSelectedBreakStudentIds((prev) =>
+                                    toggleStudentSelection(prev, st.id)
+                                  )
+                                }
+                                className="rounded border-slate-300 dark:border-slate-600 text-blue-600 cursor-pointer disabled:opacity-40"
+                              />
+                            </td>
+                          )}
+                          <td className="py-2 pr-4 font-mono text-xs text-slate-500">
+                            {st.studentCode}
+                          </td>
+                          <td className="py-2 pr-4 font-medium">{st.fullName}</td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                            {completedTasks}/{draft.tasks.length} nhiệm vụ
+                          </td>
+                          <td className="py-2 pr-4 font-mono text-xs tabular-nums">
+                            {bestScore > 0 ? `${bestScore} điểm` : '—'}
+                          </td>
+                          <td
+                            className="py-2 text-right text-xs"
+                            data-testid={`student-break-status-${st.id}`}
+                          >
+                            {breakInfo.mode === 'demo' ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                Luôn mở (Demo)
+                              </span>
+                            ) : breakInfo.mode === 'active' ? (
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <span className="text-emerald-700 dark:text-emerald-400 font-medium tabular-nums">
+                                  Đang mở ({formatDuration(breakInfo.remainingSeconds)})
+                                </span>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    data-testid={`reset-student-break-btn-${st.id}`}
+                                    aria-label={`Reset giờ giải lao của ${st.fullName} về 0`}
+                                    disabled={breakResetBusy}
+                                    onClick={() =>
+                                      openBreakResetModal({
+                                        mode: 'single',
+                                        studentIds: [st.id],
+                                        studentName: st.fullName,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-40 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Reset 0s</span>
+                                  </button>
+                                )}
+                              </div>
+                            ) : breakInfo.mode === 'expired' ? (
+                              <span className="text-amber-700 dark:text-amber-400 font-medium">
+                                Đã hết giờ giải lao
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                Đang khóa
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {classStudents.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={canEdit ? 6 : 5}
+                          className="py-8 text-center text-sm text-slate-500"
+                        >
+                          Lớp này chưa có học sinh nào.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
       {/* Modal 1: Chỉnh sửa Thông tin chung đợt bài tập */}
       {canEdit && showHeaderModal && (
         <div
@@ -3957,8 +3955,18 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         const isCategoryAggregateSelected =
           hasCategoryAggregateOption &&
           taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP';
+        const missingSelectedQuestionSet =
+          taskSourceMode === 'question_set' &&
+          (!selectedSetId ||
+            !activeQuestionSets.some((qs) => qs.id === selectedSetId));
         const submitDisabled =
-          saving || (!isEditing && (hasZeroActiveParts || Boolean(currentTaskError)));
+          saving ||
+          missingSelectedQuestionSet ||
+          (!isEditing && (hasZeroActiveParts || Boolean(currentTaskError)));
+
+        const selectedQuestionSetRecord = activeQuestionSets.find(
+          (qs) => qs.id === selectedSetId
+        );
 
         return (
           <div
@@ -4043,8 +4051,8 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-8">
                     <label htmlFor="task-modal-title-input" className="block text-xs font-medium mb-1">
                       Tên nhiệm vụ
                     </label>
@@ -4061,190 +4069,361 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
                     />
                   </div>
-                  <div>
-                    <label htmlFor="task-modal-set-select" className="block text-xs font-medium mb-1">
-                      Áp nhanh từ Bộ đề (đang active)
+                  <div className="sm:col-span-4">
+                    <label htmlFor="task-modal-mode" className="block text-xs font-medium mb-1">
+                      Chế độ làm bài
                     </label>
                     <select
-                      id="task-modal-set-select"
-                      disabled={activeQuestionSets.length === 0}
-                      value={selectedSetId}
-                      onChange={(e) => handleSelectQuestionSetInModal(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                      id="task-modal-mode"
+                      value={taskForm.quizMode}
+                      onChange={(e) =>
+                        setTaskForm({ ...taskForm, quizMode: e.target.value as QuizMode })
+                      }
+                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     >
-                      <option value="">
-                        {activeQuestionSets.length === 0
-                          ? '-- Chưa có bộ đề active --'
-                          : '-- Tự chọn theo Phần kiến thức --'}
-                      </option>
-                      {activeQuestionSets.map((qs) => (
-                        <option key={qs.id} value={qs.id}>
-                          {qs.title} ({qs.questionIds.length} câu)
-                        </option>
-                      ))}
+                      <option value="practice">Luyện tập</option>
+                      <option value="exam">Thi thử</option>
                     </select>
                   </div>
                 </div>
 
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label htmlFor="task-modal-mode" className="block text-xs font-medium mb-1">
-                        Chế độ làm bài
-                      </label>
-                      <select
-                        id="task-modal-mode"
-                        value={taskForm.quizMode}
-                        onChange={(e) =>
-                          setTaskForm({ ...taskForm, quizMode: e.target.value as QuizMode })
-                        }
-                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      >
-                        <option value="practice">Luyện tập</option>
-                        <option value="exam">Thi thử</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="task-modal-level" className="block text-xs font-medium mb-1">
-                        Cấp độ
-                      </label>
-                      <select
-                        id="task-modal-level"
-                        disabled={!isEditing && hasZeroActiveParts}
-                        value={taskForm.level}
-                        onChange={(e) =>
-                          handleChangeLevelInModal(e.target.value as IC3Level)
-                        }
-                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
-                      >
-                        {activeModules.length === 0 && !isEditingLegacyInactive && (
-                          <option value="">-- Không có --</option>
-                        )}
-                        {activeModules.map((m) => (
-                          <option key={m.code} value={m.level}>
-                            {m.level} — {m.title}
-                          </option>
-                        ))}
-                        {isEditingLegacyInactive &&
-                          taskForm.level &&
-                          !activeModules.some(
-                            (m) =>
-                              m.level.toUpperCase() === taskForm.level.toUpperCase()
-                          ) && (
-                            <option value={taskForm.level}>
-                              {taskForm.level} (Đang tạm tắt)
-                            </option>
-                          )}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="task-modal-cat" className="block text-xs font-medium mb-1">
-                        Nhóm kiến thức
-                      </label>
-                      <select
-                        id="task-modal-cat"
-                        disabled={!isEditing && hasZeroActiveParts}
-                        value={taskForm.category}
-                        onChange={(e) =>
-                          handleChangeCategoryInModal(
-                            e.target.value as KnowledgeCategory
-                          )
-                        }
-                        className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
-                      >
-                        {modalCategories.length === 0 && !isEditingLegacyInactive && (
-                          <option value="">-- Không có --</option>
-                        )}
-                        {modalCategories.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.code} — {c.title}
-                          </option>
-                        ))}
-                        {(isEditingLegacyInactive || isSelectedCompositeSet) &&
-                          taskForm.category &&
-                          !modalCategories.some(
-                            (c) =>
-                              c.code.toUpperCase() ===
-                              taskForm.category.toUpperCase()
-                          ) && (
-                            <option value={taskForm.category}>
-                              {taskForm.category}{' '}
-                              {isSelectedCompositeSet ? '(Theo bộ đề)' : '(Đang tạm tắt)'}
-                            </option>
-                          )}
-                      </select>
-                    </div>
+                {/* Khu vực chọn 1 trong 2 cách giao nhiệm vụ tách biệt hoàn toàn */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Cách chọn nguồn câu hỏi (chọn 1 trong 2 phần)
+                    </span>
                   </div>
-                  <div>
-                    <label htmlFor="task-modal-code" className="block text-xs font-medium mb-1">
-                      Phần kiến thức (đang active)
-                    </label>
-                    <select
-                      id="task-modal-code"
-                      data-testid="task-modal-part-select"
+
+                  <div
+                    role="tablist"
+                    aria-label="Cách chọn nguồn câu hỏi cho nhiệm vụ"
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={taskSourceMode === 'default_bank'}
+                      data-testid="task-source-tab-default"
                       disabled={!isEditing && hasZeroActiveParts}
-                      value={taskForm.contentCode}
-                      onChange={(e) => handleChangePartInModal(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
+                      onClick={() => handleSwitchTaskSourceMode('default_bank')}
+                      className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                        taskSourceMode === 'default_bank'
+                          ? 'border-blue-600 bg-white dark:bg-slate-900 ring-1 ring-blue-600/30 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900'
+                      }`}
                     >
-                      {modalParts.length === 0 &&
-                        !isEditingLegacyInactive &&
-                        !isSelectedCompositeSet && (
-                          <option value="">-- Không có phần active --</option>
-                        )}
-                      {modalParts.map((p) => {
-                        const qCount =
-                          partQuestionCounts.get(
-                            `${p.module}::${p.category}::${p.code}`
-                          ) ?? 0;
-                        return (
-                          <option key={p.id} value={p.code}>
-                            {p.code} — {p.title} ({qCount} câu)
-                          </option>
-                        );
-                      })}
-                      {hasCategoryAggregateOption && (
-                        <option value="Tổng hợp">
-                          Tổng hợp — Toàn bộ phần đang active (
-                          {modalParts.map((p) => p.code).join(', ')} ·{' '}
-                          {aggregateCategoryQuestions.length} câu)
-                        </option>
-                      )}
-                      {isSelectedCompositeSet &&
-                        taskForm.contentCode &&
-                        !modalParts.some(
-                          (p) =>
-                            p.code.toUpperCase() ===
-                            taskForm.contentCode.toUpperCase()
-                        ) &&
-                        !(
-                          hasCategoryAggregateOption &&
-                          taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
-                        ) && (
-                          <option value={taskForm.contentCode}>
-                            {taskForm.contentCode} (Theo bộ đề đang chọn)
-                          </option>
-                        )}
-                      {isEditingLegacyInactive &&
-                        taskForm.contentCode &&
-                        !modalParts.some(
-                          (p) =>
-                            p.code.toUpperCase() ===
-                            taskForm.contentCode.toUpperCase()
-                        ) &&
-                        !(
-                          hasCategoryAggregateOption &&
-                          taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
-                        ) && (
-                          <option value={taskForm.contentCode}>
-                            {taskForm.contentCode} (Đang tạm tắt)
-                          </option>
-                        )}
-                    </select>
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      Chỉ hiển thị các Mô-đun, Nhóm và Phần kiến thức đang ở trạng thái bật (active) trong Ngân hàng Câu hỏi. Chọn <strong>Tổng hợp</strong> để gộp toàn bộ câu hỏi của các phần đang active trong nhóm.
-                    </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                            taskSourceMode === 'default_bank'
+                              ? 'text-blue-700 dark:text-blue-300'
+                              : 'text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>1. Bộ đề mặc định</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {activeParts.length} phần
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Chọn trực tiếp theo Cấp độ → Nhóm → Phần kiến thức
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={taskSourceMode === 'question_set'}
+                      data-testid="task-source-tab-set"
+                      disabled={!isEditing && hasZeroActiveParts}
+                      onClick={() => handleSwitchTaskSourceMode('question_set')}
+                      className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                        taskSourceMode === 'question_set'
+                          ? 'border-blue-600 bg-white dark:bg-slate-900 ring-1 ring-blue-600/30 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                            taskSourceMode === 'question_set'
+                              ? 'text-blue-700 dark:text-blue-300'
+                              : 'text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5 shrink-0" />
+                          <span>2. Áp nhanh từ Bộ đề</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {activeQuestionSets.length} bộ
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Dùng bộ đề đã tạo sẵn (theo khoảng, ngẫu nhiên, kết hợp)
+                      </p>
+                    </button>
                   </div>
+
+                  {taskSourceMode === 'question_set' ? (
+                    <div
+                      role="tabpanel"
+                      data-testid="task-source-panel-set"
+                      className="space-y-3 pt-1"
+                    >
+                      {activeQuestionSets.length === 0 ? (
+                        <div className="p-3.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Hiện chưa có Bộ đề tạo sẵn nào đang active trong Ngân hàng Câu hỏi.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchTaskSourceMode('default_bank')}
+                            className="px-2.5 py-1 text-xs font-semibold rounded-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-100/60 cursor-pointer"
+                          >
+                            Chuyển sang Bộ đề mặc định
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <label
+                              htmlFor="task-modal-set-select"
+                              className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                            >
+                              Chọn Bộ đề đã tạo (đang active)
+                            </label>
+                            <select
+                              id="task-modal-set-select"
+                              value={selectedSetId}
+                              onChange={(e) => handleSelectQuestionSetInModal(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            >
+                              {activeQuestionSets.map((qs) => (
+                                <option key={qs.id} value={qs.id}>
+                                  {qs.title} ({qs.questionIds.length} câu)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {selectedQuestionSetRecord && (
+                            <div
+                              data-testid="task-selected-set-summary"
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1"
+                            >
+                              <span>
+                                Cấp độ:{' '}
+                                <strong className="font-mono text-slate-900 dark:text-white">
+                                  {taskForm.level || '—'}
+                                </strong>
+                              </span>
+                              <span>
+                                Nhóm:{' '}
+                                <strong className="font-mono text-slate-900 dark:text-white">
+                                  {taskForm.category || '—'}
+                                </strong>
+                              </span>
+                              <span>
+                                Mã phần / bộ đề:{' '}
+                                <strong className="font-mono text-blue-700 dark:text-blue-300">
+                                  {taskForm.contentCode || '—'}
+                                </strong>
+                              </span>
+                              <span>
+                                Số câu:{' '}
+                                <strong className="font-mono text-slate-900 dark:text-white">
+                                  {selectedQuestionSetRecord.questionIds.length} câu
+                                </strong>
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      role="tabpanel"
+                      data-testid="task-source-panel-default"
+                      className="space-y-3 pt-1"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label htmlFor="task-modal-level" className="block text-xs font-medium mb-1">
+                            Cấp độ
+                          </label>
+                          <select
+                            id="task-modal-level"
+                            disabled={!isEditing && hasZeroActiveParts}
+                            value={taskForm.level}
+                            onChange={(e) =>
+                              handleChangeLevelInModal(e.target.value as IC3Level)
+                            }
+                            className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+                          >
+                            {activeModules.length === 0 && !isEditingLegacyInactive && (
+                              <option value="">-- Không có --</option>
+                            )}
+                            {activeModules.map((m) => (
+                              <option key={m.code} value={m.level}>
+                                {m.level} — {m.title}
+                              </option>
+                            ))}
+                            {isEditingLegacyInactive &&
+                              taskForm.level &&
+                              !activeModules.some(
+                                (m) =>
+                                  m.level.toUpperCase() === taskForm.level.toUpperCase()
+                              ) && (
+                                <option value={taskForm.level}>
+                                  {taskForm.level} (Đang tạm tắt)
+                                </option>
+                              )}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="task-modal-cat" className="block text-xs font-medium mb-1">
+                            Nhóm kiến thức
+                          </label>
+                          <select
+                            id="task-modal-cat"
+                            disabled={!isEditing && hasZeroActiveParts}
+                            value={taskForm.category}
+                            onChange={(e) =>
+                              handleChangeCategoryInModal(
+                                e.target.value as KnowledgeCategory
+                              )
+                            }
+                            className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+                          >
+                            {modalCategories.length === 0 && !isEditingLegacyInactive && (
+                              <option value="">-- Không có --</option>
+                            )}
+                            {modalCategories.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.code} — {c.title}
+                              </option>
+                            ))}
+                            {(isEditingLegacyInactive || isSelectedCompositeSet) &&
+                              taskForm.category &&
+                              !modalCategories.some(
+                                (c) =>
+                                  c.code.toUpperCase() ===
+                                  taskForm.category.toUpperCase()
+                              ) && (
+                                <option value={taskForm.category}>
+                                  {taskForm.category}{' '}
+                                  {isSelectedCompositeSet ? '(Theo bộ đề)' : '(Đang tạm tắt)'}
+                                </option>
+                              )}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="task-modal-module" className="block text-xs font-medium mb-1">
+                            Bộ lọc Mô-đun
+                          </label>
+                          <select
+                            id="task-modal-module"
+                            value={taskForm.moduleFilter}
+                            onChange={(e) =>
+                              setTaskForm({
+                                ...taskForm,
+                                moduleFilter: e.target.value as 'all' | IC3Module,
+                              })
+                            }
+                            className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value="all">Tất cả mô-đun đang active</option>
+                            {activeModules.map((m) => (
+                              <option key={m.code} value={m.code}>
+                                {m.title}
+                              </option>
+                            ))}
+                            {isEditingLegacyInactive &&
+                              taskForm.moduleFilter !== 'all' &&
+                              !activeModules.some((m) => m.code === taskForm.moduleFilter) && (
+                                <option value={taskForm.moduleFilter}>
+                                  {taskForm.moduleFilter} (Đang tạm tắt)
+                                </option>
+                              )}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="task-modal-code" className="block text-xs font-medium mb-1">
+                          Phần kiến thức (đang active)
+                        </label>
+                        <select
+                          id="task-modal-code"
+                          data-testid="task-modal-part-select"
+                          disabled={!isEditing && hasZeroActiveParts}
+                          value={taskForm.contentCode}
+                          onChange={(e) => handleChangePartInModal(e.target.value)}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+                        >
+                          {modalParts.length === 0 &&
+                            !isEditingLegacyInactive &&
+                            !isSelectedCompositeSet && (
+                              <option value="">-- Không có phần active --</option>
+                            )}
+                          {modalParts.map((p) => {
+                            const qCount =
+                              partQuestionCounts.get(
+                                `${p.module}::${p.category}::${p.code}`
+                              ) ?? 0;
+                            return (
+                              <option key={p.id} value={p.code}>
+                                {p.code} — {p.title} ({qCount} câu)
+                              </option>
+                            );
+                          })}
+                          {hasCategoryAggregateOption && (
+                            <option value="Tổng hợp">
+                              Tổng hợp — Toàn bộ phần đang active (
+                              {modalParts.map((p) => p.code).join(', ')} ·{' '}
+                              {aggregateCategoryQuestions.length} câu)
+                            </option>
+                          )}
+                          {isSelectedCompositeSet &&
+                            taskForm.contentCode &&
+                            !modalParts.some(
+                              (p) =>
+                                p.code.toUpperCase() ===
+                                taskForm.contentCode.toUpperCase()
+                            ) &&
+                            !(
+                              hasCategoryAggregateOption &&
+                              taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
+                            ) && (
+                              <option value={taskForm.contentCode}>
+                                {taskForm.contentCode} (Theo bộ đề đang chọn)
+                              </option>
+                            )}
+                          {isEditingLegacyInactive &&
+                            taskForm.contentCode &&
+                            !modalParts.some(
+                              (p) =>
+                                p.code.toUpperCase() ===
+                                taskForm.contentCode.toUpperCase()
+                            ) &&
+                            !(
+                              hasCategoryAggregateOption &&
+                              taskForm.contentCode.trim().toUpperCase() === 'TỔNG HỢP'
+                            ) && (
+                              <option value={taskForm.contentCode}>
+                                {taskForm.contentCode} (Đang tạm tắt)
+                              </option>
+                            )}
+                        </select>
+                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          Chỉ hiển thị các Mô-đun, Nhóm và Phần kiến thức đang bật (active) trong Ngân hàng Câu hỏi. Chọn <strong>Tổng hợp</strong> để gộp toàn bộ câu hỏi của các phần đang active trong nhóm.
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -4305,51 +4484,19 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="task-modal-desc" className="block text-xs font-medium mb-1">
-                      Mô tả hướng dẫn
-                    </label>
-                    <input
-                      id="task-modal-desc"
-                      type="text"
-                      value={taskForm.description}
-                      onChange={(e) =>
-                        setTaskForm({ ...taskForm, description: e.target.value })
-                      }
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="task-modal-module" className="block text-xs font-medium mb-1">
-                      Bộ lọc Mô-đun
-                    </label>
-                    <select
-                      id="task-modal-module"
-                      value={taskForm.moduleFilter}
-                      onChange={(e) =>
-                        setTaskForm({
-                          ...taskForm,
-                          moduleFilter: e.target.value as 'all' | IC3Module,
-                        })
-                      }
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="all">Tất cả mô-đun đang active</option>
-                      {activeModules.map((m) => (
-                        <option key={m.code} value={m.code}>
-                          {m.title}
-                        </option>
-                      ))}
-                      {isEditingLegacyInactive &&
-                        taskForm.moduleFilter !== 'all' &&
-                        !activeModules.some((m) => m.code === taskForm.moduleFilter) && (
-                          <option value={taskForm.moduleFilter}>
-                            {taskForm.moduleFilter} (Đang tạm tắt)
-                          </option>
-                        )}
-                    </select>
-                  </div>
+                <div>
+                  <label htmlFor="task-modal-desc" className="block text-xs font-medium mb-1">
+                    Mô tả hướng dẫn
+                  </label>
+                  <input
+                    id="task-modal-desc"
+                    type="text"
+                    value={taskForm.description}
+                    onChange={(e) =>
+                      setTaskForm({ ...taskForm, description: e.target.value })
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
                 </div>
 
                 <div className="text-xs text-slate-500 dark:text-slate-400">

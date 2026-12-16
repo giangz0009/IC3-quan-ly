@@ -1,7 +1,7 @@
 # Tính năng 02: Tổng quan Dashboard
 
-**Trạng thái:** Đã hoàn thành  
-**Cập nhật lần cuối:** 2026-12-02
+**Trạng thái:** Đã hoàn thành (cập nhật Realtime khi học sinh nộp bài)  
+**Cập nhật lần cuối:** 2026-12-16
 
 ---
 
@@ -11,7 +11,7 @@
 |---|---|---|
 | Frontend | `src/components/OverviewView.tsx` | Component `OverviewView` |
 | Logic thuần | `src/utils/ic3Rules.ts` | `isStudentBreakUnlocked()`, `formatDuration()` |
-| Điều phối | `src/App.tsx` | Truyền `db`, `scopedSchoolId`, `onNavigate` khi `activeTab === 'overview'` |
+| Điều phối | `src/App.tsx` | Truyền `db`, `scopedSchoolId`, `loading`, `onNavigate`; tự đồng bộ `submissions` & `breakStates` Realtime để Dashboard cập nhật trực tiếp không cần F5 |
 
 ---
 
@@ -32,6 +32,7 @@ Tab **Tổng quan** là màn hình mặc định ngay sau khi đăng nhập, cun
   - Có nút chuyển nhanh sang tab **Giao Bài tập Lớp**.
 - **Lượt nộp bài gần nhất (5 cột):**
   - Hiển thị tối đa **6 lượt nộp mới nhất** (`visibleSubmissions.slice(0, 6)`), gồm tên học sinh, tên lớp, tên nhiệm vụ, lần làm (`attemptNumber/requiredAttempts`), thời lượng làm bài (`formatDuration`), điểm và trạng thái `Đạt chuẩn` / `Dưới sàn {minScore}`.
+  - Tự động cập nhật ngay khi học sinh hoàn thành bài tập qua kênh Realtime (`App.tsx` + `GET /api/live-activity`).
   - Có nút chuyển nhanh sang tab **Thống kê & Báo cáo**.
 
 ---
@@ -43,15 +44,9 @@ Tab **Tổng quan** là màn hình mặc định ngay sau khi đăng nhập, cun
 
 ---
 
-## 4. Hạn chế hiện tại & Hướng phát triển
+## 4. Nhật ký thay đổi
 
-- Số liệu hiển thị được nạp qua `GET /api/bootstrap` trực tiếp từ 17 bảng Supabase tại thời điểm mở/làm mới dữ liệu (bao gồm `student_task_submissions`, `student_break_states`, `battle_rooms`); chưa tự động đăng ký WebSocket realtime liên tục trên màn hình Tổng quan (cần nhấn làm mới hoặc chuyển tab để cập nhật lượt nộp mới nhất từ học sinh).
-
----
-
-## 5. Nhật ký thay đổi
-
+- **2026-12-16:** Hỗ trợ tự động cập nhật **Realtime** (qua Supabase Realtime `postgres_changes`, SSE `/api/live-events` và `focus`/`visibilitychange`) cho thẻ KPI điểm trung bình, tiến độ lớp và danh sách 6 lượt nộp gần nhất ngay khi học sinh làm xong bài tập.
 - **2026-12-02:** Cập nhật thẻ KPI *Điểm trung bình lượt nộp* theo cơ chế tính điểm `số câu đúng × 10` (`điểm` thay cho `/1000`) và tính tỷ lệ đạt điểm sàn theo `sub.metMinScore`.
 - **2026-11-24:** Cập nhật tài liệu phản ánh dữ liệu Tổng quan được đọc trực tiếp từ 17 bảng Supabase qua `server/supabaseStore.ts` (`GET /api/bootstrap`).
-- **2026-11-21:** Cập nhật mô hình tổng quan liên trường thống nhất cho cả 3 cấp giáo viên (LV1, LV2, Master).
-- **2026-11-20:** Rà soát và tách tài liệu mô tả riêng cho tab Tổng quan Dashboard.
+- **2026-11-21 – 2026-11-20:** Mô hình liên trường thống nhất & tách tài liệu riêng cho tab Tổng quan.

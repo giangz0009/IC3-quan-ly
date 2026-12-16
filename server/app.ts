@@ -107,6 +107,7 @@ import {
   deleteSubmissionOnSupabase,
   deleteTeacherOnSupabaseServer,
   fetchAdminDatabaseFromSupabase,
+  fetchLiveActivityFromSupabase,
   fetchSupabaseSampleQuestionsOnServer,
   syncClassStudentRanksOnSupabase,
   findAdminTeacherInSupabaseByEmail,
@@ -156,6 +157,8 @@ function readHeaderValue(
 
 function resolveSupabaseFromRequest(req?: express.Request): {
   client: SupabaseClient | null;
+  url: string;
+  anonKey: string;
   invalidReason?: string;
   envConfigured: boolean;
 } {
@@ -182,11 +185,13 @@ function resolveSupabaseFromRequest(req?: express.Request): {
   const anonKey = bodyKey || headerKey || envKey;
 
   if (!url || !anonKey) {
-    return { client: null, envConfigured };
+    return { client: null, url: '', anonKey: '', envConfigured };
   }
   if (!isSafeRemoteSupabaseUrl(url)) {
     return {
       client: null,
+      url: '',
+      anonKey: '',
       envConfigured,
       invalidReason:
         'Supabase Project URL không hợp lệ hoặc không thuộc máy chủ công khai được phép kết nối.',
@@ -196,10 +201,12 @@ function resolveSupabaseFromRequest(req?: express.Request): {
     const client = createClient(url, anonKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    return { client, envConfigured };
+    return { client, url, anonKey, envConfigured };
   } catch {
     return {
       client: null,
+      url: '',
+      anonKey: '',
       envConfigured,
       invalidReason: 'Không thể khởi tạo kết nối tới Supabase.',
     };
@@ -476,6 +483,17 @@ export function createApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+
+  const localLiveSubscribers = new Set<() => void>();
+  const broadcastLocalLiveEvent = () => {
+    for (const notifyClient of localLiveSubscribers) {
+      try {
+        notifyClient();
+      } catch {
+        // Ignore broken SSE listeners
+      }
+    }
+  };
 
   // Support rewritten serverless paths (?__path=...) and stripped /api prefixes
   app.use((req, _res, next) => {
@@ -844,6 +862,67 @@ export function createApp(): express.Express {
       });
     })
   );
+
+  app.get('/api/supabase/realtime-config', requireAuth, (req, res) => {
+    const { client, url, anonKey } = resolveSupabaseFromRequest(req);
+    return res.json({
+      configured: Boolean(client && url && anonKey),
+      url: client ? url : '',
+      anonKey: client ? anonKey : '',
+    });
+  });
+
+  app.get(
+    '/api/live-activity',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const { client: sbClient } = resolveSupabaseFromRequest(req);
+      const localDb = getLocalDb();
+      if (sbClient) {
+        try {
+          const live = await fetchLiveActivityFromSupabase(sbClient);
+          return res.json(live);
+        } catch (err) {
+          if (!isMissingSchemaError(err)) {
+            throw err;
+          }
+        }
+      }
+      const nowMs = Date.now();
+      return res.json({
+        serverNow: new Date(nowMs).toISOString(),
+        submissions: localDb.submissions,
+        breakStates: localDb.breakStates.map((b) =>
+          resolveBreakStateAtTime(b, nowMs)
+        ),
+      });
+    })
+  );
+
+  app.get('/api/live-events', requireAuth, (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const sendActivity = () => {
+      res.write(`event: activity\ndata: ${Date.now()}\n\n`);
+    };
+    localLiveSubscribers.add(sendActivity);
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25000);
+    if (typeof keepAlive.unref === 'function') {
+      keepAlive.unref();
+    }
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      localLiveSubscribers.delete(sendActivity);
+    });
+  });
 
   // --- Supabase Diagnostics, Seed & Storage ---
   app.post(
@@ -2129,6 +2208,7 @@ export function createApp(): express.Express {
 
       if (result.nextBreakStates.length > 0) {
         saveLocalDb();
+        broadcastLocalLiveEvent();
       }
 
       return res.json({
@@ -3331,6 +3411,7 @@ export function createApp(): express.Express {
       }
 
       saveLocalDb();
+      broadcastLocalLiveEvent();
       return res.status(201).json(record);
     })
   );
@@ -3364,6 +3445,7 @@ export function createApp(): express.Express {
       }
       db.submissions = remaining;
       saveLocalDb();
+      broadcastLocalLiveEvent();
       return res.json({ ok: true });
     })
   );
@@ -3404,6 +3486,7 @@ export function createApp(): express.Express {
       );
       db.submissions = remaining;
       saveLocalDb();
+      broadcastLocalLiveEvent();
       return res.json({ ok: true, deletedCount });
     })
   );

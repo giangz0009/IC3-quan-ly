@@ -8937,3 +8937,150 @@ export function removeStudentsAndRelatedRecords<
     deletedCount: data.students.length - remainingStudents.length,
   };
 }
+
+export type TaskSourceMode = 'question_set' | 'default_bank';
+
+export interface TaskModalDraftFields {
+  title: string;
+  level: IC3Level;
+  category: KnowledgeCategory;
+  contentCode: string;
+  moduleFilter: 'all' | IC3Module;
+  questionIds: string[];
+  minScore: number;
+}
+
+export function applyQuestionSetToTaskDraft<T extends TaskModalDraftFields>(
+  currentTask: T,
+  questionSet: QuestionSet,
+  activeModules: IC3ModuleRecord[],
+  options: {
+    isEditing: boolean;
+    titleTouched: boolean;
+    minScoreTouched: boolean;
+  }
+): T {
+  const matchedMod = activeModules.find(
+    (m) => m.level.toUpperCase() === (questionSet.level ?? '').toUpperCase()
+  );
+  const nextCode = questionSet.contentCode ?? currentTask.contentCode;
+  return {
+    ...currentTask,
+    title: options.titleTouched
+      ? currentTask.title
+      : options.isEditing
+        ? questionSet.title
+        : buildAutoTaskTitle(questionSet.title),
+    level: questionSet.level ?? matchedMod?.level ?? currentTask.level,
+    category: questionSet.category ?? currentTask.category,
+    contentCode: nextCode,
+    moduleFilter:
+      nextCode.trim().toUpperCase() === 'TỔNG HỢP'
+        ? 'all'
+        : matchedMod?.code ?? currentTask.moduleFilter,
+    questionIds: [...questionSet.questionIds],
+    minScore: options.minScoreTouched
+      ? currentTask.minScore
+      : suggestDefaultMinScore(questionSet.questionIds.length),
+  };
+}
+
+export function resolveDefaultBankPartForModal<T extends TaskModalDraftFields>(
+  currentTask: T,
+  context: {
+    activeModules: IC3ModuleRecord[];
+    activeParts: KnowledgePart[];
+    knowledgeCategories?: KnowledgeCategoryRecord[];
+    questions: Question[];
+  },
+  options: {
+    isEditing: boolean;
+    titleTouched: boolean;
+    minScoreTouched: boolean;
+  }
+): T {
+  const { activeModules, activeParts, knowledgeCategories, questions } = context;
+  const matchedMod =
+    activeModules.find(
+      (m) => m.level.toUpperCase() === currentTask.level.toUpperCase()
+    ) ?? activeModules[0];
+  if (!matchedMod) {
+    return currentTask;
+  }
+  const cats = getActiveCategoriesForModuleInTasks(
+    matchedMod.code,
+    activeParts,
+    knowledgeCategories
+  );
+  const matchedCat =
+    cats.find((c) => c.code === currentTask.category.trim().toUpperCase()) ??
+    cats[0];
+  const cleanCode = currentTask.contentCode.trim().toUpperCase();
+  const nextPart =
+    activeParts.find(
+      (p) =>
+        p.module === matchedMod.code &&
+        p.category === matchedCat?.code &&
+        p.code.toUpperCase() === cleanCode
+    ) ??
+    activeParts.find(
+      (p) => p.module === matchedMod.code && p.category === matchedCat?.code
+    ) ??
+    activeParts[0];
+  if (!nextPart) {
+    return currentTask;
+  }
+  const qIds = getPartQuestionsSorted(
+    questions,
+    nextPart.module,
+    nextPart.category,
+    nextPart.code
+  ).map((q) => q.id);
+  const autoBase = `${nextPart.level} — ${nextPart.title} (${nextPart.code})`;
+  return {
+    ...currentTask,
+    level: nextPart.level,
+    category: nextPart.category,
+    contentCode: nextPart.code,
+    moduleFilter: nextPart.module,
+    questionIds: qIds,
+    minScore: options.minScoreTouched
+      ? currentTask.minScore
+      : suggestDefaultMinScore(qIds.length),
+    title: options.titleTouched
+      ? currentTask.title
+      : options.isEditing
+        ? autoBase
+        : buildAutoTaskTitle(autoBase),
+  };
+}
+
+export function findNewlyArrivedSubmissions<T extends { id: string }>(
+  knownIds: ReadonlySet<string>,
+  nextSubmissions: readonly T[]
+): T[] {
+  const newlyArrived: T[] = [];
+  for (const sub of nextSubmissions) {
+    if (!knownIds.has(sub.id)) {
+      newlyArrived.push(sub);
+    }
+  }
+  return newlyArrived;
+}
+
+export function formatNewSubmissionsToast(
+  newSubmissions: ReadonlyArray<{
+    studentName: string;
+    taskTitle: string;
+    score: number;
+  }>
+): string {
+  if (newSubmissions.length === 0) return '';
+  if (newSubmissions.length === 1) {
+    const first = newSubmissions[0];
+    const student = first.studentName.trim() || 'Học sinh';
+    const task = first.taskTitle.trim() || 'bài tập';
+    return `${student} vừa hoàn thành "${task}" (${first.score}đ).`;
+  }
+  return `Vừa cập nhật ${newSubmissions.length} lượt làm bài mới từ học sinh.`;
+}

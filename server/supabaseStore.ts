@@ -632,6 +632,82 @@ export async function fetchAdminDatabaseFromSupabase(
   };
 }
 
+export async function fetchLiveActivityFromSupabase(
+  client: SupabaseClient
+): Promise<{
+  serverNow: string;
+  submissions: AdminTaskStatRecord[];
+  breakStates: StudentBreakState[];
+}> {
+  const [studentsRes, tasksRes, submissionsRes, breakStatesRes] =
+    await Promise.all([
+      client.from('students').select('id, full_name, student_code'),
+      client.from('class_tasks').select('id, class_id, title'),
+      client
+        .from('student_task_submissions')
+        .select('*')
+        .order('completed_at', { ascending: false }),
+      client.from('student_break_states').select('*'),
+    ]);
+
+  assertNoError(studentsRes.error, 'Lỗi đọc bảng students');
+  assertNoError(tasksRes.error, 'Lỗi đọc bảng class_tasks');
+  assertNoError(
+    submissionsRes.error,
+    'Lỗi đọc bảng student_task_submissions'
+  );
+  assertNoError(breakStatesRes.error, 'Lỗi đọc bảng student_break_states');
+
+  const students = (studentsRes.data ?? []).map((r) =>
+    mapStudentRowToDomain(r as Record<string, unknown>)
+  );
+  const taskConfigs: ClassTaskConfig[] = [
+    {
+      classId: '__live__',
+      assignmentTitle: '',
+      teacherName: '',
+      breakRewardMinutes: 0,
+      updatedAt: '',
+      tasks: (tasksRes.data ?? []).map((r) => ({
+        id: String((r as Record<string, unknown>).id ?? ''),
+        classId: String((r as Record<string, unknown>).class_id ?? '__live__'),
+        orderIndex: 1,
+        title: String((r as Record<string, unknown>).title ?? ''),
+        description: '',
+        level: 'LV1',
+        category: 'GM',
+        contentCode: 'GM1',
+        moduleFilter: 'all',
+        quizMode: 'practice',
+        questionIds: [],
+        estimatedMinutes: 10,
+        requiredAttempts: 1,
+        minScore: 0,
+      })),
+    },
+  ];
+
+  const submissions = mapSubmissionsFromRows(
+    (submissionsRes.data ?? []) as Array<Record<string, unknown>>,
+    students,
+    taskConfigs
+  );
+
+  const nowMs = Date.now();
+  const breakStates = (breakStatesRes.data ?? []).map((r) =>
+    resolveBreakStateAtTime(
+      mapBreakStateRowToDomain(r as Record<string, unknown>),
+      nowMs
+    )
+  );
+
+  return {
+    serverNow: new Date(nowMs).toISOString(),
+    submissions,
+    breakStates,
+  };
+}
+
 // =========================================================================
 // Schools, Classes & Students
 // =========================================================================

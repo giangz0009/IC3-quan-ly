@@ -529,7 +529,39 @@ drop policy if exists "ic3_hotspot_images_delete" on storage.objects;
 create policy "ic3_hotspot_images_delete"
   on storage.objects for delete
   to anon, authenticated
-  using (bucket_id = 'hotspot-images');`;
+  using (bucket_id = 'hotspot-images');
+
+-- =========================================================
+-- 8. BẬT SUPABASE REALTIME CHO BÀI TẬP & NỘP BÀI HỌC SINH
+-- =========================================================
+alter table public.class_task_configs replica identity full;
+alter table public.class_tasks replica identity full;
+alter table public.student_task_submissions replica identity full;
+alter table public.student_break_states replica identity full;
+
+do $$
+declare
+  rt_tbl text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach rt_tbl in array array[
+      'class_task_configs',
+      'class_tasks',
+      'student_task_submissions',
+      'student_break_states'
+    ] loop
+      if not exists (
+        select 1
+        from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = rt_tbl
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I;', rt_tbl);
+      end if;
+    end loop;
+  end if;
+end $$;`;
 
 export function createSeedDatabase(): AdminDatabase {
   const now = '2026-11-15T08:00:00.000Z';

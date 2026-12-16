@@ -94,6 +94,7 @@ export const SupabaseView: React.FC<SupabaseViewProps> = ({
     e.preventDefault();
     saveSupabaseSettings({ url, anonKey });
     setQuestionBankSupabaseEnabled(liveQbSync);
+    window.dispatchEvent(new CustomEvent('ic3-supabase-config-changed'));
     onNotify('Đã lưu cấu hình kết nối Supabase trên trình duyệt.');
     void api.health().then(setServerHealth).catch(() => {});
     void onRefresh();
@@ -107,6 +108,7 @@ export const SupabaseView: React.FC<SupabaseViewProps> = ({
     setReport(null);
     setSample(null);
     setStatusMessage(null);
+    window.dispatchEvent(new CustomEvent('ic3-supabase-config-changed'));
     onNotify('Đã xóa thông tin kết nối Supabase đã lưu trên trình duyệt.');
     void api.health().then(setServerHealth).catch(() => {});
   }

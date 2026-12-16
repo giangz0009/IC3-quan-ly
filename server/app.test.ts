@@ -2846,6 +2846,100 @@ test('POST /api/students/batch-delete enforces RBAC, deletes multiple students, 
   );
 });
 
+test('Live activity, Supabase realtime-config, SSE /api/live-events, and SQL schema realtime publication work cleanly', async () => {
+  const { SUPABASE_SCHEMA_SQL } = await import('../src/data/seedData.js');
+  for (const tbl of [
+    'class_task_configs',
+    'class_tasks',
+    'student_task_submissions',
+    'student_break_states',
+  ]) {
+    assert(
+      SUPABASE_SCHEMA_SQL.includes(`'${tbl}'`),
+      `SUPABASE_SCHEMA_SQL must configure realtime for ${tbl}`
+    );
+  }
+
+  const unauthLive = await fetch(`${baseUrl}/api/live-activity`);
+  assert.equal(unauthLive.status, 401);
+
+  const unauthRtCfg = await fetch(`${baseUrl}/api/supabase/realtime-config`);
+  assert.equal(unauthRtCfg.status, 401);
+
+  const rtCfg = await apiFetch<{ configured: boolean; url: string; anonKey: string }>(
+    '/api/supabase/realtime-config',
+    { token: masterToken }
+  );
+  assert.equal(rtCfg.status, 200);
+  assert.equal(typeof rtCfg.data.configured, 'boolean');
+
+  const boot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(boot.status, 200);
+  const targetTaskCfg = boot.data.classTaskConfigs.find((c) => c.tasks.length > 0)!;
+  const targetStudent = boot.data.students.find(
+    (s) => s.classId === targetTaskCfg.classId
+  )!;
+  const targetTask = targetTaskCfg.tasks[0];
+
+  const liveBefore = await apiFetch<{
+    serverNow: string;
+    submissions: Array<{ id: string }>;
+    breakStates: Array<{ studentId: string }>;
+  }>('/api/live-activity', { token: masterToken });
+  assert.equal(liveBefore.status, 200);
+  assert.ok(liveBefore.data.serverNow);
+  const beforeCount = liveBefore.data.submissions.length;
+
+  // Connect to /api/live-events SSE stream and verify submission triggers event: activity
+  const sseController = new AbortController();
+  const sseRes = await fetch(`${baseUrl}/api/live-events`, {
+    headers: { Authorization: `Bearer ${masterToken}` },
+    signal: sseController.signal,
+  });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body!.getReader();
+  const decoder = new TextDecoder();
+  // Read initial ': connected' comment chunk
+  await reader.read();
+
+  const createdSub = await apiFetch<{ id: string }>('/api/submissions', {
+    method: 'POST',
+    token: masterToken,
+    body: {
+      studentId: targetStudent.id,
+      taskId: targetTask.id,
+      correctCount: 4,
+      totalCount: 5,
+      durationSeconds: 42,
+    },
+  });
+  assert.equal(createdSub.status, 201);
+
+  let sseText = '';
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !sseText.includes('event: activity')) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    sseText += decoder.decode(chunk.value, { stream: true });
+  }
+  sseController.abort();
+  assert(
+    sseText.includes('event: activity'),
+    `Expected SSE stream to emit event: activity, got: ${sseText}`
+  );
+
+  const liveAfter = await apiFetch<{
+    serverNow: string;
+    submissions: Array<{ id: string }>;
+  }>('/api/live-activity', { token: masterToken });
+  assert.equal(liveAfter.status, 200);
+  assert.equal(liveAfter.data.submissions.length, beforeCount + 1);
+  assert(liveAfter.data.submissions.some((s) => s.id === createdSub.data.id));
+});
+
+
 
 
 

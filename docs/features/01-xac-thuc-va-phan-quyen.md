@@ -1,7 +1,7 @@
 # Tính năng 01: Xác thực & Phân quyền Giáo viên (3 cấp liên trường)
 
 **Trạng thái:** Đã hoàn thành (đọc/ghi trực tiếp Supabase `public.admin_teachers` / Supabase Auth + **Cookie `HttpOnly` HMAC-SHA256 giữ phiên khi F5** & Bearer Token `scrypt`)  
-**Cập nhật lần cuối:** 2026-12-11
+**Cập nhật lần cuối:** 2026-12-16
 
 ---
 
@@ -57,9 +57,9 @@ Mọi tài khoản giáo viên đều **không bị khóa vào một trường c
 2. **Kiểm tra quyền & Chống CSRF trên Backend (`requireAuth` + `requireRoles`):**
    - Tất cả endpoint `/api/*` (trừ `/api/health`, `/api/auth/login` và `/api/auth/session`) bắt buộc phải có **Cookie `ic3_admin_session` (`HttpOnly`)** hoặc header `Authorization: Bearer <token>` hợp lệ (nếu sai/hết hạn/thu hồi trả `401` và xóa cookie).
    - Với các request ghi (`POST`/`PUT`/`PATCH`/`DELETE`) xác thực bằng Cookie, server kiểm tra thêm header `X-Requested-With` hoặc đối khớp `Origin` với `X-Forwarded-Host`/`Host` để chống CSRF.
-   - `GET /api/bootstrap`: trả danh sách `teachers` (đã lược bỏ `password`) cho cả `teacher_lv2` và `master` để phục vụ chế độ xem; trả `teachers: []` với `teacher_lv1`.
-   - Toàn bộ route ghi học vụ (`/api/schools*`, `/api/classes*`, `/api/students*`, `/api/class-tasks/*`, `/api/submissions`, `/api/modules*`, `/api/knowledge-categories*`, `/api/knowledge-parts*`, `/api/questions*`, `/api/question-sets*`, `/api/question-bank/import-remote`, `/api/storage/hotspot-*`): cho phép `teacher_lv2` và `master` (`403 Forbidden` nếu là `teacher_lv1`).
-   - Nhóm `/api/teachers*` (thêm/sửa/xóa/kéo/đẩy giáo viên), `/api/battle-configs/*`, `/api/battle-rooms*`, và `/api/supabase/*`: chỉ cho phép `master` (`403 Forbidden` nếu là `teacher_lv1` hoặc `teacher_lv2`).
+   - `GET /api/bootstrap`, `GET /api/supabase/realtime-config`, `GET /api/live-activity`, `GET /api/live-events`: yêu cầu `requireAuth` (`LV1`, `LV2`, `Master`). Riêng `/api/bootstrap` trả `teachers` (ẩn `password`) cho `teacher_lv2` (chỉ xem) & `master`, trả `teachers: []` với `teacher_lv1`.
+   - Toàn bộ route ghi học vụ (`/api/schools*`, `/api/classes*` gồm `POST /api/classes/:id/sync-student-ranks`, `/api/students*` gồm `POST /api/students/batch-delete`, `/api/class-tasks/*`, `/api/submissions*` gồm `DELETE`/`batch-delete`, `/api/modules*`, `/api/knowledge-categories*`, `/api/knowledge-parts*`, `/api/questions*`, `/api/question-sets*`, `/api/question-bank/import-remote`, `/api/storage/hotspot-*`): cho phép `teacher_lv2` và `master` (`403 Forbidden` nếu là `teacher_lv1`).
+   - Nhóm `/api/teachers*` (thêm/sửa/xóa/kéo/đẩy giáo viên), `/api/battle-configs/*`, `/api/battle-rooms*`, và `/api/supabase/test|sample|seed`: chỉ cho phép `master` (`403 Forbidden` nếu là `teacher_lv1` hoặc `teacher_lv2`).
 3. **Bảo vệ & Trạng thái Tài khoản (`active` / `locked`):**
    - Tài khoản có trạng thái `locked` bị chặn đăng nhập (`403`) và tự vô hiệu hóa phiên truy cập API (`401`).
    - Không cho phép xóa, hạ cấp hoặc tạm khóa tài khoản `master` đang hoạt động duy nhất còn lại (`canDeleteOrDemoteMaster()`).
@@ -75,6 +75,7 @@ Mọi tài khoản giáo viên đều **không bị khóa vào một trường c
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-16:** Bổ sung `requireAuth` cho `GET /api/supabase/realtime-config`, `GET /api/live-activity`, `GET /api/live-events` và `requireRoles('teacher_lv2', 'master')` cho `POST /api/classes/:id/sync-student-ranks`, `POST /api/students/batch-delete`, `DELETE /api/submissions/:id`, `POST /api/submissions/batch-delete`.
 - **2026-12-12 (Bỏ quyền Thi đấu Realtime và Kết nối Supabase ở LV2):** Thu hẹp quyền `teacher_lv2` chỉ còn toàn quyền học vụ (Trường/Lớp/HS, Ngân hàng Câu hỏi & Bộ đề, Giao Bài tập Lớp, Báo cáo) và chế độ chỉ xem Giáo viên; cả tab lẫn API `/api/battle-*` và `/api/supabase/*` đều khóa chỉ dành cho `master`.
 - **2026-12-11 (Cập nhật lại phân quyền 3 cấp LV1 / LV2 / LV3 Master):** Chuyển **LV1** sang chế độ **chỉ xem hoàn toàn** (xem tổng quan, trường/lớp/học sinh, ngân hàng câu hỏi, bài tập lớp và báo cáo/xuất CSV-Excel; chặn toàn bộ thao tác thêm/sửa/xóa/reset trên cả UI lẫn API); giữ **LV3 (Master)** toàn quyền hệ thống.
 - **2026-12-02 (Giữ phiên đăng nhập khi F5 / tải lại trang):** Bổ sung cookie phiên `HttpOnly` ký HMAC-SHA256 (`ic3_admin_session`, hạn 24 giờ, hỗ trợ `Secure; SameSite=None; Partitioned` cho HTTPS/iframe và `SameSite=Lax` cho HTTP localhost) khi đăng nhập; thêm endpoint `GET /api/auth/session` và `api.restoreSession()` để khôi phục phiên giáo viên tự động khi tải lại trang trong `App.tsx` (kèm giữ tab đang mở trong `sessionStorage`), kiểm tra nguồn gốc CSRF (`X-Requested-With` / `Origin`) cho mọi mutation xác thực bằng cookie và thu hồi/xóa sạch cookie khi bấm Đăng xuất.

@@ -1,25 +1,30 @@
 # IC3 Master Admin — Tài liệu Dự án & Theo dõi Tiến triển
 
-> **Tài liệu sống (Living Documentation):** Thư mục `/docs/` là nguồn sự thật chuẩn hóa theo từng tính năng và kiến trúc của dự án **IC3 Master Admin**.  
-> **Quy ước bắt buộc:** **Luôn cập nhật lại toàn bộ tài liệu liên quan trong `/docs/` ngay sau mỗi yêu cầu (prompt) thay đổi tính năng, giao diện, cấu trúc hoặc cấu hình của người dùng**, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
+> **QUY TẮC BẮT BUỘC CỦA DỰ ÁN (AI & TÀI LIỆU SỐNG — Xem thêm `/AGENTS.md`):**
+> 1. **AI không cần xem lại lịch sử chat cũ:** Mọi ngữ cảnh về kiến trúc, nghiệp vụ, CSDL 17 bảng, API, giao diện và hợp đồng với App Học sinh đều được lưu chuẩn hóa trong `/docs/`. Bất cứ khi nào chưa rõ về một phần của hệ thống, **chỉ cần đọc lại `/docs/`** (`README.md`, `00-kien-truc-va-du-lieu.md`, `types-ic3.md`, `App.md`, `server-app.md` và `features/01..08.md`).
+> 2. **Bắt buộc cập nhật `/docs/` sau mọi thay đổi:** Sau mỗi lần thêm/sửa/xóa tính năng, điều chỉnh giao diện, đổi endpoint, đổi lược đồ SQL hay cấu hình, **phải cập nhật lại ngay các file liên quan trong `/docs/`** trước khi kết thúc công việc, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-09
+**Cập nhật lần cuối:** 2026-12-16
 
 ---
 
 ## 1. Tổng quan Dự án
 
-**IC3 Master Admin** là cổng quản trị học vụ dành cho giáo viên tin học và quản trị viên trường học trong hệ sinh thái luyện thi tin học chuẩn quốc tế **IC3** (chấm điểm theo cơ chế **số câu làm đúng × 10 điểm**).
+**IC3 Master Admin** là cổng quản trị học vụ dành cho giáo viên tin học và quản trị viên trường học trong hệ sinh thái luyện thi tin học chuẩn quốc tế **IC3** (chấm điểm lượt nộp theo cơ chế **số câu làm đúng × 10 điểm**; kết hợp quản lý điểm & xếp loại học sinh theo Level học chính).
 
 Hệ thống đảm nhiệm:
 - **Triển khai chuẩn Vercel Serverless + Local Node.js:** Dùng chung Express app (`server/app.ts`) cho cả Vercel Serverless Function (`api/index.ts` + `vercel.json`) và dev server cục bộ (`server.ts`).
-- **Lưu trữ trực tiếp trên 17 bảng Supabase PostgreSQL:** Toàn bộ nghiệp vụ (Trường/Lớp/Học sinh, Giáo viên, Ngân hàng Câu hỏi 4 tầng & Bộ đề, Giao bài tập & Giải lao, Thi đấu Realtime, Báo cáo) đọc/ghi trực tiếp vào Supabase thông qua `server/supabaseStore.ts` + `src/utils/supabaseMappers.ts`, và chỉ fallback về `server/localStore.ts` khi chưa cấu hình Supabase.
-- **Quản lý phân cấp Trường học → Lớp học → Học sinh** theo mô hình đi sâu 3 bước trên toàn bộ các trường, kèm phân quyền Giáo viên 3 cấp liên trường (**GV Giảng dạy (LV1)** / **GV Chuyên môn (LV2)** / **Giáo viên Master**).
-- **Quản lý Ngân hàng Câu hỏi 4 tầng** (`Mô-đun/Level` → `Nhóm kiến thức` → `Phần kiến thức` → `Câu hỏi có thứ tự`) với **6 dạng câu hỏi tương tác** (bao gồm `matrix_choice` — *Điền khuyết bảng chọn (Matrix)* và `hotspot` vẽ vùng trên ảnh), hỗ trợ **hình ảnh minh họa tùy chọn** cho cả 5 dạng không phải Hotspot (lưu Supabase Storage bucket `hotspot-images`) và Bộ đề. *(Module nhập/xuất JSON/CSV/Excel trong `ic3Excel.ts`/`ic3Rules.ts` đã hoàn thiện và đang tạm ẩn giao diện qua cờ `SHOW_QUESTION_BANK_IMPORT_EXPORT = false`).*
-- **Giao bài tập theo lớp** kèm cơ chế tự động mở khóa Giờ giải lao khi đạt 100% nhiệm vụ theo số lượt đạt điểm sàn.
-- **Điều phối Phòng Thi đấu Realtime** với cơ chế Combo 15 giây, Thẻ Phòng thủ (`+2 Khiên`) và 4 loại Thẻ Tấn công gây nhiễu (`blur`, `frost`, `reverse`, `shake`).
+- **Lưu trữ trực tiếp & Realtime trên 17 bảng Supabase PostgreSQL:** Toàn bộ nghiệp vụ đọc/ghi trực tiếp vào Supabase thông qua `server/supabaseStore.ts` + `src/utils/supabaseMappers.ts` (chỉ fallback về `server/localStore.ts` khi chưa cấu hình Supabase). Hỗ trợ **cập nhật Realtime hai chiều** (bảng `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` qua `supabase_realtime` + SSE `/api/live-events` ở chế độ cục bộ + `/api/live-activity`).
+- **Quản lý phân cấp Trường học → Lớp học → Học sinh** theo mô hình đi sâu 3 bước trên toàn bộ các trường, kèm **xóa nhiều học sinh**, phân quyền Giáo viên 3 cấp liên trường (**GV Giảng dạy (LV1)** chỉ xem / **GV Chuyên môn (LV2)** toàn quyền học vụ / **Giáo viên Master** toàn quyền hệ thống).
+- **Quản lý Ngân hàng Câu hỏi 4 tầng** (`Mô-đun/Level` → `Nhóm kiến thức` → `Phần kiến thức` → `Câu hỏi có thứ tự`) với **6 dạng câu hỏi tương tác** (gồm `matrix_choice` và `hotspot` nhiều vùng đúng), nội dung câu hỏi hỗ trợ gạch dưới `<u>`, **giải thích đáp án kiểu Word** (`B/I/U`, `<ul>`/`<ol>`, giữ định dạng khi dán, ảnh xen kẽ tại con trỏ lưu bucket `hotspot-images`), **tạo Bộ đề ngẫu nhiên** và **Gộp Bộ đề trong cùng Level** (`CombineQuestionSetsModal.tsx`). *(Engine nhập/xuất JSON/CSV/Excel trong `ic3Excel.ts`/`ic3Rules.ts` tạm ẩn UI qua cờ `SHOW_QUESTION_BANK_IMPORT_EXPORT = false`).*
+- **Giao bài tập theo lớp, Giờ giải lao & Quản lý điểm / Xếp loại:**
+  - Modal Thêm/Sửa nhiệm vụ tách rõ 2 phần riêng biệt: **1. Bộ đề mặc định** (ưu tiên mặc định ở vị trí #1) và **2. Áp nhanh từ Bộ đề**.
+  - Hiển thị **Quản lý điểm & Xếp loại / Chi tiết Lịch sử Nộp bài** ở phía **trên** khối **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh**.
+  - Cơ chế **Quản lý điểm & Xếp loại**: gán **Level học chính** cho lớp (mặc định theo Khối 6→LV1, Khối 7→LV2, Khối 8/9→LV3 từ các Mô-đun active, GV chỉnh sửa được nhiều Level), tính điểm TB câu đúng các phần active (tối đa 5 NV Thi thử gần nhất), quy đổi **Điểm Tổng (thang 10)**, xếp loại **A (≥9), B (3–<9), C (<3), D (Học sinh hòa nhập — GV chỉnh sửa thủ công)** lưu xuống CSDL Supabase, hỗ trợ **copy dọc theo từng cột hoặc cả bảng điểm & xếp loại sang Excel**.
+  - Cập nhật **Realtime** ngay khi học sinh nộp bài kèm thông báo Toast và nút xóa đơn/hàng loạt lượt nộp.
+- **Điều phối Phòng Thi đấu Realtime** (chỉ Master) với Combo 15 giây, Khiên (`+2`) và 4 Debuff (`blur`, `frost`, `reverse`, `shake`).
 - **Thống kê điểm số, báo cáo chi tiết** và xuất báo cáo CSV chuẩn UTF-8 BOM cho Excel.
-- **Kết nối, kiểm tra lược đồ 17 bảng, đọc thử và nạp dữ liệu mẫu Supabase** dành cho Giáo viên Master.
+- **Kết nối, kiểm tra lược đồ 17 bảng, SQL Realtime Publication, đọc thử và nạp dữ liệu mẫu Supabase** dành cho Giáo viên Master.
 
 ---
 
@@ -29,17 +34,17 @@ Hệ thống đảm nhiệm:
 |---|---|
 | Frontend | React 19, TypeScript, Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react`, `motion`, `xlsx` (`^0.18.x`) |
 | Backend & Serverless | Express 4.21 (`server/app.ts`) dùng chung cho `api/index.ts` + `vercel.json` (Vercel) và `tsx server.ts` cổng `3000` (Local/Node) |
-| Lưu trữ chính (Cloud DB) | **Supabase PostgreSQL** (17 bảng + Storage bucket `hotspot-images`) qua `@supabase/supabase-js` & `server/supabaseStore.ts` |
-| Lưu trữ dự phòng (Offline) | File JSON atomic write tại `data/ic3_admin_db.json` (hoặc `os.tmpdir()` khi `VERCEL` / `AWS_LAMBDA_FUNCTION_NAME`) qua `server/localStore.ts` |
-| Xác thực & Phiên | Token **HMAC-SHA256 stateless** (`SESSION_SECRET`) + mật khẩu băm `scrypt` (`server/security.ts`) |
-| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (Unit + Mapper + API/Serverless integration) |
+| Lưu trữ chính (Cloud DB) | **Supabase PostgreSQL** (17 bảng + `supabase_realtime` publication + Storage bucket `hotspot-images`) qua `@supabase/supabase-js` & `server/supabaseStore.ts` |
+| Lưu trữ dự phòng (Offline) | File JSON atomic write tại `data/ic3_admin_db.json` (hoặc `os.tmpdir()` khi `VERCEL` / `AWS_LAMBDA_FUNCTION_NAME`) qua `server/localStore.ts` + SSE `/api/live-events` |
+| Xác thực & Phiên | Cookie **`HttpOnly` (`ic3_admin_session`)** + Bearer token **HMAC-SHA256 stateless** (`SESSION_SECRET`) + mật khẩu băm `scrypt` (`server/security.ts`) |
+| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (113 test cases: Unit + Excel + Mapper + API/Serverless integration) |
 
 ### Biến môi trường cần thiết (`.env.example`)
 
 | Biến môi trường | Bắt buộc trên Vercel | Mục đích |
 |---|---|---|
-| `SUPABASE_URL` | Khuyến nghị | Project URL của Supabase cho `server/supabaseStore.ts` |
-| `SUPABASE_ANON_KEY` | Khuyến nghị | Public Anon Key (hoặc key có quyền phù hợp RLS) cho backend Serverless |
+| `SUPABASE_URL` | Khuyến nghị | Project URL của Supabase cho `server/supabaseStore.ts` và Realtime client (`GET /api/supabase/realtime-config`) |
+| `SUPABASE_ANON_KEY` | Khuyến nghị | Public Anon Key (hoặc key có quyền phù hợp RLS) cho backend Serverless & Realtime client |
 | `SESSION_SECRET` | Bắt buộc ở Production | Khóa ký token phiên HMAC-SHA256 stateless (giữ phiên đăng nhập ổn định giữa các Serverless instance) |
 | `GEMINI_API_KEY`, `APP_URL` | Tùy môi trường | Biến runtime mặc định của AI Studio (nếu dùng) |
 
@@ -55,8 +60,8 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (70 test cases)
-npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
+# Chạy toàn bộ 4 bộ kiểm thử tự động (113 test cases)
+./node_modules/.bin/tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
 ---
@@ -65,54 +70,60 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 ```text
 /
+├── AGENTS.md                          # Quy tắc bắt buộc cho AI: đọc /docs/ thay vì lịch sử chat & cập nhật /docs/ sau mọi thay đổi
 ├── api/
 │   └── index.ts                       # Entry point Vercel Serverless Function + normalizeApiUrl()
 ├── vercel.json                        # Cấu hình build Vite, function maxDuration=30s và rewrite /api/* → /api/index?__path=$1
 ├── .env.example                       # Mẫu biến môi trường (SUPABASE_URL, SUPABASE_ANON_KEY, SESSION_SECRET...)
 ├── server.ts                          # Máy chủ Express + Vite dev/static chạy trên cổng 3000 (gọi createApp())
 ├── server/
-│   ├── app.ts                         # Express app factory (createApp) với toàn bộ route /api/*, requireAuth, requireRoles
-│   ├── supabaseStore.ts               # Đọc/ghi trực tiếp toàn bộ 17 bảng Supabase + Storage + chẩn đoán lược đồ
+│   ├── app.ts                         # Express app factory (createApp) với toàn bộ route /api/*, SSE /api/live-events, requireAuth, requireRoles
+│   ├── supabaseStore.ts               # Đọc/ghi trực tiếp toàn bộ 17 bảng Supabase + Storage + Realtime config + chẩn đoán lược đồ
 │   ├── localStore.ts                  # CSDL JSON dự phòng (data/ic3_admin_db.json hoặc os.tmpdir()) khi chưa cấu hình Supabase
-│   ├── security.ts                    # Hash/verify scrypt, ký & xác thực HMAC-SHA256 stateless token, UUID helper
-│   └── app.test.ts                    # Kiểm thử tích hợp Express API, phân quyền, auth, import-remote & Vercel URL rewrite
+│   ├── security.ts                    # Hash/verify scrypt, ký & xác thực HMAC-SHA256 stateless token, cookie HttpOnly, UUID helper
+│   └── app.test.ts                    # Kiểm thử tích hợp Express API, phân quyền, auth, gradebook/ranks, batch-delete, realtime & Vercel rewrite
 ├── data/ic3_admin_db.json             # CSDL JSON cục bộ (dự phòng offline)
-├── docs/                              # Bộ tài liệu sống cập nhật sau mọi prompt
-│   ├── README.md                      # Mục lục chính, quy ước bảo trì & changelog
-│   ├── 00-kien-truc-va-du-lieu.md     # Kiến trúc Vercel Serverless, 17 bảng Supabase & danh mục REST API
-│   ├── App.md                         # Bản lưu kiến trúc điều phối gốc (từ src/App.tsx)
-│   ├── server-app.md                  # Bản lưu kiến trúc backend Express API (từ server/app.ts)
-│   ├── types-ic3.md                   # Bản lưu toàn bộ TypeScript types & labels (từ src/types/ic3.ts)
+├── docs/                              # Bộ tài liệu sống cập nhật sau mọi thay đổi
+│   ├── README.md                      # Mục lục chính, quy tắc AI, cấu trúc mã nguồn & changelog
+│   ├── 00-kien-truc-va-du-lieu.md     # Kiến trúc Vercel Serverless, 17 bảng Supabase, Realtime & Hợp đồng App Học sinh
+│   ├── App.md                         # Kiến trúc điều phối gốc & đồng bộ Realtime Admin (từ src/App.tsx)
+│   ├── server-app.md                  # Kiến trúc backend Express API đầy đủ (từ server/app.ts)
+│   ├── types-ic3.md                   # Toàn bộ TypeScript interfaces & nhãn hiển thị (từ src/types/ic3.ts)
 │   └── features/                      # Tài liệu chi tiết theo từng phân hệ (01 → 08)
-├── src/
-│   ├── App.tsx                        # Khung ứng dụng chính, điều hướng 8 tab theo phân quyền, Auth guard, Modal loading
-│   ├── types/ic3.ts                   # Toàn bộ TypeScript interfaces & nhãn hiển thị (labels)
-│   ├── data/seedData.ts               # SUPABASE_SCHEMA_SQL (17 bảng + Storage + Migration) & createSeedDatabase()
-│   ├── utils/
-│   │   ├── api.ts                     # HTTP client gọi /api/*, gắn Bearer token & X-Supabase-* headers
-│   │   ├── ic3Rules.ts                # Pure domain logic (chấm điểm, mật khẩu VN, CSV/tabular Lớp & HS, Import/Export JSON/CSV, phân cấp, phân quyền)
-│   │   ├── ic3Rules.test.ts           # Unit tests nghiệp vụ thuần (ic3Rules.ts)
-│   │   ├── ic3Excel.ts                # Đọc/xuất Workbook Excel (.xlsx/.xls) cho Ngân hàng Câu hỏi, Danh sách Lớp học & Danh sách Học sinh
-│   │   ├── ic3Excel.test.ts           # Unit tests xử lý Excel (ic3Excel.ts)
-│   │   ├── supabaseMappers.ts         # Ánh xạ 2 chiều Domain ↔ PostgreSQL snake_case & chuẩn hóa UUID RFC4122
-│   │   ├── supabaseMappers.test.ts    # Unit tests mapper 17 bảng & UUID xác định
-│   │   └── supabaseClient.ts          # Cấu hình trình duyệt, pub/sub trạng thái loading Modal, upload/pull dự phòng
-│   └── components/
-│       ├── AuthScreen.tsx             # Màn hình đăng nhập giáo viên & 3 nút truy cập nhanh tài khoản mẫu
-│       ├── TableSkeleton.tsx          # Hệ thống Skeleton Loading (TableSkeletonRows, TableSkeletonCard, CardGridSkeleton, ListSkeleton)
-│       ├── ToastContainer.tsx         # Hệ thống thông báo Toast nổi góc dưới bên phải (Success / Warning / Error / Info)
-│       ├── OverviewView.tsx           # Tab Tổng quan (KPI + tiến độ lớp + lượt nộp gần nhất)
-│       ├── SchoolsStudentsView.tsx    # Tab Trường & Học sinh (3 bước Trường → Lớp → HS, tách Họ/Tên, chọn nhiều HS & Reset MK, Nhập/Xuất Excel & CSV)
-│       ├── TeacherManagementView.tsx  # Tab Quản lý Giáo viên (chỉ Master): thống kê 3 nhóm quyền, tìm kiếm, lọc và CRUD tài khoản
-│       ├── QuestionBankView.tsx       # Tab Ngân hàng Câu hỏi (4 bước) & Bộ đề (ghi trực tiếp Supabase; thanh tìm kiếm từ khóa nội dung/đáp án; tạm ẩn nút Nhập/Xuất)
-│       ├── QuestionSearchResults.tsx  # Hiển thị kết quả tìm kiếm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án
-│       ├── RandomQuestionSetModal.tsx # Modal tạo Bộ đề ngẫu nhiên từ Mô-đun, Nhóm và câu hỏi đang ở trạng thái bật (enable)
-│       ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, ảnh minh họa tùy chọn & ảnh Hotspot
-│       ├── HotspotCanvas.tsx          # Hiển thị ảnh theo đúng tỷ lệ & nhấp/kéo chọn 1 hoặc nhiều vùng đáp án đúng Hotspot
-│       ├── ClassTasksView.tsx         # Tab Giao Bài tập Lớp, theo dõi mở khóa Giải lao & Chi tiết Lịch sử Nộp bài theo lớp
-│       ├── BattleControlView.tsx      # Tab Điều phối Thi đấu Realtime theo lớp
-│       ├── ReportsView.tsx            # Tab Thống kê tổng hợp thành tích, lịch sử thi đấu & xuất CSV Excel
-│       └── SupabaseView.tsx           # Tab Kết nối Supabase (chỉ Master): cấu hình, kiểm tra 15/17 bảng, SQL DDL & nạp dữ liệu
+└── src/
+    ├── App.tsx                        # Khung ứng dụng chính, điều hướng 8 tab theo phân quyền, Cookie session guard, Realtime submission sync & Modal loading
+    ├── types/ic3.ts                   # Toàn bộ TypeScript interfaces (gồm StudentRank, primaryLevels, studentRank, serverNow) & labels
+    ├── data/seedData.ts               # SUPABASE_SCHEMA_SQL (17 bảng + Storage + RPC get_server_now + Section 8 Realtime publication) & createSeedDatabase()
+    ├── utils/
+    │   ├── api.ts                     # HTTP client gọi /api/*, cookie same-origin, Bearer token, X-Supabase-* & API realtime/gradebook/batch-delete
+    │   ├── ic3Rules.ts                # Pure domain logic (chấm điểm, xếp loại & điểm TB thang 10, copy dọc Excel, tìm kiếm, rich text, active-only, realtime diff...)
+    │   ├── ic3Rules.test.ts           # Unit tests nghiệp vụ thuần (ic3Rules.ts)
+    │   ├── ic3Excel.ts                # Đọc/xuất Workbook Excel (.xlsx/.xls) cho Ngân hàng Câu hỏi, Lớp học, Học sinh & Lịch sử nộp/Điểm cao nhất
+    │   ├── ic3Excel.test.ts           # Unit tests xử lý Excel (ic3Excel.ts)
+    │   ├── supabaseMappers.ts         # Ánh xạ 2 chiều Domain ↔ PostgreSQL snake_case & chuẩn hóa UUID RFC4122
+    │   ├── supabaseMappers.test.ts    # Unit tests mapper 17 bảng & UUID xác định
+    │   └── supabaseClient.ts          # Cấu hình trình duyệt, createBrowserSupabaseClient (Realtime), pub/sub loading Modal & thông báo đổi config
+    └── components/
+        ├── AuthScreen.tsx             # Màn hình đăng nhập giáo viên & 3 nút truy cập nhanh tài khoản mẫu (LV1 / LV2 / Master)
+        ├── TableSkeleton.tsx          # Hệ thống Skeleton Loading (TableSkeletonRows, TableSkeletonCard, CardGridSkeleton, ListSkeleton)
+        ├── ToastContainer.tsx         # Hệ thống thông báo Toast nổi góc dưới bên phải (Success / Warning / Error / Info)
+        ├── OverviewView.tsx           # Tab Tổng quan (KPI + tiến độ lớp + lượt nộp gần nhất, cập nhật realtime)
+        ├── SchoolsStudentsView.tsx    # Tab Trường & Học sinh (3 bước Trường → Lớp → HS, tách Họ/Tên, chọn nhiều HS, Xóa nhiều HS & Reset MK, Excel/CSV)
+        ├── TeacherManagementView.tsx  # Tab Quản lý Giáo viên (LV2 chỉ xem, Master toàn quyền): thống kê 3 nhóm quyền, tìm kiếm, lọc và CRUD tài khoản
+        ├── QuestionBankView.tsx       # Tab Ngân hàng Câu hỏi (4 bước) & Bộ đề (lọc active-only khi tạo bộ đề, tìm từ khóa, gộp bộ đề)
+        ├── QuestionSearchResults.tsx  # Hiển thị kết quả tìm kiếm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án
+        ├── RandomQuestionSetModal.tsx # Modal tạo Bộ đề ngẫu nhiên từ Mô-đun, Nhóm và phần đang bật (enable)
+        ├── CombineQuestionSetsModal.tsx # Modal Gộp nhiều Phần kiến thức đang active trong cùng một Level thành Bộ đề mới
+        ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, gạch dưới Prompt, Giải thích kiểu Word & ảnh Storage
+        ├── PromptUnderlineEditor.tsx  # Trình soạn thảo gạch dưới từ/dòng nhấn mạnh trong Nội dung câu hỏi (`<u>...</u>`)
+        ├── PromptContent.tsx          # Component render JSX an toàn cho Nội dung câu hỏi có thẻ gạch dưới
+        ├── ExplanationRichEditor.tsx  # Trình soạn thảo Giải thích đáp án kiểu Word (`B/I/U`, `<ul>/<ol>`, paste giữ định dạng, ảnh xen kẽ)
+        ├── ExplanationContent.tsx     # Component render JSX an toàn cho Giải thích đáp án (có Thu gọn/Xem thêm khi dài)
+        ├── HotspotCanvas.tsx          # Hiển thị ảnh theo đúng tỷ lệ & nhấp/kéo chọn 1 hoặc nhiều vùng đáp án đúng Hotspot
+        ├── ClassTasksView.tsx         # Tab Giao Bài tập Lớp: Modal 2 chế độ (#1 Bộ đề mặc định, #2 Áp nhanh từ Bộ đề), Quản lý điểm & Xếp loại / Chi tiết Lịch sử Nộp bài (trên) & Theo dõi Hoàn thành / Giải lao (dưới)
+        ├── BattleControlView.tsx      # Tab Điều phối Thi đấu Realtime theo lớp (chỉ Master)
+        ├── ReportsView.tsx            # Tab Thống kê tổng hợp thành tích, lịch sử thi đấu & xuất CSV Excel
+        └── SupabaseView.tsx           # Tab Kết nối Supabase (chỉ Master): cấu hình, kiểm tra 15/17 bảng, SQL DDL + Realtime & nạp dữ liệu
 ```
 
 ---
@@ -121,58 +132,43 @@ npx --yes tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/u
 
 | Mã | Tính năng | File mô tả chi tiết | Trạng thái hiện tại | Phạm vi lưu trữ Supabase hiện tại |
 |---|---|---|---|---|
-| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-11-30) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, `hotspot-images` & Checklist đồng bộ App Làm bài Học sinh |
-| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-11-30 | Lưu trữ code cốt lõi, route, middleware & union/interface để tra cứu kiến trúc nhanh |
-| **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (**giữ phiên `HttpOnly` cookie qua F5** + `scrypt` + HMAC stateless) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth` |
-| **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành | Đọc live toàn hệ thống từ 17 bảng Supabase qua `GET /api/bootstrap` |
-| **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều HS & Reset MK + Nhập/Xuất Excel & CSV) | Đọc/ghi trực tiếp `schools`, `classes`, `students` (kèm `last_name`, `first_name`), `admin_teachers` qua server |
-| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (bật/tắt Mô-đun, Nhóm & Phần; tạo bộ đề ngẫu nhiên; tìm từ khóa; **Hotspot nhiều vùng**; tạm ẩn UI Nhập/Xuất) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts` (kèm `is_enabled`), `questions`, `question_sets` + `hotspot-images` |
-| **05** | Giao Bài tập Lớp & Mở khóa Giải lao | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành (**chỉ thêm phần active + `Tổng hợp` theo nhóm**) | Đọc/ghi trực tiếp `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` |
-| **06** | Điều phối Thi đấu Realtime | [features/06-thi-dau-realtime.md](./features/06-thi-dau-realtime.md) | Hoàn thành (LV2 & Master) | Đọc/ghi trực tiếp `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events` |
-| **07** | Thống kê & Báo cáo Excel CSV | [features/07-thong-ke-va-bao-cao.md](./features/07-thong-ke-va-bao-cao.md) | Hoàn thành | Đọc live `student_task_submissions` & `battle_rooms` từ Supabase qua server |
-| **08** | Kết nối, Chẩn đoán & Modal Loading Supabase | [features/08-ket-noi-dong-bo-va-loading-supabase.md](./features/08-ket-noi-dong-bo-va-loading-supabase.md) | Hoàn thành (chỉ Master) | Chẩn đoán 15/17 bảng, nạp dữ liệu mẫu, đồng bộ/kéo GV & RBAC qua server |
+| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema, Realtime & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-12-16) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, **Section 8 `supabase_realtime`**, `get_server_now()`, `hotspot-images` & Hợp đồng App Học sinh |
+| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-12-16 | Tra cứu nhanh code điều phối Frontend (kèm Realtime sync), Express API routes & Domain TypeScript types |
+| **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (`LV1` chỉ xem, `LV2` toàn quyền học vụ + xem GV, `Master` toàn quyền) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth`; Cookie `HttpOnly` + HMAC stateless |
+| **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành (cập nhật live khi HS nộp bài) | Đọc live toàn hệ thống từ 17 bảng Supabase + tự đồng bộ lượt nộp mới |
+| **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều + **Xóa nhiều HS** + `primaryLevels`/`studentRank` + Excel/CSV) | Đọc/ghi trực tiếp `schools`, `classes` (`primary_levels`), `students` (`last_name`, `first_name`, `student_rank`), `admin_teachers` |
+| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (6 dạng, gạch dưới Prompt, giải thích Word + danh sách + dán, **Gộp Bộ đề cùng Level**, tạo bộ đề ngẫu nhiên active-only) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts`, `questions`, `question_sets` + `hotspot-images` |
+| **05** | Giao Bài tập Lớp, Quản lý điểm & Xếp loại, Giải lao & Realtime | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành (**đổi thứ tự UI**, **Quản lý điểm & Xếp loại A/B/C/D + copy dọc Excel**, Modal tách 2 phần, **Realtime HS → Admin**) | Đọc/ghi `class_task_configs`, `class_tasks`, `student_task_submissions` (kèm `task_title`), `student_break_states`, `classes.primary_levels`, `students.student_rank` + Realtime |
+| **06** | Điều phối Thi đấu Realtime | [features/06-thi-dau-realtime.md](./features/06-thi-dau-realtime.md) | Hoàn thành (chỉ Master) | Đọc/ghi trực tiếp `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events` |
+| **07** | Thống kê & Báo cáo Excel CSV | [features/07-thong-ke-va-bao-cao.md](./features/07-thong-ke-va-bao-cao.md) | Hoàn thành (đọc live lượt nộp cập nhật từ Realtime) | Đọc live `student_task_submissions` & `battle_rooms` |
+| **08** | Kết nối, Chẩn đoán, Realtime & Modal Loading Supabase | [features/08-ket-noi-dong-bo-va-loading-supabase.md](./features/08-ket-noi-dong-bo-va-loading-supabase.md) | Hoàn thành (chỉ Master) | Chẩn đoán 15/17 bảng, nạp dữ liệu mẫu, **Section 8 Realtime SQL**, `/api/supabase/realtime-config`, thông báo đổi config |
 
 ---
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
-- **2026-12-09 (Bộ lọc & thống kê nhanh cho bảng Chi tiết Lịch sử Nộp bài trong Giao Bài tập Lớp):** Nâng cấp bảng *Chi tiết Lịch sử Nộp bài* (`ClassTasksView.tsx`, `ic3Rules.ts`) với bộ lọc theo **Học sinh**, **Nhiệm vụ**, **Từ khóa (tên/mã HS/nhiệm vụ)**, **Trạng thái đạt điểm sàn**, **Sắp xếp** (`Mới nhất`, `Điểm cao → thấp`, `Điểm thấp → cao`, `Nhanh nhất`) và dải thống kê tự động theo bộ lọc (tổng lượt, số HS, tỷ lệ đạt, điểm TB/cao nhất, thời gian TB).
-- **2026-12-09 (Đồng hồ giải lao chạy theo thời gian thực máy chủ `expiredAt`, chống chỉnh đồng hồ PC):** Chuyển cơ chế giờ giải lao sang lưu mốc hết hạn thực tế (`expiredAt = unlockedAt + grantedSeconds`) 1 lần khi mở khóa bài tập hoặc cộng thưởng thi đấu (kèm hàm SQL `public.get_server_now()` trong `seedData.ts`, trường `serverNow` và tự chuẩn hóa `breakStates` trong `GET /api/bootstrap` mà không tốn lượt ghi DB), chặn reset `expiredAt` khi nộp lại bài đã hoàn thành, bổ sung bộ đếm đơn điệu `performance.now()` và trạng thái `Đã hết giờ giải lao` trong `ClassTasksView.tsx`, và cập nhật hợp đồng tích hợp cho App Học sinh trong `docs/00-kien-truc-va-du-lieu.md`.
-- **2026-12-09 (Sửa lỗi xóa nhiệm vụ không lưu trong Giao Bài tập Lớp):** Thêm Modal xác nhận xóa nhiệm vụ (kèm cảnh báo khi có lượt nộp bài liên quan), tách hàm thuần `removeClassTaskAtIndex()` và `moveClassTaskInList()` (`ic3Rules.ts`), tự động gọi `PUT /api/class-tasks/:classId` + làm mới dữ liệu ngay khi xác nhận xóa hoặc đổi thứ tự nhiệm vụ (`ClassTasksView.tsx`), đồng thời dọn cascade lịch sử nộp bài của nhiệm vụ bị xóa trên cả Local JSON (`server/app.ts`) và Supabase (`server/supabaseStore.ts`).
-- **2026-12-02 (Đổi cơ chế tính điểm sang Số câu đúng × 10):** Cập nhật `calculateIC3Score()` (`ic3Rules.ts`) thành `correctCount * 10` (10 điểm cho mỗi câu làm đúng), thêm hàm gợi ý điểm sàn `suggestDefaultMinScore()`, bỏ giới hạn trần `1000` ở cả UI (`ClassTasksView.tsx`), API (`server/app.ts`, `server/supabaseStore.ts`) và SQL schema (`min_score >= 0`, `score >= 0` trong `seedData.ts`), cập nhật `OverviewView.tsx` tính tỷ lệ đạt theo `metMinScore`, cập nhật tiêu đề cột CSV thành `Điểm` và đồng bộ dữ liệu mẫu.
-- **2026-12-02 (Thu gọn / Mở rộng hai bảng trong Giao Bài tập Lớp):** Thêm nút **Thu gọn / Mở rộng** kèm tóm tắt số lượng và khung cuộn giới hạn chiều cao (`max-h-[440px]` với tiêu đề cột cố định) cho cả hai bảng **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh** và **Chi tiết Lịch sử Nộp bài** trong `ClassTasksView.tsx`.
-- **2026-12-02 (Đưa bảng Chi tiết Lịch sử Nộp bài sang Giao Bài tập Lớp):** Chuyển section *Chi tiết Lịch sử Nộp bài* từ `ReportsView.tsx` sang `ClassTasksView.tsx` (lọc theo lớp đang chọn thông qua `filterClassTaskSubmissions()` trong `ic3Rules.ts`, sắp xếp mới nhất lên đầu, kèm bộ lọc `Tất cả lượt` / `Đạt điểm sàn` / `Chưa đạt`), đồng thời giữ nguyên *Tổng hợp Thành tích Học sinh*, *Lịch sử Các trận Thi đấu đã Kết thúc* và nút *Xuất CSV (Excel)* trong `ReportsView.tsx`.
-- **2026-12-02 (Giữ phiên đăng nhập khi nhấn F5 / tải lại trang):** Cấp Cookie phiên `HttpOnly` (`ic3_admin_session`, hạn 24 giờ, `Secure; SameSite=None; Partitioned` trên HTTPS/iframe và `SameSite=Lax` trên HTTP localhost) trong `server/app.ts` & `server/security.ts`; bổ sung `GET /api/auth/session` và `api.restoreSession()` (`src/utils/api.ts`) để `src/App.tsx` tự động khôi phục phiên giáo viên và giữ nguyên tab đang mở khi tải lại trang (F5), kèm bảo vệ CSRF (`X-Requested-With` / `Origin`) cho mọi mutation dùng cookie và xóa sạch cookie/thu hồi token khi Đăng xuất.
-- **2026-12-01 (Giao Bài tập Lớp — thêm option `Tổng hợp` theo Nhóm kiến thức):** Bổ sung lựa chọn **`Tổng hợp`** trong ô chọn Phần kiến thức (`#task-modal-code` ở `ClassTasksView.tsx`) cùng hàm thuần `getCategoryAggregateQuestionsSorted()` (`ic3Rules.ts`) để khi chọn `Tổng hợp`, nhiệm vụ tự động gom toàn bộ câu hỏi từ các Phần kiến thức đang ở trạng thái active của Nhóm kiến thức tương ứng (ví dụ chọn `Tổng hợp` trong nhóm `OT` sẽ lấy toàn bộ câu hỏi của `OT1`, `OT2` đang active và bỏ qua phần tạm tắt), đồng thời cập nhật kiểm tra hợp lệ ở `findInactiveTaskPartError()` và `PUT /api/class-tasks/:classId`.
-- **2026-12-01 (Giao Bài tập Lớp — chỉ thêm phần kiến thức đang active):** Cập nhật chức năng Thêm Nhiệm vụ trong `ClassTasksView.tsx`, `ic3Rules.ts` (`getActiveKnowledgePartsForTasks`, `getActiveModulesForTasks`, `getActiveCategoriesForModuleInTasks`, `getActiveQuestionSetsForTasks`, `findInactiveTaskPartError`) và endpoint `PUT /api/class-tasks/:classId` (`server/app.ts`, `server/supabaseStore.ts`) để chỉ cho phép chọn và lưu nhiệm vụ mới từ các Mô-đun, Nhóm kiến thức, Phần kiến thức và Bộ đề đang ở trạng thái bật (`isEnabled !== false`), kèm tự động nạp câu hỏi của phần đã chọn, cảnh báo khi chưa có phần nào active và giữ tương thích ngược khi chỉnh sửa nhiệm vụ cũ.
-- **2026-11-30 (Hotspot hỗ trợ 1 hoặc nhiều vùng đáp án đúng):** Bổ sung `hotspotTargets?: HotspotTarget[]` vào `QuestionPayload` (`payload` JSONB, giữ `hotspotTarget` cho vùng đầu để tương thích ngược không cần sửa DDL Supabase), nâng cấp `HotspotCanvas.tsx`, `QuestionEditorModal.tsx`, `QuestionBankView.tsx`, `QuestionSearchResults.tsx` và `ic3Rules.ts` (`getHotspotTargets`, `normalizeHotspotTargets`, `gradeQuestion`, `isValidPayloadForType`, `extractQuestionSearchFields`) để giáo viên tạo, chỉnh sửa, đặt nhãn và xóa nhiều vùng đúng trên hình; học sinh nhấp trúng bất kỳ vùng nào đều được tính đúng.
-- **2026-11-29 (Tách riêng cột Họ và Tên trong Quản lý danh sách học sinh & CSDL):** Tách `Họ và tên` thành 2 cột riêng **`Họ`** (`lastName` / `last_name`) và **`Tên`** (`firstName` / `first_name`) trong `StudentProfile`, bảng `public.students` (`SUPABASE_SCHEMA_SQL` kèm câu lệnh `ALTER TABLE` + backfill từ `full_name`), `supabaseMappers.ts`, `localStore.ts`, `server/app.ts`, `server/supabaseStore.ts`, bảng danh sách học sinh, Modal Thêm/Sửa, Nhập/Xuất Excel & CSV (`SchoolsStudentsView.tsx`, `ic3Rules.ts`, `ic3Excel.ts`).
-- **2026-11-29 (Thanh tìm kiếm câu hỏi theo từ khóa nội dung hoặc đáp án):** Bổ sung thanh tìm kiếm từ khóa `#qb-keyword-search` xuyên suốt Bước 1–3 (`QuestionBankView.tsx`), component `QuestionSearchResults.tsx` và các hàm thuần `extractQuestionSearchFields()`, `matchQuestionByKeyword()`, `searchQuestionsByKeyword()` (`ic3Rules.ts`) hỗ trợ tìm kiếm câu hỏi theo nội dung câu hỏi hoặc các phương án/đáp án trên cả 6 dạng câu hỏi (kèm bộ lọc dạng, chuyển phạm vi nhánh/toàn ngân hàng, mở nhanh phần chứa câu hỏi và nâng cấp ô tìm kiếm Bước 4).
-- **2026-11-29 (Tạo bộ đề ngẫu nhiên trong Ngân hàng Câu hỏi):** Bổ sung nút **Tạo bộ đề ngẫu nhiên** trên trang Ngân hàng Câu hỏi và Modal `RandomQuestionSetModal.tsx` (kèm helper thuần trong `ic3Rules.ts`) cho phép GV LV2 & Master chọn Mô-đun → Nhóm kiến thức → số lượng câu hỏi (chỉ lấy từ Mô-đun, Nhóm và Phần kiến thức đang ở trạng thái `enable`) để tự động tạo Bộ đề mới (`QuestionSet`).
-- **2026-11-29 (Bật/Tắt trạng thái sẵn sàng cho Mô-đun / Level):** Bổ sung thuộc tính `isEnabled` (`is_enabled boolean not null default true` trên bảng `public.ic3_modules`) cho phép GV LV2 & Master bật/tắt trạng thái sẵn sàng cho học sinh làm bài trực tiếp trên từng thẻ Mô-đun (Level) ở Bước 1 hoặc trong Modal thêm/sửa Mô-đun (`QuestionBankView.tsx`, `ic3Rules.ts`, `server/app.ts`, `server/supabaseStore.ts`, `src/data/seedData.ts`), kèm bộ đếm sẵn sàng, bộ lọc trạng thái (`Tất cả`, `Đã mở HS`, `Tạm tắt`) và thông báo nhắc ở Bước 2 khi mô-đun cha đang tạm tắt.
-- **2026-11-28 (Bật tất cả / Tắt tất cả phần kiến thức thuộc một nhóm):** Bổ sung hai nút **Bật tất cả** và **Tắt tất cả** ngay trên thanh tiêu đề Bước 3 của Ngân hàng Câu hỏi (`QuestionBankView.tsx`), kèm helper `canBatchToggleKnowledgeParts()` (`ic3Rules.ts`) và endpoint nguyên tử `POST /api/knowledge-parts/batch-readiness` (`server/app.ts`, `server/supabaseStore.ts`) cho phép GV LV2 & Master bật hoặc tạm tắt hàng loạt toàn bộ các phần thuộc nhóm đang chọn chỉ trong một lần bấm.
-- **2026-11-28 (Bật/Tắt trạng thái sẵn sàng cho từng Phần kiến thức như `OT1`, `OT2`, `OT3`...):** Bổ sung thuộc tính `isEnabled` (`is_enabled boolean not null default true` trên bảng `public.knowledge_parts`) cho phép GV LV2 & Master bật/tắt trạng thái sẵn sàng cho học sinh làm bài trực tiếp trên từng thẻ Phần kiến thức ở Bước 3 hoặc trong Modal thêm/sửa Phần (`QuestionBankView.tsx`, `server/app.ts`, `server/supabaseStore.ts`, `src/data/seedData.ts`), kèm bộ đếm sẵn sàng, bộ lọc trạng thái, gợi ý `(Tạm tắt)` ở Bước 2 và cảnh báo khi đang biên soạn ở Bước 4.
-- **2026-11-28 (Bật/Tắt trạng thái sẵn sàng cho bộ Nhóm kiến thức):** Bổ sung thuộc tính `isEnabled` (`is_enabled boolean not null default true` trên bảng `public.knowledge_categories`) cho phép GV LV2 & Master bật/tắt trạng thái sẵn sàng cho học sinh làm bài trực tiếp trên từng thẻ Nhóm kiến thức ở Bước 2 hoặc trong Modal thêm/sửa Nhóm (`QuestionBankView.tsx`, `server/app.ts`, `server/supabaseStore.ts`, `src/data/seedData.ts`), kèm bộ lọc theo trạng thái và bộ đếm sẵn sàng.
-- **2026-11-28 (Dạng câu hỏi mới `matrix_choice` — Điền khuyết bảng chọn & Ảnh minh họa tùy chọn):** Phân tích mẫu đề GMetrix bổ sung dạng câu hỏi thứ 6 `matrix_choice` (*Điền khuyết bảng chọn (Matrix)*: đoạn văn có chỗ trống `_(1)_`, `_(2)_`... đi kèm bảng chọn đáp án dùng chung nhiều cột và nhiều dòng, hỗ trợ chọn lại cùng 1 cột cho nhiều chỗ trống) vào `src/types/ic3.ts`, `QuestionEditorModal.tsx`, `QuestionBankView.tsx`, `ic3Rules.ts`, `ic3Excel.ts`, `seedData.ts` (kèm câu mẫu `q_lo_matrix_01` và migration `questions_type_check`). Đồng thời hỗ trợ thêm **hình ảnh minh họa tùy chọn** (`imageUrl`/`imageAlt` trong `payload`, upload Storage hoặc dán `Ctrl + V`) cho cả 5 dạng không phải Hotspot (`single`, `multiple`, `true_false`, `matching`, `matrix_choice`).
-- **2026-11-24 (Tự động đánh Mã HS & bỏ cột Giải lao demo khi nhập DS học sinh):** Cập nhật luồng **Nhập DS học sinh** (`ic3Rules.ts`, `ic3Excel.ts`, `SchoolsStudentsView.tsx`, `server/app.ts`, `server/supabaseStore.ts`): giáo viên chỉ cần nhập cột **Họ và tên** (bỏ cột `Mã HS` và `Giải lao demo` khỏi file Excel mẫu và giao diện nhập), hệ thống tự động đánh **Mã HS** nối tiếp theo lớp (`<TênLớp>-01`, `<TênLớp>-02`... kế tiếp mã hiện có trong lớp qua `generateNextStudentCode()`), và tự động gán `alwaysBreakReady = false` (mặc định *Theo nhiệm vụ*).
-- **2026-11-24 (Nhập/Xuất Excel & CSV Danh sách Lớp học và Học sinh trong Trường & Học sinh):** Bổ sung đầy đủ tính năng **Nhập DS lớp / Xuất DS lớp** (Bước 2) và nâng cấp **Nhập DS học sinh / Xuất DS học sinh** (Bước 3) trong `SchoolsStudentsView.tsx`, hỗ trợ tải file Excel mẫu (`.xlsx`), kéo thả/tải tệp `.xlsx`/`.xls`/`.csv`, chọn sheet, dán CSV, chuẩn hóa khối lớp tự động, xem trước trùng tên/mã, xuất `.xlsx` (kèm sheet `HuongDan`) hoặc `.csv` UTF-8 BOM, kèm endpoint `POST /api/classes/batch` và `POST /api/students/batch` (ghi trực tiếp Supabase).
-- **2026-11-24 (Hiệu ứng Skeleton Loading cho toàn bộ bảng danh sách & nút Làm mới):** Bổ sung `src/components/TableSkeleton.tsx` (`TableSkeletonRows`, `TableSkeletonCard`, `CardGridSkeleton`, `ListSkeleton`) hỗ trợ Light/Dark mode và `motion-safe:animate-pulse`, giữ nguyên cấu trúc cột `<thead>` khi tải dữ liệu trên tất cả các bảng (`SchoolsStudentsView`, `TeacherManagementView`, `ClassTasksView`, `BattleControlView`, `ReportsView`, `SupabaseView`, `QuestionBankView`, `OverviewView`), đồng thời bổ sung nút **Làm mới** trên header `App.tsx` và skeleton theo ngữ cảnh tab khi bootstrap ban đầu.
-- **2026-11-24 (Bổ sung bản lưu kiến trúc cốt lõi `App.md`, `server-app.md`, `types-ic3.md`):** Tạo 3 file Markdown lưu trữ nội dung quan trọng của `src/App.tsx`, `server/app.ts` và `src/types/ic3.ts` ngay trong `docs/` để tra cứu kiến trúc hệ thống hiện tại.
-- **2026-11-24 (Tạm ẩn UI Nhập/Xuất câu hỏi & Cập nhật đồng bộ toàn bộ `/docs/`):** Tạm ẩn nút *"Xuất ngân hàng"*, *"Nhập Excel / File"* cùng 2 Modal tương ứng trong `QuestionBankView.tsx` qua cờ `SHOW_QUESTION_BANK_IMPORT_EXPORT = false` (giữ nguyên toàn bộ engine pure logic JSON/CSV/Excel trong `ic3Rules.ts`, `ic3Excel.ts`, API `POST /api/question-bank/import-remote` và bộ 44 test tự động để sẵn sàng bật lại khi cần). Thiết lập quy ước luôn cập nhật `/docs/` sau mọi prompt và rà soát toàn bộ tài liệu `00` + `01`–`08`.
-- **2026-11-24 (Xây dựng chức năng Nhập/Xuất Ngân hàng Câu hỏi JSON/CSV/Excel):** Bổ sung thư viện `xlsx`, module `src/utils/ic3Excel.ts` (đọc/xuất file `.xlsx`/`.xls` nhiều sheet `CauHoi`, `BoDe`, `HuongDan`), hỗ trợ tiêu đề cột & loại câu hỏi tiếng Việt trong `ic3Rules.ts`, và chế độ `merge` / `replace` trên `POST /api/question-bank/import-remote`.
-- **2026-11-24 (Gỡ bỏ component đồng bộ thủ công ở Ngân hàng Câu hỏi):** Xóa thanh/nút đồng bộ Supabase thủ công khỏi `QuestionBankView.tsx` vì toàn bộ thao tác CRUD Ngân hàng Câu hỏi đã ghi trực tiếp vào Supabase ở backend theo mặc định.
-- **2026-11-23 (Chuyển đổi Kiến trúc Vercel Serverless & Direct 17-table Supabase + Khắc phục lỗi 500/404 đăng nhập):**
-  - Đóng gói Express app thành Vercel Serverless Function (`api/index.ts` + `vercel.json` với `normalizeApiUrl` sửa lỗi `404` route `/api/*` trên Vercel).
-  - Bổ sung `server/supabaseStore.ts` và `src/utils/supabaseMappers.ts` đọc/ghi trực tiếp toàn bộ 17 bảng Supabase + Storage.
-  - Sửa lỗi `500` khi đăng nhập tài khoản giáo viên tạo trực tiếp trên Supabase bằng cách fallback truy vấn `admin_teachers` khi thiếu cột (`42703`/`PGRST204`) và lưu thêm `email` trong payload token HMAC-SHA256 stateless (`server/security.ts`).
-- **2026-11-23 (Phân cấp 3 bước Quản lý Trường → Lớp → Học sinh):** Nâng cấp `SchoolsStudentsView.tsx` theo cấu trúc 3 bước đi sâu từ tổng quát đến chi tiết (Trường học → Lớp học → Học sinh) kèm Breadcrumb và nút Quay lại tương đồng với Ngân hàng Câu hỏi.
-- **2026-11-23 (Đồng bộ Supabase `public.admin_teachers` & Tích hợp Đăng nhập):** Chuẩn hóa bảng `public.admin_teachers`, xác thực mật khẩu `scrypt` hoặc Supabase Auth kèm token HMAC-SHA256.
-- **2026-11-21 – 2026-11-20:** Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`), Modal Box toàn hệ thống, ToastContainer, Modal Loading toàn màn hình, Hotspot tải ảnh & dán `Ctrl + V` + dọn Storage tự động, cấu trúc Ngân hàng Câu hỏi 4 tầng & gỡ bỏ trường Độ khó.
+- **2026-12-16 (Điều chỉnh bố cục Giao Bài tập Lớp, đồng bộ toàn bộ `/docs/` & thêm quy tắc `/AGENTS.md`):**
+  - Đổi thứ tự hiển thị trong `ClassTasksView.tsx`: đưa khối **Chi tiết Lịch sử Nộp bài / Quản lý điểm & Xếp loại** lên **trên** khối **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh**.
+  - Ban hành `/AGENTS.md` và cập nhật toàn bộ `/docs/` (kiến trúc, API, types, và 8 file tính năng) làm nguồn sự thật duy nhất để AI đọc thay cho lịch sử chat và tự động bảo trì sau mọi thay đổi.
+- **2026-12-16 (Cập nhật Realtime phía Admin khi học sinh làm xong bài tập):**
+  - Bổ sung Section 8 trong `SUPABASE_SCHEMA_SQL` (`src/data/seedData.ts`) bật `REPLICA IDENTITY FULL` và publication `supabase_realtime` cho 4 bảng (`class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states`).
+  - Backend `server/app.ts` & `server/supabaseStore.ts` thêm `GET /api/supabase/realtime-config`, `GET /api/live-activity`, và SSE `GET /api/live-events` cho chế độ Local DB.
+  - `src/App.tsx` đăng ký Supabase Realtime `postgres_changes` (kèm fallback SSE + đồng bộ khi quay lại tab `focus`/`visibilitychange`), hợp nhất âm thầm `submissions` + `breakStates` + `serverNow` mà không làm mất vị trí cuộn/chỉnh sửa và bật Toast thông báo học sinh vừa nộp bài mới.
+- **2026-12-16 (Tách rõ 2 chế độ giao nhiệm vụ & ưu tiên "Bộ đề mặc định" làm số 1):** Tách Modal Thêm/Sửa Nhiệm vụ trong `ClassTasksView.tsx` thành 2 thẻ tab độc lập rõ ràng (**1. Bộ đề mặc định** mặc định được chọn làm số 1 và **2. Áp nhanh từ Bộ đề** làm số 2), kèm logic thuần `resolveDefaultBankPartForModal()` và `applyQuestionSetToTaskDraft()` trong `ic3Rules.ts`.
+- **2026-12-15 (Xóa nhiều học sinh trong Quản lý Lớp học):** Bổ sung nút **Xóa đã chọn (N)** và Modal xác nhận xóa nhiều học sinh trong `SchoolsStudentsView.tsx`, endpoint `POST /api/students/batch-delete` (xóa dây chuyền `submissions` và `breakStates`), ẩn với GV `teacher_lv1`.
+- **2026-12-15 (Quản lý điểm & Xếp loại theo Level học chính + Copy dọc Excel):**
+  - Thêm cột `classes.primary_levels` (mặc định tự suy luận theo khối 6→LV1, 7→LV2, 8/9→LV3 dựa trên các Mô-đun đang active; GV chỉnh được nhiều Level cho 1 lớp) và cột `students.student_rank` (`'A' | 'B' | 'C' | 'D'`).
+  - Thay thế bảng điểm trung bình thi thử cũ thành **Quản lý điểm & Xếp loại**: cột điểm chính là số câu đúng TB của từng phần active (tối đa 5 NV Thi thử gần nhất), **Điểm Tổng** quy đổi thang 10, tự động xếp loại **A (≥9), B (3–<9), C (<3)** và **D (Học sinh hòa nhập — GV chỉnh sửa thủ công & lưu về Supabase qua `PUT /api/classes/:id/sync-student-ranks`)**.
+  - Cho phép **copy theo chiều dọc từng cột điểm/xếp loại hoặc copy trọn bộ cột điểm & xếp loại** dán thẳng vào Excel cho mọi cấp GV (kể cả LV1).
+- **2026-12-14 (Gộp Bộ đề trong cùng Level & Bộ lọc active-only cho Bộ đề):** Bổ sung `CombineQuestionSetsModal.tsx` cho phép gộp nhiều Phần kiến thức đang active trong cùng 1 Level (VD: `OT1 + OT2`), cập nhật `QuestionBankView.tsx` chỉ lọc phần đang active khi tạo Bộ đề (thêm/sửa/xóa lượt nộp bài trong `ClassTasksView.tsx` và đặt tiêu đề nhiệm vụ tự động kèm ngày).
+- **2026-12-13 (Lọc Điểm cao nhất theo nhiệm vụ, Lọc ngày nộp, Giữ lịch sử khi xóa nhiệm vụ & Xuất Excel):** Bổ sung chế độ *Điểm cao nhất theo nhiệm vụ* (gồm học sinh `Chưa làm`), lọc ngày nộp theo giờ máy chủ, giữ `student_task_submissions` + snapshot `task_title` khi xóa nhiệm vụ và xuất `.xlsx`.
+- **2026-12-12 – 2026-12-09 (Rich Text Word, Phân quyền, Bộ lọc & Đồng hồ `expiredAt`):** Nâng cấp Giải thích đáp án kiểu Word (`<ul>`/`<ol>`, giữ B/I/U khi dán, dọn Storage tức thì), gạch dưới `<u>` Prompt, thu gọn LV1 chỉ xem & LV2 học vụ, đồng hồ giải lao `expiredAt` theo `get_server_now()`, và reset giải lao về `0s`.
+- **2026-12-02 – 2026-11-20:** Điểm `số câu đúng × 10`, giữ phiên Cookie `HttpOnly`, Hotspot nhiều vùng đúng, `matrix_choice`, bật/tắt 3 tầng `is_enabled`, tách Họ/Tên, Nhập/Xuất Excel Lớp & HS, Skeleton loading, kiến trúc Vercel Serverless 17 bảng Supabase.
 
 ---
 
-## 6. Quy ước Bảo trì Tài liệu (BẮT BUỘC SAU MỖI PROMPT)
+## 6. Quy ước Bảo trì Tài liệu (BẮT BUỘC SAU MỖI THAY ĐỔI)
 
-1. **Bắt buộc sau MỌI câu prompt có thay đổi dự án:** Trước khi kết thúc phản hồi, **luôn luôn rà soát và cập nhật lại `/docs/`** (bao gồm `docs/README.md`, `docs/00-kien-truc-va-du-lieu.md` và các file `docs/features/0X-*.md` liên quan) để phản ánh đúng trạng thái mới nhất của mã nguồn, UI, cấu hình và test.
-2. **Trước khi sửa code một tính năng:** Đọc file `docs/features/0X-*.md` tương ứng và `docs/00-kien-truc-va-du-lieu.md` để nắm hợp đồng dữ liệu, API và ràng buộc hiện tại.
-3. **Nếu thay đổi Schema, biến môi trường hoặc Endpoint:** Cập nhật `docs/00-kien-truc-va-du-lieu.md` và `.env.example` song song với `src/types/ic3.ts`, `src/data/seedData.ts`, `server/app.ts` và `server/supabaseStore.ts`.
+1. **Đọc `/docs/` thay vì tìm lại lịch sử chat:** Khi bắt đầu phiên mới hoặc khi cần hiểu bất kỳ quy tắc nghiệp vụ, schema hay API nào, đọc ngay `AGENTS.md`, `docs/README.md`, `docs/00-kien-truc-va-du-lieu.md` và file `docs/features/0X-*.md` liên quan.
+2. **Bắt buộc cập nhật `/docs/` ngay khi code/UI/cấu hình thay đổi:** Trước khi kết thúc phản hồi có chỉnh sửa dự án, rà soát và cập nhật đồng bộ `docs/README.md`, `docs/00-kien-truc-va-du-lieu.md`, `docs/App.md` / `docs/server-app.md` / `docs/types-ic3.md` và các file `docs/features/0X-*.md` chịu ảnh hưởng.
+3. **Nếu thay đổi Schema, biến môi trường hoặc Endpoint:** Cập nhật song song `src/types/ic3.ts`, `src/data/seedData.ts`, `server/app.ts`, `server/supabaseStore.ts`, `.env.example`, `docs/00-kien-truc-va-du-lieu.md` và `docs/server-app.md`.

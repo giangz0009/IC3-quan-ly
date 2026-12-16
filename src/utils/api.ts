@@ -1,6 +1,7 @@
 import type {
   AdminDatabase,
   AdminRole,
+  AdminTaskStatRecord,
   AdminTeacher,
   BattleRoomState,
   ClassBattleConfig,
@@ -15,6 +16,7 @@ import type {
   QuestionSet,
   School,
   SchoolClass,
+  StudentBreakState,
   StudentProfile,
   StudentRank,
   TeacherAccountStatus,
@@ -768,5 +770,19 @@ export const api = {
     return request<BattleRoomState>(`/api/battle-rooms/${roomId}/reset`, {
       method: 'POST',
     });
+  },
+
+  getSupabaseRealtimeConfig() {
+    return request<{ configured: boolean; url: string; anonKey: string }>(
+      '/api/supabase/realtime-config'
+    );
+  },
+
+  getLiveActivity() {
+    return request<{
+      serverNow: string;
+      submissions: AdminTaskStatRecord[];
+      breakStates: StudentBreakState[];
+    }>('/api/live-activity');
   },
 };

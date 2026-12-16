@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyQuestionSetToTaskDraft,
   buildAdminTeachersSupabasePayload,
   buildAutoTaskTitle,
   buildClassStudentGradebookReport,
@@ -50,7 +51,9 @@ import {
   filterTeachers,
   filterUnreferencedStoragePaths,
   findInactiveTaskPartError,
+  findNewlyArrivedSubmissions,
   formatClassesToCsv,
+  formatNewSubmissionsToast,
   formatQuestionBankToCsv,
   formatQuestionOrderSummary,
   formatStudentsToCsv,
@@ -133,6 +136,7 @@ import {
   removeSubmissionsByIds,
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
+  resolveDefaultBankPartForModal,
   resolveQuestionImageRemovePlan,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
@@ -5966,3 +5970,167 @@ test('normalizeStudentDeleteIds and removeStudentsAndRelatedRecords remove selec
     ['st_3']
   );
 });
+
+test('applyQuestionSetToTaskDraft and resolveDefaultBankPartForModal cleanly switch task source between QuestionSet and default bank part', () => {
+  const modules: IC3ModuleRecord[] = [
+    {
+      id: 'm1',
+      code: 'computing_fundamentals',
+      level: 'LV1',
+      title: 'Máy tính căn bản',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+  const categories: KnowledgeCategoryRecord[] = [
+    {
+      id: 'c1',
+      module: 'computing_fundamentals',
+      code: 'OT',
+      title: 'Ôn tập',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+  const parts: KnowledgePart[] = [
+    {
+      id: 'p1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      code: 'OT1',
+      title: 'Phần OT1',
+      description: '',
+      orderIndex: 1,
+      isEnabled: true,
+    },
+  ];
+  const questions: Question[] = [
+    {
+      id: 'q1',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      contentCode: 'OT1',
+      topicOrder: 1,
+      topic: 'OT1',
+      type: 'single',
+      prompt: 'Q1',
+      payload: {
+        options: [
+          { id: 'a', text: 'A' },
+          { id: 'b', text: 'B' },
+        ],
+        correctOptionId: 'a',
+      },
+      explanation: '',
+      createdAt: '2026-12-16T00:00:00.000Z',
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    },
+    {
+      id: 'q2',
+      module: 'computing_fundamentals',
+      level: 'LV1',
+      category: 'OT',
+      contentCode: 'OT1',
+      topicOrder: 2,
+      topic: 'OT1',
+      type: 'single',
+      prompt: 'Q2',
+      payload: {
+        options: [
+          { id: 'a', text: 'A' },
+          { id: 'b', text: 'B' },
+        ],
+        correctOptionId: 'a',
+      },
+      explanation: '',
+      createdAt: '2026-12-16T00:00:00.000Z',
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    },
+  ];
+  const customSet: QuestionSet = {
+    id: 'qs_combo',
+    title: 'LV1 — Kết hợp OT1 + OT2 (1 câu)',
+    description: '',
+    level: 'LV1',
+    category: 'OT',
+    contentCode: 'OT1+OT2',
+    questionIds: ['q1'],
+    createdAt: '2026-12-16T00:00:00.000Z',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+  };
+
+  const baseDraft = {
+    title: 'Initial',
+    level: 'LV1',
+    category: 'OT',
+    contentCode: 'OT1',
+    moduleFilter: 'computing_fundamentals' as const,
+    questionIds: ['q1', 'q2'],
+    minScore: 20,
+  };
+
+  const setDraft = applyQuestionSetToTaskDraft(baseDraft, customSet, modules, {
+    isEditing: false,
+    titleTouched: false,
+    minScoreTouched: false,
+  });
+  assert.equal(setDraft.contentCode, 'OT1+OT2');
+  assert.deepEqual(setDraft.questionIds, ['q1']);
+  assert.equal(setDraft.minScore, 10);
+  assert.ok(setDraft.title.startsWith('LV1 — Kết hợp OT1 + OT2'));
+
+  // Switching back to default_bank resets composite OT1+OT2 cleanly to active OT1 with all 2 questions
+  const bankDraft = resolveDefaultBankPartForModal(
+    setDraft,
+    {
+      activeModules: modules,
+      activeParts: parts,
+      knowledgeCategories: categories,
+      questions,
+    },
+    {
+      isEditing: false,
+      titleTouched: false,
+      minScoreTouched: false,
+    }
+  );
+  assert.equal(bankDraft.contentCode, 'OT1');
+  assert.deepEqual(bankDraft.questionIds, ['q1', 'q2']);
+  assert.equal(bankDraft.minScore, 20);
+  assert.ok(bankDraft.title.startsWith('LV1 — Phần OT1 (OT1)'));
+});
+
+test('findNewlyArrivedSubmissions and formatNewSubmissionsToast detect new student submissions and format concise notifications', () => {
+  const known = new Set(['sub_1', 'sub_2']);
+  const next = [
+    { id: 'sub_3', studentName: 'Nguyễn Minh An', taskTitle: 'OT1 Thực hành', score: 90 },
+    { id: 'sub_2', studentName: 'Trần Bình', taskTitle: 'OT1 Thực hành', score: 70 },
+    { id: 'sub_1', studentName: 'Lê Chi', taskTitle: 'OT1 Thực hành', score: 80 },
+  ];
+
+  const singleNew = findNewlyArrivedSubmissions(known, next);
+  assert.deepEqual(
+    singleNew.map((s) => s.id),
+    ['sub_3']
+  );
+  assert.equal(
+    formatNewSubmissionsToast(singleNew),
+    'Nguyễn Minh An vừa hoàn thành "OT1 Thực hành" (90đ).'
+  );
+
+  const multiNew = findNewlyArrivedSubmissions(known, [
+    { id: 'sub_4', studentName: 'Phạm Dũng', taskTitle: 'OT2', score: 100 },
+    ...next,
+  ]);
+  assert.equal(multiNew.length, 2);
+  assert.equal(
+    formatNewSubmissionsToast(multiNew),
+    'Vừa cập nhật 2 lượt làm bài mới từ học sinh.'
+  );
+  assert.equal(formatNewSubmissionsToast([]), '');
+});
+
