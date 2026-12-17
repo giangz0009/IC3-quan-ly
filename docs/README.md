@@ -4,7 +4,7 @@
 > 1. **AI không cần xem lại lịch sử chat cũ:** Mọi ngữ cảnh về kiến trúc, nghiệp vụ, CSDL 17 bảng, API, giao diện và hợp đồng với App Học sinh đều được lưu chuẩn hóa trong `/docs/`. Bất cứ khi nào chưa rõ về một phần của hệ thống, **chỉ cần đọc lại `/docs/`** (`README.md`, `00-kien-truc-va-du-lieu.md`, `types-ic3.md`, `App.md`, `server-app.md` và `features/01..08.md`).
 > 2. **Bắt buộc cập nhật `/docs/` sau mọi thay đổi:** Sau mỗi lần thêm/sửa/xóa tính năng, điều chỉnh giao diện, đổi endpoint, đổi lược đồ SQL hay cấu hình, **phải cập nhật lại ngay các file liên quan trong `/docs/`** trước khi kết thúc công việc, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-16
+**Cập nhật lần cuối:** 2026-12-17
 
 ---
 
@@ -16,7 +16,7 @@ Hệ thống đảm nhiệm:
 - **Triển khai chuẩn Vercel Serverless + Local Node.js:** Dùng chung Express app (`server/app.ts`) cho cả Vercel Serverless Function (`api/index.ts` + `vercel.json`) và dev server cục bộ (`server.ts`).
 - **Lưu trữ trực tiếp & Realtime trên 17 bảng Supabase PostgreSQL:** Toàn bộ nghiệp vụ đọc/ghi trực tiếp vào Supabase thông qua `server/supabaseStore.ts` + `src/utils/supabaseMappers.ts` (chỉ fallback về `server/localStore.ts` khi chưa cấu hình Supabase). Hỗ trợ **cập nhật Realtime hai chiều** (bảng `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states` qua `supabase_realtime` + SSE `/api/live-events` ở chế độ cục bộ + `/api/live-activity`).
 - **Quản lý phân cấp Trường học → Lớp học → Học sinh** theo mô hình đi sâu 3 bước trên toàn bộ các trường, kèm **xóa nhiều học sinh**, phân quyền Giáo viên 3 cấp liên trường (**GV Giảng dạy (LV1)** chỉ xem / **GV Chuyên môn (LV2)** toàn quyền học vụ / **Giáo viên Master** toàn quyền hệ thống).
-- **Quản lý Ngân hàng Câu hỏi 4 tầng** (`Mô-đun/Level` → `Nhóm kiến thức` → `Phần kiến thức` → `Câu hỏi có thứ tự`) với **6 dạng câu hỏi tương tác** (gồm `matrix_choice` và `hotspot` nhiều vùng đúng), nội dung câu hỏi hỗ trợ gạch dưới `<u>`, **giải thích đáp án kiểu Word** (`B/I/U`, `<ul>`/`<ol>`, giữ định dạng khi dán, ảnh xen kẽ tại con trỏ lưu bucket `hotspot-images`), **tạo Bộ đề ngẫu nhiên** và **Gộp Bộ đề trong cùng Level** (`CombineQuestionSetsModal.tsx`). *(Engine nhập/xuất JSON/CSV/Excel trong `ic3Excel.ts`/`ic3Rules.ts` tạm ẩn UI qua cờ `SHOW_QUESTION_BANK_IMPORT_EXPORT = false`).*
+- **Quản lý Ngân hàng Câu hỏi 4 tầng** (`Mô-đun/Level` → `Nhóm kiến thức` → `Phần kiến thức` → `Câu hỏi có thứ tự`) với **6 dạng câu hỏi tương tác** (gồm `matrix_choice` và `hotspot` nhiều vùng đúng), **Nhập nhanh câu hỏi từ ảnh chụp bằng AI Gemini** (tải ảnh, kéo thả, hoặc `Ctrl + V` để nhận diện tự động cả 6 dạng câu hỏi và gợi ý đáp án/giải thích/mẹo), nội dung câu hỏi hỗ trợ gạch dưới `<u>`, **giải thích đáp án kiểu Word** (`B/I/U`, `<ul>`/`<ol>`, giữ định dạng khi dán, ảnh xen kẽ tại con trỏ lưu bucket `hotspot-images`), **tạo Bộ đề ngẫu nhiên** và **Gộp Bộ đề trong cùng Level** (`CombineQuestionSetsModal.tsx`). *(Engine nhập/xuất JSON/CSV/Excel trong `ic3Excel.ts`/`ic3Rules.ts` tạm ẩn UI qua cờ `SHOW_QUESTION_BANK_IMPORT_EXPORT = false`).*
 - **Giao bài tập theo lớp, Giờ giải lao & Quản lý điểm / Xếp loại:**
   - Modal Thêm/Sửa nhiệm vụ tách rõ 2 phần riêng biệt: **1. Bộ đề mặc định** (ưu tiên mặc định ở vị trí #1) và **2. Áp nhanh từ Bộ đề**.
   - Hiển thị **Quản lý điểm & Xếp loại / Chi tiết Lịch sử Nộp bài** ở phía **trên** khối **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh**.
@@ -37,7 +37,7 @@ Hệ thống đảm nhiệm:
 | Lưu trữ chính (Cloud DB) | **Supabase PostgreSQL** (17 bảng + `supabase_realtime` publication + Storage bucket `hotspot-images`) qua `@supabase/supabase-js` & `server/supabaseStore.ts` |
 | Lưu trữ dự phòng (Offline) | File JSON atomic write tại `data/ic3_admin_db.json` (hoặc `os.tmpdir()` khi `VERCEL` / `AWS_LAMBDA_FUNCTION_NAME`) qua `server/localStore.ts` + SSE `/api/live-events` |
 | Xác thực & Phiên | Cookie **`HttpOnly` (`ic3_admin_session`)** + Bearer token **HMAC-SHA256 stateless** (`SESSION_SECRET`) + mật khẩu băm `scrypt` (`server/security.ts`) |
-| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (113 test cases: Unit + Excel + Mapper + API/Serverless integration) |
+| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (118 test cases: Unit + Excel + Mapper + API/Serverless integration) |
 
 ### Biến môi trường cần thiết (`.env.example`)
 
@@ -46,7 +46,10 @@ Hệ thống đảm nhiệm:
 | `SUPABASE_URL` | Khuyến nghị | Project URL của Supabase cho `server/supabaseStore.ts` và Realtime client (`GET /api/supabase/realtime-config`) |
 | `SUPABASE_ANON_KEY` | Khuyến nghị | Public Anon Key (hoặc key có quyền phù hợp RLS) cho backend Serverless & Realtime client |
 | `SESSION_SECRET` | Bắt buộc ở Production | Khóa ký token phiên HMAC-SHA256 stateless (giữ phiên đăng nhập ổn định giữa các Serverless instance) |
-| `GEMINI_API_KEY`, `APP_URL` | Tùy môi trường | Biến runtime mặc định của AI Studio (nếu dùng) |
+| `GROQ_API_KEY` | Khi dùng AI đọc ảnh mặc định | Khóa Groq API chạy **chỉ phía máy chủ** cho **Lựa chọn 2 (Mặc định · Nhanh)** (`qwen/qwen3.8-27b`) |
+| `GEMINI_API_KEY` | Khi dùng AI Gemini | Khóa Gemini API chạy **chỉ phía máy chủ** cho **Lựa chọn 1 (Phân tích sâu)** (`gemini-3.5-flash-lite`) |
+| `GEMINI_CUSTOM_API_KEY` | Tùy chọn | Khóa Gemini API ưu tiên ghi đè `GEMINI_API_KEY` phía máy chủ (dùng khi cần dán thủ công key từ tài khoản Google khác vào Secrets của Studio) |
+| `APP_URL` | Tùy môi trường | Biến runtime URL ứng dụng |
 
 ### Các lệnh phát triển & kiểm tra
 
@@ -60,7 +63,7 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (113 test cases)
+# Chạy toàn bộ 4 bộ kiểm thử tự động (118 test cases)
 ./node_modules/.bin/tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
@@ -78,10 +81,11 @@ npm run build
 ├── server.ts                          # Máy chủ Express + Vite dev/static chạy trên cổng 3000 (gọi createApp())
 ├── server/
 │   ├── app.ts                         # Express app factory (createApp) với toàn bộ route /api/*, SSE /api/live-events, requireAuth, requireRoles
+│   ├── geminiQuestionParser.ts        # Module AI đọc ảnh phía server: Lựa chọn 2 mặc định Groq Vision (`qwen/qwen3.8-27b`) & Lựa chọn 1 Gemini (`gemini-3.5-flash-lite`)
 │   ├── supabaseStore.ts               # Đọc/ghi trực tiếp toàn bộ 17 bảng Supabase + Storage + Realtime config + chẩn đoán lược đồ
 │   ├── localStore.ts                  # CSDL JSON dự phòng (data/ic3_admin_db.json hoặc os.tmpdir()) khi chưa cấu hình Supabase
 │   ├── security.ts                    # Hash/verify scrypt, ký & xác thực HMAC-SHA256 stateless token, cookie HttpOnly, UUID helper
-│   └── app.test.ts                    # Kiểm thử tích hợp Express API, phân quyền, auth, gradebook/ranks, batch-delete, realtime & Vercel rewrite
+│   └── app.test.ts                    # Kiểm thử tích hợp Express API, phân quyền, auth, gradebook/ranks, batch-delete, AI parse ảnh, realtime & Vercel rewrite
 ├── data/ic3_admin_db.json             # CSDL JSON cục bộ (dự phòng offline)
 ├── docs/                              # Bộ tài liệu sống cập nhật sau mọi thay đổi
 │   ├── README.md                      # Mục lục chính, quy tắc AI, cấu trúc mã nguồn & changelog
@@ -114,7 +118,7 @@ npm run build
         ├── QuestionSearchResults.tsx  # Hiển thị kết quả tìm kiếm câu hỏi theo từ khóa trong nội dung câu hỏi hoặc đáp án
         ├── RandomQuestionSetModal.tsx # Modal tạo Bộ đề ngẫu nhiên từ Mô-đun, Nhóm và phần đang bật (enable)
         ├── CombineQuestionSetsModal.tsx # Modal Gộp nhiều Phần kiến thức đang active trong cùng một Level thành Bộ đề mới
-        ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, gạch dưới Prompt, Giải thích kiểu Word & ảnh Storage
+        ├── QuestionEditorModal.tsx    # Modal soạn/sửa 6 dạng câu hỏi IC3, Nhập nhanh từ ảnh chụp (AI), gạch dưới Prompt, Giải thích kiểu Word & ảnh Storage
         ├── PromptUnderlineEditor.tsx  # Trình soạn thảo gạch dưới từ/dòng nhấn mạnh trong Nội dung câu hỏi (`<u>...</u>`)
         ├── PromptContent.tsx          # Component render JSX an toàn cho Nội dung câu hỏi có thẻ gạch dưới
         ├── ExplanationRichEditor.tsx  # Trình soạn thảo Giải thích đáp án kiểu Word (`B/I/U`, `<ul>/<ol>`, paste giữ định dạng, ảnh xen kẽ)
@@ -132,12 +136,12 @@ npm run build
 
 | Mã | Tính năng | File mô tả chi tiết | Trạng thái hiện tại | Phạm vi lưu trữ Supabase hiện tại |
 |---|---|---|---|---|
-| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema, Realtime & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-12-16) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, **Section 8 `supabase_realtime`**, `get_server_now()`, `hotspot-images` & Hợp đồng App Học sinh |
-| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-12-16 | Tra cứu nhanh code điều phối Frontend (kèm Realtime sync), Express API routes & Domain TypeScript types |
+| **00** | Kiến trúc Vercel Serverless, Mô hình Dữ liệu, SQL Schema, Realtime & **Hợp đồng App Học sinh** | [00-kien-truc-va-du-lieu.md](./00-kien-truc-va-du-lieu.md) | Hoàn thiện (cập nhật 2026-12-17) | Kiến trúc Serverless `api/index.ts` + **17 bảng Supabase**, **Section 8 `supabase_realtime`**, `get_server_now()`, `hotspot-images` & Hợp đồng App Học sinh |
+| **Lưu trữ lõi** | Bản chụp cấu trúc `App.tsx`, `server/app.ts`, `types/ic3.ts` | [App.md](./App.md), [server-app.md](./server-app.md), [types-ic3.md](./types-ic3.md) | Cập nhật 2026-12-17 | Tra cứu nhanh code điều phối Frontend (kèm Realtime sync), Express API routes & Domain TypeScript types |
 | **01** | Xác thực & Phân quyền 3 cấp liên trường (`LV1` / `LV2` / `Master`) | [features/01-xac-thuc-va-phan-quyen.md](./features/01-xac-thuc-va-phan-quyen.md) | Hoàn thành (`LV1` chỉ xem, `LV2` toàn quyền học vụ + xem GV, `Master` toàn quyền) | Đọc/ghi trực tiếp `public.admin_teachers` & `supabase.auth`; Cookie `HttpOnly` + HMAC stateless |
 | **02** | Tổng quan Dashboard | [features/02-tong-quan-dashboard.md](./features/02-tong-quan-dashboard.md) | Hoàn thành (cập nhật live khi HS nộp bài) | Đọc live toàn hệ thống từ 17 bảng Supabase + tự đồng bộ lượt nộp mới |
 | **03** | Quản lý Phân cấp Trường → Lớp → Học sinh & GV | [features/03-quan-ly-truong-lop-va-hoc-sinh.md](./features/03-quan-ly-truong-lop-va-hoc-sinh.md) | Hoàn thành (3 bước + tách Họ/Tên + chọn nhiều + **Xóa nhiều HS** + `primaryLevels`/`studentRank` + Excel/CSV) | Đọc/ghi trực tiếp `schools`, `classes` (`primary_levels`), `students` (`last_name`, `first_name`, `student_rank`), `admin_teachers` |
-| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (6 dạng, gạch dưới Prompt, giải thích Word + danh sách + dán, **Gộp Bộ đề cùng Level**, tạo bộ đề ngẫu nhiên active-only) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts`, `questions`, `question_sets` + `hotspot-images` |
+| **04** | Ngân hàng Câu hỏi 4 tầng & Bộ đề | [features/04-ngan-hang-cau-hoi-va-bo-de.md](./features/04-ngan-hang-cau-hoi-va-bo-de.md) | Hoàn thành (6 dạng, **Nhập nhanh từ ảnh chụp AI Gemini**, gạch dưới Prompt, giải thích Word + danh sách + dán, **Gộp Bộ đề cùng Level**, tạo bộ đề ngẫu nhiên active-only) | Đọc/ghi trực tiếp `ic3_modules`, `knowledge_categories`, `knowledge_parts`, `questions`, `question_sets` + `hotspot-images` |
 | **05** | Giao Bài tập Lớp, Quản lý điểm & Xếp loại, Giải lao & Realtime | [features/05-giao-bai-tap-lop-va-gio-giai-lao.md](./features/05-giao-bai-tap-lop-va-gio-giai-lao.md) | Hoàn thành (**đổi thứ tự UI**, **Quản lý điểm & Xếp loại A/B/C/D + copy dọc Excel**, Modal tách 2 phần, **Realtime HS → Admin**) | Đọc/ghi `class_task_configs`, `class_tasks`, `student_task_submissions` (kèm `task_title`), `student_break_states`, `classes.primary_levels`, `students.student_rank` + Realtime |
 | **06** | Điều phối Thi đấu Realtime | [features/06-thi-dau-realtime.md](./features/06-thi-dau-realtime.md) | Hoàn thành (chỉ Master) | Đọc/ghi trực tiếp `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events` |
 | **07** | Thống kê & Báo cáo Excel CSV | [features/07-thong-ke-va-bao-cao.md](./features/07-thong-ke-va-bao-cao.md) | Hoàn thành (đọc live lượt nộp cập nhật từ Realtime) | Đọc live `student_task_submissions` & `battle_rooms` |
@@ -147,6 +151,10 @@ npm run build
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-17 (Nhập nhanh câu hỏi từ ảnh chụp với 2 lựa chọn AI Groq Vision mặc định & Gemini Flash-Lite):**
+  - Nâng cấp `server/geminiQuestionParser.ts` và route `POST /api/questions/parse-from-image` (bảo vệ cho `teacher_lv2` & `master`) hỗ trợ **2 chế độ AI**: **Lựa chọn 2 (Mặc định · Nhanh)** dùng Groq Vision (`qwen/qwen3.8-27b` với `reasoning_effort: 'none'` qua `GROQ_API_KEY`) cho câu đơn giản và **Lựa chọn 1 (Phân tích sâu)** dùng Gemini (`gemini-3.5-flash-lite` qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY`) cho câu phức tạp.
+  - Bổ sung hàm thuần `extractBase64ImageParts()`, `parseRawJsonFromModelText()`, `normalizeParsedQuestionFromAiOutput()`, `resolveQuestionAiProvider()`, `mapGeminiErrorToVietnameseMessage()`, `mapGroqErrorToVietnameseMessage()` trong `src/utils/ic3Rules.ts`.
+  - Nâng cấp `QuestionEditorModal.tsx` thêm khung **Nhập nhanh từ ảnh chụp câu hỏi (AI)** kèm bộ chọn 2 mô hình AI, chọn file, kéo thả, `Ctrl + V` dán trực tiếp, nút **Dán từ Clipboard**, tùy chọn tự gợi ý đáp án/giải thích, và nút chuyển ảnh quét sang ảnh Minh họa / Hotspot.
 - **2026-12-16 (Điều chỉnh bố cục Giao Bài tập Lớp, đồng bộ toàn bộ `/docs/` & thêm quy tắc `/AGENTS.md`):**
   - Đổi thứ tự hiển thị trong `ClassTasksView.tsx`: đưa khối **Chi tiết Lịch sử Nộp bài / Quản lý điểm & Xếp loại** lên **trên** khối **Theo dõi Hoàn thành & Trạng thái Giải lao của Học sinh**.
   - Ban hành `/AGENTS.md` và cập nhật toàn bộ `/docs/` (kiến trúc, API, types, và 8 file tính năng) làm nguồn sự thật duy nhất để AI đọc thay cho lịch sử chat và tự động bảo trì sau mọi thay đổi.

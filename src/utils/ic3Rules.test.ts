@@ -34,6 +34,7 @@ import {
   convertSubmissionToScale10,
   diffRemovedExplanationStorageUrls,
   evaluateTaskCompletion,
+  extractBase64ImageParts,
   extractExplanationImageUrls,
   extractExplanationPlainText,
   extractPromptPlainText,
@@ -101,6 +102,8 @@ import {
   sortStudentsVietnameseAlpha,
   isStudentBreakUnlocked,
   joinStudentFullName,
+  mapGeminiErrorToVietnameseMessage,
+  mapGroqErrorToVietnameseMessage,
   mapSupabaseRowToAdminTeacher,
   matchQuestionByKeyword,
   mergeQuestionBankImport,
@@ -111,6 +114,7 @@ import {
   normalizeHotspotStoragePath,
   normalizeHotspotTargets,
   normalizeClassPrimaryLevels,
+  normalizeParsedQuestionFromAiOutput,
   normalizeSchoolClassGrade,
   normalizeStudentDeleteIds,
   normalizeStudentRank,
@@ -124,6 +128,7 @@ import {
   parseExplanationInlineSegments,
   parsePromptLines,
   parseQuestionBankImportInput,
+  parseRawJsonFromModelText,
   parseStudentsCsv,
   parseStudentsTabularRows,
   pickQuestionsBySelectedIds,
@@ -137,6 +142,7 @@ import {
   replaceExplanationImageUrls,
   resolveBreakStateAtTime,
   resolveDefaultBankPartForModal,
+  resolveQuestionAiProvider,
   resolveQuestionImageRemovePlan,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
@@ -6133,4 +6139,189 @@ test('findNewlyArrivedSubmissions and formatNewSubmissionsToast detect new stude
   );
   assert.equal(formatNewSubmissionsToast([]), '');
 });
+
+test('extractBase64ImageParts and parseRawJsonFromModelText validate images and extract fenced JSON safely', () => {
+  const validPng =
+    'data:image/png;base64,' + 'A'.repeat(48);
+  const parts = extractBase64ImageParts(validPng);
+  assert.deepEqual(parts, {
+    mimeType: 'image/png',
+    base64Data: 'A'.repeat(48),
+  });
+
+  const validJpgAlias = 'data:image/jpg;base64,' + 'B'.repeat(40);
+  assert.equal(extractBase64ImageParts(validJpgAlias)?.mimeType, 'image/jpeg');
+
+  assert.equal(extractBase64ImageParts('https://example.com/img.png'), null);
+  assert.equal(extractBase64ImageParts('data:image/svg+xml;base64,PHN2Zz4='), null);
+  assert.equal(extractBase64ImageParts('data:image/png;base64,short'), null);
+
+  const fencedJson = '```json\n{"type":"single","prompt":"Câu 1"}\n```';
+  assert.deepEqual(parseRawJsonFromModelText(fencedJson), {
+    type: 'single',
+    prompt: 'Câu 1',
+  });
+
+  const wrappedJson = 'Đây là kết quả:\n{"type":"true_false","prompt":"Đánh giá"}\nHết.';
+  assert.deepEqual(parseRawJsonFromModelText(wrappedJson), {
+    type: 'true_false',
+    prompt: 'Đánh giá',
+  });
+
+  assert.throws(() => parseRawJsonFromModelText(''));
+});
+
+test('normalizeParsedQuestionFromAiOutput normalizes all 6 IC3 question types and sanitizes prompt/explanation', () => {
+  // 1. Multiple-correct answers marked on "single" type automatically upgrade to "multiple"
+  const multiUpgraded = normalizeParsedQuestionFromAiOutput({
+    type: 'single',
+    prompt: 'Chọn HAI thiết bị <u>nhập dữ liệu</u>.<script>alert(1)</script>',
+    options: [
+      { text: 'Bàn phím', isCorrect: true },
+      { text: 'Màn hình', isCorrect: false },
+      { text: 'Chuột', isCorrect: true },
+    ],
+    explanation: '<b>Bàn phím</b> và <i>Chuột</i> là thiết bị nhập.<img src="x" onerror="alert(1)"/>',
+    tips: '  Nhớ thiết bị Input  ',
+  });
+  assert.equal(multiUpgraded.type, 'multiple');
+  assert.equal(multiUpgraded.prompt, 'Chọn HAI thiết bị <u>nhập dữ liệu</u>.');
+  assert.deepEqual(multiUpgraded.correctOptionIds, ['opt_1', 'opt_3']);
+  assert.equal(
+    multiUpgraded.explanation,
+    '<b>Bàn phím</b> và <i>Chuột</i> là thiết bị nhập.'
+  );
+  assert.equal(multiUpgraded.tips, 'Nhớ thiết bị Input');
+
+  // 2. True/False
+  const tf = normalizeParsedQuestionFromAiOutput({
+    type: 'true_false',
+    prompt: 'Đánh giá phát biểu về đám mây:',
+    statements: [
+      { text: 'Google Drive lưu trên mây', isTrue: true },
+      { text: 'USB là dịch vụ đám mây', isTrue: false },
+    ],
+  });
+  assert.equal(tf.type, 'true_false');
+  assert.equal(tf.statements.length, 2);
+  assert.equal(tf.statements[0].isTrue, true);
+  assert.equal(tf.statements[1].isTrue, false);
+
+  // 3. Matching
+  const matching = normalizeParsedQuestionFromAiOutput({
+    type: 'matching',
+    prompt: 'Ghép phím tắt với chức năng:',
+    matchingLeft: ['Ctrl + C', 'Ctrl + V'],
+    matchingRight: ['Dán', 'Sao chép'],
+    matchingPairs: [
+      { leftIndex: 0, rightIndex: 1 },
+      { leftIndex: 1, rightIndex: 0 },
+    ],
+  });
+  assert.equal(matching.type, 'matching');
+  assert.deepEqual(matching.correctPairs, [
+    { leftId: 'l1', rightId: 'r2' },
+    { leftId: 'l2', rightId: 'r1' },
+  ]);
+
+  // 4. Matrix choice clamps out-of-range indices cleanly
+  const matrix = normalizeParsedQuestionFromAiOutput({
+    type: 'matrix_choice',
+    prompt: 'Hoàn thành câu sau:',
+    matrixTemplateText: 'Dùng _(1)_ để thu hẹp và _(2)_ để mở rộng',
+    matrixOptions: ['AND', 'OR'],
+    matrixSlots: [
+      { label: '(1)', correctOptionIndex: 0 },
+      { label: '(2)', correctOptionIndex: 99 },
+    ],
+  });
+  assert.equal(matrix.type, 'matrix_choice');
+  assert.equal(matrix.matrixSlots[0].correctOptionId, 'mopt_1');
+  assert.equal(matrix.matrixSlots[1].correctOptionId, 'mopt_1');
+
+  // 5. Hotspot
+  const hotspot = normalizeParsedQuestionFromAiOutput({
+    type: 'hotspot',
+    prompt: 'Nhấp vào nút Bold trên thanh Ribbon Word.',
+    hotspotAlt: 'Thanh Ribbon Word',
+  });
+  assert.equal(hotspot.type, 'hotspot');
+  assert.equal(hotspot.hotspotAlt, 'Thanh Ribbon Word');
+});
+
+test('mapGeminiErrorToVietnameseMessage maps expired keys, permission errors, quota exhaustion, and JSON failures cleanly', () => {
+  const expired = mapGeminiErrorToVietnameseMessage(
+    new Error('API key expired. Please renew the API key. (API_KEY_INVALID)')
+  );
+  assert.equal(expired.status, 400);
+  assert.match(expired.message, /hết hạn|không hợp lệ/i);
+
+  const freeTierBlocked = mapGeminiErrorToVietnameseMessage({
+    status: 403,
+    message:
+      '403 The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing.',
+  });
+  assert.equal(freeTierBlocked.status, 403);
+  assert.match(freeTierBlocked.message, /Free Tier|Billing/i);
+
+  const leaked = mapGeminiErrorToVietnameseMessage({
+    status: 403,
+    message: 'API key was reported as leaked',
+  });
+  assert.equal(leaked.status, 403);
+  assert.match(leaked.message, /bị lộ|leaked/i);
+
+  const denied = mapGeminiErrorToVietnameseMessage({
+    status: 403,
+    message: 'PERMISSION_DENIED',
+  });
+  assert.equal(denied.status, 403);
+  assert.match(denied.message, /quyền truy cập|thu hồi/i);
+
+  const quota = mapGeminiErrorToVietnameseMessage({
+    status: 429,
+    message: 'RESOURCE_EXHAUSTED quota exceeded',
+  });
+  assert.equal(quota.status, 429);
+  assert.match(quota.message, /hạn mức|quota/i);
+
+  const badJson = mapGeminiErrorToVietnameseMessage(
+    new Error('Không phân tích được JSON kết quả từ AI.')
+  );
+  assert.equal(badJson.status, 502);
+  assert.match(badJson.message, /cấu trúc câu hỏi/i);
+});
+
+test('resolveQuestionAiProvider defaults to groq and mapGroqErrorToVietnameseMessage maps Groq HTTP/JSON errors cleanly', () => {
+  assert.equal(resolveQuestionAiProvider(undefined), 'groq');
+  assert.equal(resolveQuestionAiProvider('unknown'), 'groq');
+  assert.equal(resolveQuestionAiProvider('groq'), 'groq');
+  assert.equal(resolveQuestionAiProvider('gemini'), 'gemini');
+
+  const invalidKey = mapGroqErrorToVietnameseMessage(401, 'Invalid API Key');
+  assert.equal(invalidKey.status, 400);
+  assert.match(invalidKey.message, /GROQ_API_KEY/);
+
+  const rateLimited = mapGroqErrorToVietnameseMessage(429, 'rate_limit_exceeded');
+  assert.equal(rateLimited.status, 429);
+  assert.match(rateLimited.message, /giới hạn|rate limit/i);
+
+  const tooLarge = mapGroqErrorToVietnameseMessage(413, 'Request Entity Too Large');
+  assert.equal(tooLarge.status, 400);
+  assert.match(tooLarge.message, /dung lượng/i);
+
+  const badJson = mapGroqErrorToVietnameseMessage(502, 'Invalid JSON from model');
+  assert.equal(badJson.status, 502);
+  assert.match(badJson.message, /Gemini/i);
+
+  const missingModel = mapGroqErrorToVietnameseMessage(404, 'model_not_found');
+  assert.equal(missingModel.status, 502);
+  assert.match(missingModel.message, /Groq Vision/);
+
+  const genericErr = mapGroqErrorToVietnameseMessage(500, 'Internal error');
+  assert.equal(genericErr.status, 502);
+  assert.match(genericErr.message, /HTTP 500/);
+});
+
+
 

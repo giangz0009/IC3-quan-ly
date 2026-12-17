@@ -1,12 +1,12 @@
 # Lưu trữ Kiến trúc Backend API: `server/app.ts`
 
 **Nguồn gốc:** `server/app.ts`  
-**Cập nhật bản lưu:** 2026-12-16
+**Cập nhật bản lưu:** 2026-12-17
 
 ---
 
 ## 1. Tổng quan Kiến trúc Express Factory (`createApp`)
-`server/app.ts` xuất hàm `createApp(): express.Express` dùng chung cho hai môi trường:
+`server/app.ts` xuất hàm `createApp(options?: CreateAppOptions): express.Express` (hỗ trợ inject `parseQuestionFromImage` khi chạy kiểm thử tích hợp) dùng chung cho hai môi trường:
 1. **Vercel Serverless Function (`api/index.ts` + `vercel.json`)** — chạy stateless không cần session lưu RAM.
 2. **Node.js / Vite Dev Server (`server.ts`)** — chạy cổng `3000` kèm phục vụ SPA.
 
@@ -77,7 +77,7 @@ Mọi thao tác dữ liệu đều **ưu tiên đọc/ghi trực tiếp 17 bản
 - **Mô-đun:** `POST /api/modules`, `PUT /api/modules/:id`, `DELETE /api/modules/:id` *(`teacher_lv2`, `master`)*.
 - **Nhóm kiến thức:** `POST /api/knowledge-categories`, `PUT /api/knowledge-categories/:id`, `DELETE /api/knowledge-categories/:id` *(`teacher_lv2`, `master`)*.
 - **Phần kiến thức:** `POST /api/knowledge-parts`, `POST /api/knowledge-parts/batch-readiness`, `PUT /api/knowledge-parts/:id`, `DELETE /api/knowledge-parts/:id` *(`teacher_lv2`, `master`)*.
-- **Câu hỏi:** `POST /api/questions`, `POST /api/questions/reorder`, `PUT /api/questions/:id`, `DELETE /api/questions/:id`, `POST /api/questions/batch-delete` *(`teacher_lv2`, `master`)* — lọc an toàn `sanitizePromptContent` & `sanitizeExplanationContent`, hỗ trợ xóa/cập nhật trường `tips` (`resolveUpdatedQuestionTips`), tự dọn ảnh cũ không còn tham chiếu khỏi `hotspot-images`.
+- **Câu hỏi:** `POST /api/questions`, `POST /api/questions/reorder`, `POST /api/questions/parse-from-image`, `PUT /api/questions/:id`, `DELETE /api/questions/:id`, `POST /api/questions/batch-delete` *(`teacher_lv2`, `master`)* — lọc an toàn `sanitizePromptContent` & `sanitizeExplanationContent`, hỗ trợ xóa/cập nhật trường `tips` (`resolveUpdatedQuestionTips`), tự dọn ảnh cũ không còn tham chiếu khỏi `hotspot-images`. Riêng `POST /api/questions/parse-from-image` nhận `provider?: 'groq' | 'gemini'` (mặc định `'groq'`) gọi `parseQuestionFromImageWithGemini()` (`server/geminiQuestionParser.ts`: **Lựa chọn 2** Groq `qwen/qwen3.8-27b` với `reasoning_effort: 'none'` cho câu đơn giản hoặc **Lựa chọn 1** Gemini `gemini-3.5-flash-lite` cho câu phức tạp) trích xuất JSON có cấu trúc cho 6 dạng câu hỏi và bắt `GeminiQuestionParseError` (`503` thiếu key, `400` ảnh/key lỗi, `403` bị thu hồi/chưa mở Free Tier, `429` hết quota, `502` lỗi JSON/mạng).
 - **Bộ đề & Nhập dữ liệu:** `POST /api/question-sets`, `PUT /api/question-sets/:id`, `DELETE /api/question-sets/:id`, `POST /api/question-bank/import-remote` *(`teacher_lv2`, `master`)*.
 
 ### 4.5. Giao bài tập, Lịch sử Nộp bài & Thi đấu Realtime

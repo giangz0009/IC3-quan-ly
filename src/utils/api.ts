@@ -14,6 +14,7 @@ import type {
   KnowledgePart,
   Question,
   QuestionSet,
+  QuestionType,
   School,
   SchoolClass,
   StudentBreakState,
@@ -21,6 +22,7 @@ import type {
   StudentRank,
   TeacherAccountStatus,
 } from '../types/ic3';
+import type { NormalizedParsedQuestion } from './ic3Rules';
 
 import { getSavedSupabaseSettings } from './supabaseClient';
 
@@ -639,6 +641,28 @@ export const api = {
     return request<{ ok: boolean; deletedCount: number }>('/api/questions/batch-delete', {
       method: 'POST',
       body: JSON.stringify({ ids }),
+    });
+  },
+
+  parseQuestionFromImage(payload: {
+    imageBase64DataUrl: string;
+    provider?: 'groq' | 'gemini';
+    suggestAnswers?: boolean;
+    hintType?: QuestionType;
+    contextInfo?: {
+      level?: string;
+      category?: string;
+      contentCode?: string;
+    };
+  }) {
+    return request<{
+      ok: boolean;
+      parsed: NormalizedParsedQuestion;
+      model: string;
+      provider: 'groq' | 'gemini';
+    }>('/api/questions/parse-from-image', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

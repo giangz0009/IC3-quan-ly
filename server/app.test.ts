@@ -2939,6 +2939,207 @@ test('Live activity, Supabase realtime-config, SSE /api/live-events, and SQL sch
   assert(liveAfter.data.submissions.some((s) => s.id === createdSub.data.id));
 });
 
+test('POST /api/questions/parse-from-image enforces RBAC, validates images, handles missing/expired GEMINI_API_KEY, and returns normalized parsed question', async () => {
+  const sampleImageDataUrl = 'data:image/png;base64,' + 'A'.repeat(64);
+
+  // 1. Unauthenticated -> 401
+  const unauthRes = await apiFetch('/api/questions/parse-from-image', {
+    method: 'POST',
+    body: { imageBase64DataUrl: sampleImageDataUrl },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // 2. teacher_lv1 is read-only -> 403
+  const lv1Res = await apiFetch('/api/questions/parse-from-image', {
+    method: 'POST',
+    token: lv1Token,
+    body: { imageBase64DataUrl: sampleImageDataUrl },
+  });
+  assert.equal(lv1Res.status, 403);
+
+  // 3. Missing image -> 400
+  const missingImgRes = await apiFetch<{ error: string }>(
+    '/api/questions/parse-from-image',
+    {
+      method: 'POST',
+      token: lv2Token,
+      body: {},
+    }
+  );
+  assert.equal(missingImgRes.status, 400);
+
+  // 4. Missing API keys on default parser -> 503 with clear Vietnamese message for each provider
+  const prevGroqKey = process.env.GROQ_API_KEY;
+  const prevApiKey = process.env.GEMINI_API_KEY;
+  const prevCustomApiKey = process.env.GEMINI_CUSTOM_API_KEY;
+  delete process.env.GROQ_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_CUSTOM_API_KEY;
+  try {
+    const noGroqRes = await apiFetch<{ error: string }>(
+      '/api/questions/parse-from-image',
+      {
+        method: 'POST',
+        token: lv2Token,
+        body: { imageBase64DataUrl: sampleImageDataUrl },
+      }
+    );
+    assert.equal(noGroqRes.status, 503);
+    assert.match(noGroqRes.data.error, /GROQ_API_KEY/);
+
+    const noGeminiRes = await apiFetch<{ error: string }>(
+      '/api/questions/parse-from-image',
+      {
+        method: 'POST',
+        token: lv2Token,
+        body: {
+          imageBase64DataUrl: sampleImageDataUrl,
+          provider: 'gemini',
+        },
+      }
+    );
+    assert.equal(noGeminiRes.status, 503);
+    assert.match(noGeminiRes.data.error, /GEMINI_API_KEY/);
+  } finally {
+    if (prevGroqKey !== undefined) {
+      process.env.GROQ_API_KEY = prevGroqKey;
+    }
+    if (prevApiKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevApiKey;
+    }
+    if (prevCustomApiKey !== undefined) {
+      process.env.GEMINI_CUSTOM_API_KEY = prevCustomApiKey;
+    }
+  }
+
+  // 5. Ephemeral Express server with injected parser verifies provider routing, success & error propagation
+  const { createApp } = await import('./app');
+  const { GeminiQuestionParseError } = await import('./geminiQuestionParser');
+  const { normalizeParsedQuestionFromAiOutput } = await import(
+    '../src/utils/ic3Rules'
+  );
+
+  let mode: 'success' | 'expired' = 'success';
+  const mockedApp = createApp({
+    parseQuestionFromImage: async (input) => {
+      if (mode === 'expired') {
+        throw new GeminiQuestionParseError(
+          400,
+          'GEMINI_API_KEY đã hết hạn hoặc không hợp lệ.'
+        );
+      }
+      const chosenProvider = input.provider === 'gemini' ? 'gemini' : 'groq';
+      return {
+        provider: chosenProvider,
+        model:
+          chosenProvider === 'gemini'
+            ? 'gemini-3.5-flash-lite'
+            : 'qwen/qwen3.8-27b',
+        parsed: normalizeParsedQuestionFromAiOutput({
+          type: 'single',
+          prompt: 'Phím tắt nào dùng để <u>sao chép</u> văn bản?',
+          options: [
+            { text: 'Ctrl + C', isCorrect: true },
+            { text: 'Ctrl + V', isCorrect: false },
+            { text: 'Ctrl + X', isCorrect: false },
+          ],
+          explanation: '<b>Ctrl + C</b> (Copy) dùng để sao chép.',
+          tips: 'C = Copy',
+        }),
+      };
+    },
+  });
+
+  const mockServer = await new Promise<http.Server>((resolve) => {
+    const s = mockedApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = mockServer.address();
+    assert(addr && typeof addr !== 'string');
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Default (omitted provider) routes to 'groq'
+    const okGroqRes = await fetch(`${mockUrl}/api/questions/parse-from-image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${lv2Token}`,
+      },
+      body: JSON.stringify({
+        imageBase64DataUrl: sampleImageDataUrl,
+        suggestAnswers: true,
+        hintType: 'single',
+        contextInfo: { level: 'LV1', category: 'GM', contentCode: 'GM1' },
+      }),
+    });
+    assert.equal(okGroqRes.status, 200);
+    const okGroqJson = (await okGroqRes.json()) as {
+      ok: boolean;
+      provider: string;
+      model: string;
+      parsed: {
+        type: string;
+        prompt: string;
+        correctOptionId: string;
+        options: Array<{ id: string; text: string }>;
+        explanation: string;
+        tips: string;
+      };
+    };
+    assert.equal(okGroqJson.ok, true);
+    assert.equal(okGroqJson.provider, 'groq');
+    assert.equal(okGroqJson.model, 'qwen/qwen3.8-27b');
+    assert.equal(okGroqJson.parsed.type, 'single');
+    assert.equal(
+      okGroqJson.parsed.prompt,
+      'Phím tắt nào dùng để <u>sao chép</u> văn bản?'
+    );
+    assert.equal(okGroqJson.parsed.correctOptionId, 'opt_1');
+    assert.equal(okGroqJson.parsed.options[0].text, 'Ctrl + C');
+    assert.equal(okGroqJson.parsed.tips, 'C = Copy');
+
+    // Explicit provider: 'gemini' routes to Gemini Flash-Lite
+    const okGeminiRes = await fetch(`${mockUrl}/api/questions/parse-from-image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${lv2Token}`,
+      },
+      body: JSON.stringify({
+        imageBase64DataUrl: sampleImageDataUrl,
+        provider: 'gemini',
+      }),
+    });
+    assert.equal(okGeminiRes.status, 200);
+    const okGeminiJson = (await okGeminiRes.json()) as {
+      ok: boolean;
+      provider: string;
+      model: string;
+    };
+    assert.equal(okGeminiJson.provider, 'gemini');
+    assert.equal(okGeminiJson.model, 'gemini-3.5-flash-lite');
+
+    mode = 'expired';
+    const expiredRes = await fetch(`${mockUrl}/api/questions/parse-from-image`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${masterToken}`,
+      },
+      body: JSON.stringify({
+        imageBase64DataUrl: sampleImageDataUrl,
+        provider: 'gemini',
+      }),
+    });
+    assert.equal(expiredRes.status, 400);
+    const expiredJson = (await expiredRes.json()) as { error: string };
+    assert.match(expiredJson.error, /hết hạn/i);
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+  }
+});
+
+
 
 
 

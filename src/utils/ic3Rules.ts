@@ -14,7 +14,11 @@ import {
   type KnowledgeCategory,
   type KnowledgeCategoryRecord,
   type KnowledgePart,
+  type MatchingItem,
+  type MatchingPair,
+  type MatrixChoiceSlot,
   type Question,
+  type QuestionOption,
   type QuestionPayload,
   type QuestionSet,
   type QuestionType,
@@ -24,6 +28,7 @@ import {
   type StudentProfile,
   type StudentRank,
   type TeacherAccountStatus,
+  type TrueFalseStatement,
 } from '../types/ic3.js';
 
 /**
@@ -9084,3 +9089,507 @@ export function formatNewSubmissionsToast(
   }
   return `Vừa cập nhật ${newSubmissions.length} lượt làm bài mới từ học sinh.`;
 }
+
+export interface Base64ImageParts {
+  mimeType: string;
+  base64Data: string;
+}
+
+const SUPPORTED_AI_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+export function extractBase64ImageParts(
+  rawDataUrl: unknown
+): Base64ImageParts | null {
+  if (typeof rawDataUrl !== 'string') return null;
+  const trimmed = rawDataUrl.trim();
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+    trimmed
+  );
+  if (!match) return null;
+  let mimeType = match[1].toLowerCase();
+  if (mimeType === 'image/jpg') {
+    mimeType = 'image/jpeg';
+  }
+  if (!SUPPORTED_AI_IMAGE_MIMES.has(mimeType)) {
+    return null;
+  }
+  const base64Data = match[2].replace(/\s+/g, '');
+  if (!base64Data || base64Data.length < 32) {
+    return null;
+  }
+  return { mimeType, base64Data };
+}
+
+export function parseRawJsonFromModelText(rawText: string): unknown {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) {
+    throw new Error('Mô hình AI không trả về dữ liệu JSON.');
+  }
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Không phân tích được JSON kết quả từ AI.');
+  }
+}
+
+export interface NormalizedParsedQuestion {
+  type: QuestionType;
+  prompt: string;
+  options: QuestionOption[];
+  correctOptionId: string;
+  correctOptionIds: string[];
+  statements: TrueFalseStatement[];
+  matchingLeft: MatchingItem[];
+  matchingRight: MatchingItem[];
+  correctPairs: MatchingPair[];
+  matrixTemplateText: string;
+  matrixOptions: QuestionOption[];
+  matrixSlots: MatrixChoiceSlot[];
+  hotspotAlt: string;
+  explanation: string;
+  tips: string;
+  detectedNotes: string;
+}
+
+function coerceQuestionType(rawType: unknown): QuestionType {
+  const value = String(rawType ?? '').trim().toLowerCase();
+  if (
+    value === 'single' ||
+    value === 'multiple' ||
+    value === 'true_false' ||
+    value === 'matching' ||
+    value === 'matrix_choice' ||
+    value === 'hotspot'
+  ) {
+    return value;
+  }
+  if (value.includes('multi')) return 'multiple';
+  if (value.includes('true') || value.includes('false')) return 'true_false';
+  if (value.includes('match')) return 'matching';
+  if (value.includes('matrix') || value.includes('blank')) return 'matrix_choice';
+  if (value.includes('hotspot') || value.includes('click') || value.includes('image')) {
+    return 'hotspot';
+  }
+  return 'single';
+}
+
+export function normalizeParsedQuestionFromAiOutput(
+  rawInput: unknown
+): NormalizedParsedQuestion {
+  const raw =
+    rawInput && typeof rawInput === 'object'
+      ? (rawInput as Record<string, unknown>)
+      : {};
+
+  let resolvedType = coerceQuestionType(raw.type);
+  const prompt = sanitizePromptContent(
+    typeof raw.prompt === 'string' ? raw.prompt : ''
+  );
+
+  // Normalize single / multiple options
+  const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+  const options: QuestionOption[] = [];
+  const correctIdxSet = new Set<number>();
+
+  rawOptions.forEach((item, idx) => {
+    if (typeof item === 'string') {
+      const text = item.trim();
+      if (text) {
+        options.push({ id: `opt_${options.length + 1}`, text });
+      }
+      return;
+    }
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const text = String(obj.text ?? obj.label ?? '').trim();
+      if (!text) return;
+      const newIdx = options.length;
+      options.push({ id: `opt_${newIdx + 1}`, text });
+      if (obj.isCorrect === true || obj.is_correct === true) {
+        correctIdxSet.add(newIdx);
+      }
+      if (Array.isArray(raw.correctOptionIndices) && raw.correctOptionIndices.includes(idx)) {
+        correctIdxSet.add(newIdx);
+      }
+    }
+  });
+
+  if (options.length > 0 && resolvedType === 'single' && correctIdxSet.size > 1) {
+    resolvedType = 'multiple';
+  }
+
+  while (options.length < 2) {
+    options.push({ id: `opt_${options.length + 1}`, text: '' });
+  }
+
+  const correctOptionIds = Array.from(correctIdxSet)
+    .map((idx) => options[idx]?.id)
+    .filter((id): id is string => Boolean(id));
+  const correctOptionId = correctOptionIds[0] ?? options[0].id;
+  const normalizedMultiCorrectIds =
+    correctOptionIds.length > 0 ? correctOptionIds : [options[0].id];
+
+  // Normalize true/false statements
+  const rawStatements = Array.isArray(raw.statements) ? raw.statements : [];
+  const statements: TrueFalseStatement[] = rawStatements
+    .map((item, idx): TrueFalseStatement | null => {
+      if (!item || typeof item !== 'object') return null;
+      const obj = item as Record<string, unknown>;
+      const text = String(obj.text ?? '').trim();
+      if (!text) return null;
+      return {
+        id: `st_${idx + 1}`,
+        text,
+        isTrue: obj.isTrue === true || obj.is_true === true,
+      };
+    })
+    .filter((s): s is TrueFalseStatement => Boolean(s));
+
+  if (statements.length === 0) {
+    statements.push(
+      { id: 'st_1', text: '', isTrue: true },
+      { id: 'st_2', text: '', isTrue: false }
+    );
+  }
+
+  // Normalize matching items & pairs
+  const rawLeft = Array.isArray(raw.matchingLeft) ? raw.matchingLeft : [];
+  const rawRight = Array.isArray(raw.matchingRight) ? raw.matchingRight : [];
+  const matchingLeft: MatchingItem[] = rawLeft
+    .map((t, idx) => ({
+      id: `l${idx + 1}`,
+      text: String(
+        typeof t === 'string'
+          ? t
+          : (t as Record<string, unknown>)?.text ?? ''
+      ).trim(),
+    }))
+    .filter((x) => x.text.length > 0);
+  const matchingRight: MatchingItem[] = rawRight
+    .map((t, idx) => ({
+      id: `r${idx + 1}`,
+      text: String(
+        typeof t === 'string'
+          ? t
+          : (t as Record<string, unknown>)?.text ?? ''
+      ).trim(),
+    }))
+    .filter((x) => x.text.length > 0);
+
+  while (matchingLeft.length < 2) {
+    matchingLeft.push({ id: `l${matchingLeft.length + 1}`, text: '' });
+  }
+  while (matchingRight.length < 2) {
+    matchingRight.push({ id: `r${matchingRight.length + 1}`, text: '' });
+  }
+
+  const rawPairs = Array.isArray(raw.matchingPairs) ? raw.matchingPairs : [];
+  const pairByLeft = new Map<string, string>();
+  for (const p of rawPairs) {
+    if (!p || typeof p !== 'object') continue;
+    const obj = p as Record<string, unknown>;
+    const lIdx = Number(obj.leftIndex);
+    const rIdx = Number(obj.rightIndex);
+    if (
+      Number.isInteger(lIdx) &&
+      Number.isInteger(rIdx) &&
+      matchingLeft[lIdx] &&
+      matchingRight[rIdx]
+    ) {
+      pairByLeft.set(matchingLeft[lIdx].id, matchingRight[rIdx].id);
+    }
+  }
+  const correctPairs: MatchingPair[] = matchingLeft.map((l, idx) => ({
+    leftId: l.id,
+    rightId:
+      pairByLeft.get(l.id) ??
+      matchingRight[Math.min(idx, matchingRight.length - 1)].id,
+  }));
+
+  // Normalize matrix_choice
+  const matrixTemplateText = String(raw.matrixTemplateText ?? '').trim();
+  const rawMatrixOpts = Array.isArray(raw.matrixOptions) ? raw.matrixOptions : [];
+  const matrixOptions: QuestionOption[] = rawMatrixOpts
+    .map((t, idx) => ({
+      id: `mopt_${idx + 1}`,
+      text: String(
+        typeof t === 'string'
+          ? t
+          : (t as Record<string, unknown>)?.text ?? ''
+      ).trim(),
+    }))
+    .filter((o) => o.text.length > 0);
+  while (matrixOptions.length < 2) {
+    matrixOptions.push({ id: `mopt_${matrixOptions.length + 1}`, text: '' });
+  }
+
+  const rawMatrixSlots = Array.isArray(raw.matrixSlots) ? raw.matrixSlots : [];
+  const matrixSlots: MatrixChoiceSlot[] = rawMatrixSlots
+    .map((s, idx): MatrixChoiceSlot | null => {
+      if (!s || typeof s !== 'object') return null;
+      const obj = s as Record<string, unknown>;
+      const optIdx = Number(obj.correctOptionIndex);
+      const safeOptIdx =
+        Number.isInteger(optIdx) && optIdx >= 0 && optIdx < matrixOptions.length
+          ? optIdx
+          : 0;
+      return {
+        id: `slot_${idx + 1}`,
+        label: String(obj.label ?? `(${idx + 1})`).trim() || `(${idx + 1})`,
+        correctOptionId: matrixOptions[safeOptIdx].id,
+      };
+    })
+    .filter((s): s is MatrixChoiceSlot => Boolean(s));
+
+  if (matrixSlots.length === 0) {
+    matrixSlots.push(
+      { id: 'slot_1', label: '(1)', correctOptionId: matrixOptions[0].id },
+      {
+        id: 'slot_2',
+        label: '(2)',
+        correctOptionId: matrixOptions[Math.min(1, matrixOptions.length - 1)].id,
+      }
+    );
+  }
+
+  const hotspotAlt = String(raw.hotspotAlt ?? '').trim() ||
+    'Ảnh câu hỏi chọn điểm trên hình';
+  const explanation = sanitizeExplanationContent(
+    typeof raw.explanation === 'string' ? raw.explanation : ''
+  );
+  const tips = typeof raw.tips === 'string' ? raw.tips.trim() : '';
+  const detectedNotes =
+    typeof raw.detectedNotes === 'string' ? raw.detectedNotes.trim() : '';
+
+  return {
+    type: resolvedType,
+    prompt,
+    options,
+    correctOptionId,
+    correctOptionIds: normalizedMultiCorrectIds,
+    statements,
+    matchingLeft,
+    matchingRight,
+    correctPairs,
+    matrixTemplateText:
+      matrixTemplateText || 'Để _(1)_ kết quả tìm kiếm bằng cách _(2)_',
+    matrixOptions,
+    matrixSlots,
+    hotspotAlt,
+    explanation,
+    tips,
+    detectedNotes,
+  };
+}
+
+export function mapGeminiErrorToVietnameseMessage(err: unknown): {
+  status: number;
+  message: string;
+} {
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : JSON.stringify(err ?? '');
+  const lower = rawMsg.toLowerCase();
+  const statusHint =
+    typeof (err as { status?: unknown })?.status === 'number'
+      ? (err as { status: number }).status
+      : typeof (err as { code?: unknown })?.code === 'number'
+        ? (err as { code: number }).code
+        : 0;
+
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key expired') ||
+    lower.includes('expired') ||
+    lower.includes('invalid api key') ||
+    statusHint === 401
+  ) {
+    return {
+      status: 400,
+      message:
+        'GEMINI_API_KEY đã hết hạn hoặc không hợp lệ. Vui lòng cập nhật lại khóa API mới trong phần Secrets / Environment Variables.',
+    };
+  }
+
+  if (
+    lower.includes('free tier is not available') ||
+    lower.includes('set up billing') ||
+    lower.includes('project-unavailable') ||
+    lower.includes('billing')
+  ) {
+    return {
+      status: 403,
+      message:
+        'Dự án Google Cloud của GEMINI_API_KEY hiện tại không hỗ trợ gói miễn phí (Free Tier) cho Gemini API. Vui lòng bật thanh toán (Billing) tại aistudio.google.com/billing hoặc tạo/dùng API Key từ tài khoản Google cá nhân (@gmail.com) khác trong Settings > Secrets.',
+    };
+  }
+
+  if (lower.includes('leaked')) {
+    return {
+      status: 403,
+      message:
+        'GEMINI_API_KEY này đã bị Google khóa vì bị lộ (leaked). Vui lòng tạo khóa API mới và cập nhật trong Settings > Secrets.',
+    };
+  }
+
+  if (
+    lower.includes('has not been used in project') ||
+    lower.includes('it is disabled')
+  ) {
+    return {
+      status: 403,
+      message:
+        'Gemini API (Generative Language API) chưa được bật trên dự án Google Cloud của khóa này. Vui lòng bật API hoặc tạo khóa mới tại Google AI Studio.',
+    };
+  }
+
+  if (lower.includes('permission_denied') || statusHint === 403) {
+    return {
+      status: 403,
+      message:
+        'GEMINI_API_KEY không có quyền truy cập mô hình Gemini hoặc đã bị thu hồi. Vui lòng kiểm tra lại khóa trong phần Secrets.',
+    };
+  }
+
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    statusHint === 429
+  ) {
+    return {
+      status: 429,
+      message:
+        'Gemini API đã tạm hết hạn mức (quota/lượt gọi) trong lúc này. Vui lòng thử lại sau ít phút hoặc nâng hạn mức khóa API.',
+    };
+  }
+
+  if (lower.includes('not_found') || statusHint === 404) {
+    return {
+      status: 502,
+      message:
+        'Không tìm thấy mô hình AI được cấu hình trên máy chủ. Vui lòng thử lại sau.',
+    };
+  }
+
+  if (lower.includes('json')) {
+    return {
+      status: 502,
+      message:
+        'AI chưa trích xuất được cấu trúc câu hỏi rõ ràng từ ảnh này. Vui lòng thử chụp ảnh rõ chữ hơn hoặc kiểm tra lại.',
+    };
+  }
+
+  return {
+    status: 502,
+    message:
+      'Không thể phân tích ảnh bằng Gemini lúc này. Vui lòng kiểm tra kết nối mạng hoặc thử lại sau.',
+  };
+}
+
+export type QuestionAiProvider = 'groq' | 'gemini';
+
+export function resolveQuestionAiProvider(raw: unknown): QuestionAiProvider {
+  return raw === 'gemini' ? 'gemini' : 'groq';
+}
+
+export function mapGroqErrorToVietnameseMessage(
+  statusCode: number,
+  rawMessage: string
+): {
+  status: number;
+  message: string;
+} {
+  const lower = String(rawMessage || '').toLowerCase();
+
+  if (
+    statusCode === 401 ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('invalid api key') ||
+    lower.includes('expired')
+  ) {
+    return {
+      status: 400,
+      message:
+        'GROQ_API_KEY không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra lại khóa Groq API trong Settings > Secrets.',
+    };
+  }
+
+  if (
+    statusCode === 403 ||
+    lower.includes('permission') ||
+    lower.includes('forbidden')
+  ) {
+    return {
+      status: 403,
+      message:
+        'GROQ_API_KEY không có quyền truy cập mô hình Vision trên Groq. Vui lòng kiểm tra lại khóa trong Settings > Secrets.',
+    };
+  }
+
+  if (
+    statusCode === 429 ||
+    lower.includes('rate_limit') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota')
+  ) {
+    return {
+      status: 429,
+      message:
+        'Groq API đã tạm chạm giới hạn lượt gọi (rate limit / quota). Vui lòng đợi vài giây rồi thử lại hoặc chuyển sang Lựa chọn 1 (Gemini AI).',
+    };
+  }
+
+  if (statusCode === 413 || lower.includes('too large')) {
+    return {
+      status: 400,
+      message:
+        'Ảnh gửi lên vượt quá giới hạn dung lượng của Groq Vision. Vui lòng chọn ảnh gọn hơn hoặc chuyển sang Lựa chọn 1 (Gemini AI).',
+    };
+  }
+
+  if (
+    lower.includes('model_not_found') ||
+    lower.includes('decommissioned') ||
+    statusCode === 404
+  ) {
+    return {
+      status: 502,
+      message:
+        'Mô hình Groq Vision hiện không khả dụng hoặc đã thay đổi tên. Vui lòng chuyển sang Lựa chọn 1 (Gemini AI) để tiếp tục.',
+    };
+  }
+
+  if (lower.includes('json')) {
+    return {
+      status: 502,
+      message:
+        'Groq AI chưa trích xuất được cấu trúc câu hỏi rõ ràng từ ảnh này. Hãy thử chuyển sang Lựa chọn 1 (Gemini AI) cho câu phức tạp hoặc chụp ảnh rõ chữ hơn.',
+    };
+  }
+
+  const statusTag = statusCode ? ` (HTTP ${statusCode})` : '';
+  return {
+    status: 502,
+    message: `Không thể phân tích ảnh bằng Groq Vision lúc này${statusTag}. Vui lòng kiểm tra kết nối mạng hoặc chuyển sang Lựa chọn 1 (Gemini AI).`,
+  };
+}
+
+

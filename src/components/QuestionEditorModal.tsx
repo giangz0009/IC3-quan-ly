@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   ImagePlus,
   Loader2,
   Plus,
+  RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -50,6 +55,8 @@ import {
   sanitizePromptContent,
   shouldExpandExplanationByDefault,
   shouldUploadQuestionImageOnSave,
+  type NormalizedParsedQuestion,
+  type QuestionAiProvider,
 } from '../utils/ic3Rules';
 import {
   deleteHotspotImagesFromSupabase,
@@ -63,7 +70,12 @@ import {
 import { HotspotCanvas } from './HotspotCanvas';
 import { PromptUnderlineEditor } from './PromptUnderlineEditor';
 
-async function fileToCompressedDataUrl(file: File): Promise<string> {
+async function fileToCompressedDataUrl(
+  file: File,
+  opts?: { maxWidth?: number; quality?: number }
+): Promise<string> {
+  const maxWidth = opts?.maxWidth ?? 1400;
+  const quality = opts?.quality ?? 0.86;
   const rawUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -78,7 +90,6 @@ async function fileToCompressedDataUrl(file: File): Promise<string> {
   return new Promise<string>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxWidth = 1400;
       const scale = img.width > maxWidth ? maxWidth / img.width : 1;
       const width = Math.max(1, Math.round(img.width * scale));
       const height = Math.max(1, Math.round(img.height * scale));
@@ -91,7 +102,7 @@ async function fileToCompressedDataUrl(file: File): Promise<string> {
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
-      const output = canvas.toDataURL('image/webp', 0.86);
+      const output = canvas.toDataURL('image/webp', quality);
       resolve(output && output.length < rawUrl.length ? output : rawUrl);
     };
     img.onerror = () => resolve(rawUrl);
@@ -405,6 +416,28 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingStorageAction, setSyncingStorageAction] = useState(false);
+
+  // AI Image-to-Question Auto-Fill state
+  const aiScanFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isAiPanelOpen, setIsAiPanelOpen] = useState<boolean>(
+    () => !initialQuestion
+  );
+  const [aiScanFile, setAiScanFile] = useState<File | null>(null);
+  const [aiScanPreviewUrl, setAiScanPreviewUrl] = useState<string>('');
+  const [aiProvider, setAiProvider] = useState<QuestionAiProvider>('groq');
+  const [aiSuggestAnswers, setAiSuggestAnswers] = useState<boolean>(true);
+  const [aiParsing, setAiParsing] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiSuccessNote, setAiSuccessNote] = useState<string | null>(null);
+  const [aiIsDragging, setAiIsDragging] = useState<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (aiScanPreviewUrl && aiScanPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(aiScanPreviewUrl);
+      }
+    };
+  }, [aiScanPreviewUrl]);
 
   const hasStorageBackend = () => isSupabaseConfigured() || serverEnvReadyRef.current;
 
@@ -857,9 +890,143 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     return { previewUrl, alt: defaultAlt };
   }
 
+  function applyParsedQuestionToForm(parsed: NormalizedParsedQuestion) {
+    setType(parsed.type);
+    setPrompt(parsed.prompt);
+    setOptions(parsed.options);
+    setCorrectOptionId(parsed.correctOptionId);
+    setCorrectOptionIds(parsed.correctOptionIds);
+    setStatements(parsed.statements);
+    setMatchingLeft(parsed.matchingLeft);
+    setMatchingRight(parsed.matchingRight);
+    setCorrectPairs(parsed.correctPairs);
+    setMatrixTemplateText(parsed.matrixTemplateText);
+    setMatrixOptions(parsed.matrixOptions);
+    setMatrixSlots(parsed.matrixSlots);
+    if (parsed.type === 'hotspot' && parsed.hotspotAlt) {
+      setImageAlt(parsed.hotspotAlt);
+    }
+    const sanitizedExp = sanitizeExplanationContent(parsed.explanation);
+    explanationContentRef.current = sanitizedExp;
+    setExplanationContent(sanitizedExp);
+    setIsExplanationOpen(Boolean(sanitizedExp));
+    setTips(parsed.tips || '');
+    setError(null);
+  }
+
+  async function analyzeQuestionImageFile(
+    file: File,
+    overrideProvider?: QuestionAiProvider
+  ) {
+    const activeProvider = overrideProvider ?? aiProvider;
+    setAiError(null);
+    setAiSuccessNote(null);
+    setAiParsing(true);
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file, {
+        maxWidth: 1024,
+        quality: 0.8,
+      });
+      const res = await api.parseQuestionFromImage({
+        imageBase64DataUrl: dataUrl,
+        provider: activeProvider,
+        suggestAnswers: aiSuggestAnswers,
+        hintType: type,
+        contextInfo: {
+          level,
+          category,
+          contentCode,
+        },
+      });
+      applyParsedQuestionToForm(res.parsed);
+      const typeLabel = QUESTION_TYPE_LABELS[res.parsed.type] ?? res.parsed.type;
+      const engineLabel =
+        (res.provider ?? activeProvider) === 'gemini'
+          ? 'Gemini Flash-Lite (Phân tích sâu)'
+          : 'Groq Vision (Nhanh)';
+      const notesParts = [
+        `[${engineLabel}] Đã nhận diện dạng "${typeLabel}" và tự động điền vào biểu mẫu bên dưới.`,
+      ];
+      if (res.parsed.detectedNotes) {
+        notesParts.push(res.parsed.detectedNotes);
+      } else if (res.parsed.type === 'hotspot') {
+        notesParts.push(
+          'Với câu Hotspot, hãy bấm "Dùng ảnh này làm Minh họa / Hotspot" rồi khoanh vùng đáp án đúng trên hình.'
+        );
+      } else {
+        notesParts.push('Vui lòng rà soát lại nội dung & đáp án trước khi lưu.');
+      }
+      setAiSuccessNote(notesParts.join(' '));
+    } catch (err) {
+      setAiError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể phân tích ảnh câu hỏi lúc này.'
+      );
+    } finally {
+      setAiParsing(false);
+    }
+  }
+
+  async function handleAiScanImageSelected(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setAiError('Vui lòng chọn đúng định dạng tệp hình ảnh (PNG, JPG, WebP, GIF).');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setAiError('Ảnh chụp câu hỏi tải lên không được vượt quá 10 MB.');
+      return;
+    }
+    if (aiScanFileInputRef.current) {
+      aiScanFileInputRef.current.value = '';
+    }
+    const previewUrl = URL.createObjectURL(file);
+    setAiScanFile(file);
+    setAiScanPreviewUrl(previewUrl);
+    await analyzeQuestionImageFile(file);
+  }
+
+  async function handleAiPasteFromClipboardButton() {
+    if (aiParsing || saving) return;
+    setAiError(null);
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.read === 'function'
+      ) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+            const file = new File([blob], `clipboard-question.${ext}`, {
+              type: imgType,
+            });
+            await handleAiScanImageSelected(file);
+            return;
+          }
+        }
+        setAiError(
+          'Clipboard hiện chưa có hình ảnh nào. Hãy chụp màn hình (Win + Shift + S) hoặc sao chép ảnh trước.'
+        );
+        return;
+      }
+    } catch {
+      // Fallback sang hướng dẫn Ctrl + V nếu trình duyệt chặn đọc clipboard
+    }
+    setAiError(
+      'Hãy nhấp vào khung thả ảnh bên dưới rồi nhấn Ctrl + V (hoặc Cmd + V) để dán trực tiếp ảnh vừa chụp.'
+    );
+  }
+
   const pasteHandlerRef = useRef<(file: File) => void>(() => {});
   pasteHandlerRef.current = (file: File) => {
-    if (uploadingHotspotImage || saving || syncingStorageAction) return;
+    if (uploadingHotspotImage || saving || syncingStorageAction || aiParsing) {
+      return;
+    }
     if (type === 'hotspot') {
       void handleHotspotFileSelected(file, 'paste');
     } else {
@@ -867,13 +1034,25 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     }
   };
 
+  const aiPasteHandlerRef = useRef<(file: File) => void>(() => {});
+  aiPasteHandlerRef.current = (file: File) => {
+    if (aiParsing || saving || syncingStorageAction) return;
+    void handleAiScanImageSelected(file);
+  };
+
   useEffect(() => {
     const onWindowPaste = (e: ClipboardEvent) => {
-      if (
-        e.target instanceof HTMLElement &&
-        e.target.closest('[data-explanation-editor="true"]')
-      ) {
-        return;
+      if (e.target instanceof HTMLElement) {
+        if (e.target.closest('[data-explanation-editor="true"]')) {
+          return;
+        }
+        if (e.target.closest('[data-ai-question-import="true"]')) {
+          const imageFile = extractImageFileFromClipboardData(e.clipboardData);
+          if (!imageFile) return;
+          e.preventDefault();
+          aiPasteHandlerRef.current(imageFile);
+          return;
+        }
       }
       const imageFile = extractImageFileFromClipboardData(e.clipboardData);
       if (!imageFile) return;
@@ -1200,6 +1379,319 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               {error}
             </div>
           )}
+
+          {/* AI Image-to-Question Auto-Fill Panel */}
+          <div
+            data-ai-question-import="true"
+            data-testid="ai-question-import-panel"
+            className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/25 p-4 space-y-3"
+          >
+            <input
+              ref={aiScanFileInputRef}
+              id="ai-question-image-input"
+              data-testid="ai-question-image-input"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={(e) => {
+                void handleAiScanImageSelected(e.target.files?.[0]);
+              }}
+              className="sr-only"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Nhập nhanh từ ảnh chụp câu hỏi (AI)
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Tải ảnh, kéo thả hoặc bấm vào khung dưới rồi nhấn{' '}
+                    <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono text-[10px]">
+                      Ctrl + V
+                    </kbd>{' '}
+                    để AI tự nhận diện dạng câu hỏi &amp; điền biểu mẫu.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="toggle-ai-import-btn"
+                aria-expanded={isAiPanelOpen}
+                onClick={() => setIsAiPanelOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 cursor-pointer whitespace-nowrap"
+              >
+                {isAiPanelOpen ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>Thu gọn</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>Mở nhập từ ảnh</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {isAiPanelOpen && (
+              <div className="space-y-3 pt-1">
+                <div
+                  role="radiogroup"
+                  aria-label="Chọn mô hình AI phân tích ảnh câu hỏi"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={aiProvider === 'groq'}
+                    data-testid="ai-provider-groq-btn"
+                    disabled={aiParsing || saving}
+                    onClick={() => {
+                      setAiProvider('groq');
+                      setAiError(null);
+                    }}
+                    className={`text-left rounded-lg border px-3 py-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                      aiProvider === 'groq'
+                        ? 'border-indigo-500 bg-white dark:bg-slate-900 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 hover:border-indigo-300 dark:hover:border-indigo-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Lựa chọn 2 · Groq Vision (Mặc định)
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          aiProvider === 'groq'
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {aiProvider === 'groq' ? 'Đang chọn' : 'Nhanh'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Phản hồi nhanh, hạn mức miễn phí cao — phù hợp câu trắc nghiệm, Đúng/Sai đơn giản.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={aiProvider === 'gemini'}
+                    data-testid="ai-provider-gemini-btn"
+                    disabled={aiParsing || saving}
+                    onClick={() => {
+                      setAiProvider('gemini');
+                      setAiError(null);
+                    }}
+                    className={`text-left rounded-lg border px-3 py-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                      aiProvider === 'gemini'
+                        ? 'border-indigo-500 bg-white dark:bg-slate-900 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 hover:border-indigo-300 dark:hover:border-indigo-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        Lựa chọn 1 · Gemini Flash-Lite
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          aiProvider === 'gemini'
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {aiProvider === 'gemini' ? 'Đang chọn' : 'Phân tích sâu'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Phù hợp câu phức tạp: bảng chọn _(1)_, ghép cột, Hotspot hoặc suy luận đáp án khó.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="ai-suggest-answers-checkbox"
+                      checked={aiSuggestAnswers}
+                      disabled={aiParsing || saving}
+                      onChange={(e) => setAiSuggestAnswers(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>
+                      Tự gợi ý đáp án đúng &amp; giải thích nếu ảnh chưa đánh dấu
+                    </span>
+                  </label>
+                </div>
+
+                <div
+                  tabIndex={0}
+                  data-testid="ai-drop-paste-zone"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!aiParsing && !saving) setAiIsDragging(true);
+                  }}
+                  onDragLeave={() => setAiIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setAiIsDragging(false);
+                    if (aiParsing || saving) return;
+                    const droppedFile = e.dataTransfer.files?.[0];
+                    if (droppedFile) {
+                      void handleAiScanImageSelected(droppedFile);
+                    }
+                  }}
+                  className={`rounded-lg border-2 border-dashed p-3.5 transition-colors outline-none focus:ring-2 focus:ring-indigo-500/40 ${
+                    aiIsDragging
+                      ? 'border-indigo-500 bg-indigo-100/60 dark:bg-indigo-900/30'
+                      : 'border-indigo-300/80 dark:border-indigo-800 bg-white/90 dark:bg-slate-900/80'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {aiScanPreviewUrl ? (
+                        <img
+                          data-testid="ai-scan-preview-img"
+                          src={aiScanPreviewUrl}
+                          alt="Ảnh câu hỏi đã chụp để AI phân tích"
+                          className="w-16 h-16 rounded-lg border border-slate-200 dark:border-slate-700 object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                          <ImagePlus className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {aiScanFile
+                            ? aiScanFile.name
+                            : 'Kéo thả ảnh vào đây, bấm Chọn ảnh hoặc nhấp vào khung & nhấn Ctrl + V'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Hỗ trợ PNG, JPG, WebP, GIF (tối đa 10 MB) — Nhận diện cả 6 dạng câu hỏi IC3.
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="ai-select-image-btn"
+                        disabled={aiParsing || saving}
+                        onClick={() => aiScanFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{aiScanFile ? 'Đổi ảnh khác' : 'Chọn ảnh câu hỏi'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="ai-paste-clipboard-btn"
+                        disabled={aiParsing || saving}
+                        onClick={() => void handleAiPasteFromClipboardButton()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        <span>Dán từ Clipboard</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {aiScanFile && (
+                    <div className="mt-3 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="ai-reanalyze-btn"
+                        disabled={aiParsing || saving}
+                        onClick={() => void analyzeQuestionImageFile(aiScanFile)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Phân tích lại</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="ai-use-image-for-question-btn"
+                        disabled={aiParsing || saving || syncingStorageAction}
+                        onClick={() => {
+                          if (type === 'hotspot') {
+                            void handleHotspotFileSelected(aiScanFile, 'upload');
+                          } else {
+                            void handleIllustFileSelected(aiScanFile, 'upload');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Dùng ảnh này làm Minh họa / Hotspot</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="ai-clear-scan-btn"
+                        disabled={aiParsing || saving}
+                        onClick={() => {
+                          setAiScanFile(null);
+                          setAiScanPreviewUrl('');
+                          setAiError(null);
+                          setAiSuccessNote(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 cursor-pointer ml-auto"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Bỏ ảnh quét</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {aiParsing && (
+                  <div
+                    data-testid="ai-parsing-indicator"
+                    className="flex items-center gap-2 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-xs text-indigo-700 dark:text-indigo-300 font-medium"
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>
+                      {aiProvider === 'gemini'
+                        ? 'Gemini Flash-Lite đang phân tích sâu cấu trúc câu hỏi từ ảnh...'
+                        : 'Groq Vision đang đọc nhanh cấu trúc câu hỏi từ ảnh...'}
+                    </span>
+                  </div>
+                )}
+
+                {aiSuccessNote && !aiParsing && (
+                  <div
+                    data-testid="ai-import-success-banner"
+                    className="flex items-start gap-2 p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-800 dark:text-emerald-200"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>{aiSuccessNote}</span>
+                  </div>
+                )}
+
+                {aiError && !aiParsing && (
+                  <div
+                    role="alert"
+                    data-testid="ai-import-error"
+                    className="flex items-start gap-2 p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                    <span>{aiError}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Metadata grid */}
           {(() => {

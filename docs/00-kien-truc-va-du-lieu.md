@@ -1,7 +1,7 @@
 # Kiến trúc Hệ thống, Mô hình Dữ liệu & API
 
-**Cập nhật lần cuối:** 2026-12-16  
-**File nguồn liên quan:** `api/index.ts`, `vercel.json`, `.env.example`, `server.ts`, `server/app.ts`, `server/supabaseStore.ts`, `server/localStore.ts`, `server/security.ts`, `src/utils/supabaseMappers.ts`, `src/utils/ic3Rules.ts`, `src/utils/ic3Excel.ts`, `src/types/ic3.ts`, `src/data/seedData.ts`, `src/utils/api.ts`, `src/utils/supabaseClient.ts`, `src/components/TableSkeleton.tsx`  
+**Cập nhật lần cuối:** 2026-12-17  
+**File nguồn liên quan:** `api/index.ts`, `vercel.json`, `.env.example`, `server.ts`, `server/app.ts`, `server/geminiQuestionParser.ts`, `server/supabaseStore.ts`, `server/localStore.ts`, `server/security.ts`, `src/utils/supabaseMappers.ts`, `src/utils/ic3Rules.ts`, `src/utils/ic3Excel.ts`, `src/types/ic3.ts`, `src/data/seedData.ts`, `src/utils/api.ts`, `src/utils/supabaseClient.ts`, `src/components/TableSkeleton.tsx`  
 **Bản lưu chi tiết tương ứng:** [App.md](./App.md) · [server-app.md](./server-app.md) · [types-ic3.md](./types-ic3.md)
 
 ---
@@ -56,7 +56,10 @@
 | `SUPABASE_URL` | Server / Vercel Env | Có (nếu dùng DB đám mây mặc định) | Project URL của dự án Supabase |
 | `SUPABASE_ANON_KEY` | Server / Vercel Env | Có (nếu dùng DB đám mây mặc định) | Anon Key của dự án Supabase |
 | `SESSION_SECRET` | Server / Vercel Env | **Bắt buộc ở Production** | Chuỗi bí mật dài ngẫu nhiên để ký token phiên HMAC-SHA256 stateless |
-| `GEMINI_API_KEY`, `APP_URL` | Runtime AI Studio | Tùy chọn | Biến môi trường runtime của AI Studio (nếu sử dụng) |
+| `GROQ_API_KEY` | Server / Studio Secrets / Vercel | Khi dùng AI đọc ảnh mặc định | Khóa Groq API miễn phí bảo mật phía máy chủ cho **Lựa chọn 2 (Mặc định · Nhanh)** trên `server/geminiQuestionParser.ts` |
+| `GEMINI_API_KEY` | Server / Vercel Env | Khi dùng AI Gemini | Khóa Gemini API bảo mật phía máy chủ cho **Lựa chọn 1 (Phân tích sâu)** (`POST /api/questions/parse-from-image`), không bao giờ lộ ra trình duyệt |
+| `GEMINI_CUSTOM_API_KEY` | Server / Studio Secrets | Tùy chọn | Khóa Gemini API ưu tiên dùng thay cho `GEMINI_API_KEY` ở phía máy chủ khi dán key từ tài khoản `@gmail.com` khác vào Secrets |
+| `APP_URL` | Runtime / Server | Tùy chọn | URL gốc của ứng dụng |
 
 ---
 
@@ -106,7 +109,7 @@
 | Trường học | `POST /api/schools`, `PUT /api/schools/:id`, `DELETE /api/schools/:id` | `LV2 / Master` (tạo/sửa/xóa theo phân quyền) | CRUD trực tiếp `schools` (xóa cascade toàn bộ dữ liệu con) |
 | Lớp học & Xếp loại | `POST /api/classes`, `POST /api/classes/batch`, `PUT /api/classes/:id`, `POST /api/classes/:id/sync-student-ranks`, `DELETE /api/classes/:id` | `LV2 / Master` | CRUD lớp (bao gồm `primaryLevels`), nhập hàng loạt, tính & lưu hàng loạt `student_rank` (A/B/C/D) của cả lớp về Supabase, xóa cascade |
 | Học sinh & Mật khẩu | `POST /api/students`, `POST /api/students/batch`, `PUT /api/students/:id`, `DELETE /api/students/:id`, `POST /api/students/batch-delete`, `POST /api/students/:id/reset-password`, `POST /api/classes/:id/reset-passwords`, `POST /api/classes/:id/reset-break-times` | `LV2 / Master` | CRUD HS (`lastName`, `firstName`, `studentRank`), nhập hàng loạt tự đánh Mã HS nối tiếp, **xóa nhiều HS** (kèm `submissions`/`breakStates`), reset mật khẩu & reset giải lao `0s` |
-| Ngân hàng 4 tầng & Ảnh | `POST/PUT/DELETE` cho `/api/modules`, `/api/knowledge-categories`, `/api/knowledge-parts` (+ `batch-readiness`), `/api/questions` (+ `reorder`, `batch-delete`), `/api/question-sets`, `POST /api/storage/hotspot-upload`, `POST /api/storage/hotspot-delete`, `POST /api/question-bank/import-remote` | `LV2 / Master` | CRUD trực tiếp 5 bảng Ngân hàng Câu hỏi, bật/tắt `is_enabled`, upload & **xóa tức thì** ảnh bucket `hotspot-images`, nhập hàng loạt |
+| Ngân hàng 4 tầng & Ảnh | `POST/PUT/DELETE` cho `/api/modules`, `/api/knowledge-categories`, `/api/knowledge-parts` (+ `batch-readiness`), `/api/questions` (+ `reorder`, `batch-delete`, `parse-from-image`), `/api/question-sets`, `POST /api/storage/hotspot-upload`, `POST /api/storage/hotspot-delete`, `POST /api/question-bank/import-remote` | `LV2 / Master` | CRUD trực tiếp 5 bảng Ngân hàng Câu hỏi, bật/tắt `is_enabled`, **phân tích ảnh chụp câu hỏi bằng Gemini AI**, upload & **xóa tức thì** ảnh bucket `hotspot-images`, nhập hàng loạt |
 | Bài tập & Lượt nộp | `PUT /api/class-tasks/:classId`, `POST /api/submissions`, `DELETE /api/submissions/:id`, `POST /api/submissions/batch-delete` | `LV2 / Master` | Lưu `class_task_configs` + `class_tasks` (active-only, giữ lịch sử + `task_title`); ghi nhận lượt nộp + mở khóa giải lao 1 lần; xóa đơn/nhiều lượt nộp |
 | Thi đấu | `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms*` (`join`, `start`, `simulate-step`, `finish`, `reset`) | `Master` | Lưu cấu hình & điều phối phòng thi đấu trên 4 bảng thi đấu |
 

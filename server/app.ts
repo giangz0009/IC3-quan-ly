@@ -49,6 +49,7 @@ import {
   removeSubmissionsByIds,
   resolveBreakStateAtTime,
   resolveClassPrimaryLevels,
+  resolveQuestionAiProvider,
   resolveStudentNameParts,
   resolveUpdatedQuestionTips,
   sanitizeExplanationContent,
@@ -56,6 +57,12 @@ import {
   selectStudentsForBreakReset,
   extractPromptPlainText,
 } from '../src/utils/ic3Rules.js';
+import {
+  GeminiQuestionParseError,
+  parseQuestionFromImageWithGemini,
+  type ParseQuestionImageInput,
+  type ParseQuestionImageResult,
+} from './geminiQuestionParser.js';
 import {
   createHashedSeedDatabase,
   getLocalDb,
@@ -479,10 +486,18 @@ function requireRoles(...allowedRoles: AdminRole[]) {
   };
 }
 
-export function createApp(): express.Express {
+export interface CreateAppOptions {
+  parseQuestionFromImage?: (
+    input: ParseQuestionImageInput
+  ) => Promise<ParseQuestionImageResult>;
+}
+
+export function createApp(options: CreateAppOptions = {}): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+  const parseQuestionFromImage =
+    options.parseQuestionFromImage ?? parseQuestionFromImageWithGemini;
 
   const localLiveSubscribers = new Set<() => void>();
   const broadcastLocalLiveEvent = () => {
@@ -3044,6 +3059,94 @@ export function createApp(): express.Express {
       }
       saveLocalDb();
       return res.json({ ok: true, deletedCount });
+    })
+  );
+
+  app.post(
+    '/api/questions/parse-from-image',
+    requireRoles('teacher_lv2', 'master'),
+    asyncHandler(async (req, res) => {
+      const body = (req.body ?? {}) as {
+        imageBase64DataUrl?: unknown;
+        provider?: unknown;
+        suggestAnswers?: unknown;
+        hintType?: unknown;
+        contextInfo?: {
+          level?: unknown;
+          category?: unknown;
+          contentCode?: unknown;
+        };
+      };
+      const imageBase64DataUrl =
+        typeof body.imageBase64DataUrl === 'string'
+          ? body.imageBase64DataUrl.trim()
+          : '';
+      if (!imageBase64DataUrl) {
+        return res
+          .status(400)
+          .json({ error: 'Thiếu dữ liệu ảnh câu hỏi cần phân tích.' });
+      }
+      if (imageBase64DataUrl.length > 12_000_000) {
+        return res.status(400).json({
+          error:
+            'Ảnh tải lên quá lớn. Vui lòng chọn ảnh có dung lượng nhỏ hơn 10 MB.',
+        });
+      }
+
+      const provider = resolveQuestionAiProvider(body.provider);
+
+      const validTypes = new Set<Question['type']>([
+        'single',
+        'multiple',
+        'true_false',
+        'matching',
+        'matrix_choice',
+        'hotspot',
+      ]);
+      const hintType =
+        typeof body.hintType === 'string' &&
+        validTypes.has(body.hintType as Question['type'])
+          ? (body.hintType as Question['type'])
+          : undefined;
+
+      const contextInfo =
+        body.contextInfo && typeof body.contextInfo === 'object'
+          ? {
+              level:
+                typeof body.contextInfo.level === 'string'
+                  ? body.contextInfo.level.trim()
+                  : undefined,
+              category:
+                typeof body.contextInfo.category === 'string'
+                  ? body.contextInfo.category.trim()
+                  : undefined,
+              contentCode:
+                typeof body.contextInfo.contentCode === 'string'
+                  ? body.contextInfo.contentCode.trim()
+                  : undefined,
+            }
+          : undefined;
+
+      try {
+        const result = await parseQuestionFromImage({
+          imageBase64DataUrl,
+          provider,
+          suggestAnswers: body.suggestAnswers !== false,
+          hintType,
+          contextInfo,
+        });
+        return res.json({
+          ok: true,
+          parsed: result.parsed,
+          model: result.model,
+          provider: result.provider ?? provider,
+        });
+      } catch (err) {
+        if (err instanceof GeminiQuestionParseError) {
+          return res.status(err.status).json({ error: err.message });
+        }
+        throw err;
+      }
     })
   );
 
