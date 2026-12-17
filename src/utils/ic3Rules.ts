@@ -9553,7 +9553,7 @@ export function mapGroqErrorToVietnameseMessage(
     return {
       status: 429,
       message:
-        'Groq API đã tạm chạm giới hạn lượt gọi (rate limit / quota). Vui lòng đợi vài giây rồi thử lại hoặc chuyển sang Lựa chọn 1 (Gemini AI).',
+        'Groq API đã tạm chạm giới hạn lượt gọi (rate limit / quota). Vui lòng đợi vài giây rồi thử lại hoặc chuyển sang Lựa chọn 2 (Gemini AI).',
     };
   }
 
@@ -9561,7 +9561,7 @@ export function mapGroqErrorToVietnameseMessage(
     return {
       status: 400,
       message:
-        'Ảnh gửi lên vượt quá giới hạn dung lượng của Groq Vision. Vui lòng chọn ảnh gọn hơn hoặc chuyển sang Lựa chọn 1 (Gemini AI).',
+        'Ảnh gửi lên vượt quá giới hạn dung lượng của Groq Vision. Vui lòng chọn ảnh gọn hơn hoặc chuyển sang Lựa chọn 2 (Gemini AI).',
     };
   }
 
@@ -9573,7 +9573,7 @@ export function mapGroqErrorToVietnameseMessage(
     return {
       status: 502,
       message:
-        'Mô hình Groq Vision hiện không khả dụng hoặc đã thay đổi tên. Vui lòng chuyển sang Lựa chọn 1 (Gemini AI) để tiếp tục.',
+        'Mô hình Groq Vision hiện không khả dụng hoặc đã thay đổi tên. Vui lòng chuyển sang Lựa chọn 2 (Gemini AI) để tiếp tục.',
     };
   }
 
@@ -9581,14 +9581,14 @@ export function mapGroqErrorToVietnameseMessage(
     return {
       status: 502,
       message:
-        'Groq AI chưa trích xuất được cấu trúc câu hỏi rõ ràng từ ảnh này. Hãy thử chuyển sang Lựa chọn 1 (Gemini AI) cho câu phức tạp hoặc chụp ảnh rõ chữ hơn.',
+        'Groq AI chưa trích xuất được cấu trúc câu hỏi rõ ràng từ ảnh này. Hãy thử chuyển sang Lựa chọn 2 (Gemini AI) cho câu phức tạp hoặc chụp ảnh rõ chữ hơn.',
     };
   }
 
   const statusTag = statusCode ? ` (HTTP ${statusCode})` : '';
   return {
     status: 502,
-    message: `Không thể phân tích ảnh bằng Groq Vision lúc này${statusTag}. Vui lòng kiểm tra kết nối mạng hoặc chuyển sang Lựa chọn 1 (Gemini AI).`,
+    message: `Không thể phân tích ảnh bằng Groq Vision lúc này${statusTag}. Vui lòng kiểm tra kết nối mạng hoặc chuyển sang Lựa chọn 2 (Gemini AI).`,
   };
 }
 

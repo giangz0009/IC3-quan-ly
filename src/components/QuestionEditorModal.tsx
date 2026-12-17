@@ -924,8 +924,8 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
     setAiParsing(true);
     try {
       const dataUrl = await fileToCompressedDataUrl(file, {
-        maxWidth: 1024,
-        quality: 0.8,
+        maxWidth: 960,
+        quality: 0.78,
       });
       const res = await api.parseQuestionFromImage({
         imageBase64DataUrl: dataUrl,
@@ -1463,7 +1463,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                        Lựa chọn 2 · Groq Vision (Mặc định)
+                        Lựa chọn 1 · Groq Vision (Mặc định)
                       </span>
                       <span
                         className={`text-[11px] font-medium ${
@@ -1498,7 +1498,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                        Lựa chọn 1 · Gemini Flash-Lite
+                        Lựa chọn 2 · Gemini Flash-Lite
                       </span>
                       <span
                         className={`text-[11px] font-medium ${

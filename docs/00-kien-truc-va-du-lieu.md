@@ -56,8 +56,8 @@
 | `SUPABASE_URL` | Server / Vercel Env | Có (nếu dùng DB đám mây mặc định) | Project URL của dự án Supabase |
 | `SUPABASE_ANON_KEY` | Server / Vercel Env | Có (nếu dùng DB đám mây mặc định) | Anon Key của dự án Supabase |
 | `SESSION_SECRET` | Server / Vercel Env | **Bắt buộc ở Production** | Chuỗi bí mật dài ngẫu nhiên để ký token phiên HMAC-SHA256 stateless |
-| `GROQ_API_KEY` | Server / Studio Secrets / Vercel | Khi dùng AI đọc ảnh mặc định | Khóa Groq API miễn phí bảo mật phía máy chủ cho **Lựa chọn 2 (Mặc định · Nhanh)** trên `server/geminiQuestionParser.ts` |
-| `GEMINI_API_KEY` | Server / Vercel Env | Khi dùng AI Gemini | Khóa Gemini API bảo mật phía máy chủ cho **Lựa chọn 1 (Phân tích sâu)** (`POST /api/questions/parse-from-image`), không bao giờ lộ ra trình duyệt |
+| `GROQ_API_KEY` | Server / Studio Secrets / Vercel | Khi dùng AI đọc ảnh mặc định | Khóa Groq API miễn phí bảo mật phía máy chủ cho **Lựa chọn 1 (Mặc định · Nhanh)** trên `server/geminiQuestionParser.ts` |
+| `GEMINI_API_KEY` | Server / Vercel Env | Khi dùng AI Gemini | Khóa Gemini API bảo mật phía máy chủ cho **Lựa chọn 2 (Phân tích sâu)** (`POST /api/questions/parse-from-image`), không bao giờ lộ ra trình duyệt |
 | `GEMINI_CUSTOM_API_KEY` | Server / Studio Secrets | Tùy chọn | Khóa Gemini API ưu tiên dùng thay cho `GEMINI_API_KEY` ở phía máy chủ khi dán key từ tài khoản `@gmail.com` khác vào Secrets |
 | `APP_URL` | Runtime / Server | Tùy chọn | URL gốc của ứng dụng |
 

@@ -44,109 +44,8 @@ export interface ParseQuestionImageResult {
   provider: QuestionAiProvider;
 }
 
-const QUESTION_EXTRACTION_SCHEMA = {
-  type: 'object',
-  properties: {
-    type: {
-      type: 'string',
-      description:
-        'Dạng câu hỏi IC3: "single", "multiple", "true_false", "matching", "matrix_choice", hoặc "hotspot".',
-    },
-    prompt: {
-      type: 'string',
-      description:
-        'Nội dung đề bài chính (giữ nguyên ngôn ngữ trong ảnh; nếu có từ nhấn mạnh gạch dưới như KHÔNG, NGOẠI TRỪ, TẤT CẢ thì bọc bằng thẻ <u>...</u>).',
-    },
-    options: {
-      type: 'array',
-      description:
-        'Danh sách các phương án cho dạng single hoặc multiple (bỏ tiền tố A., B., C., D. nếu có).',
-      items: {
-        type: 'object',
-        properties: {
-          text: { type: 'string' },
-          isCorrect: { type: 'boolean' },
-        },
-        required: ['text', 'isCorrect'],
-      },
-    },
-    statements: {
-      type: 'array',
-      description: 'Danh sách các phát biểu cho dạng true_false.',
-      items: {
-        type: 'object',
-        properties: {
-          text: { type: 'string' },
-          isTrue: { type: 'boolean' },
-        },
-        required: ['text', 'isTrue'],
-      },
-    },
-    matchingLeft: {
-      type: 'array',
-      description: 'Danh sách mục Cột A (trái) cho dạng matching.',
-      items: { type: 'string' },
-    },
-    matchingRight: {
-      type: 'array',
-      description: 'Danh sách mục Cột B (phải) cho dạng matching.',
-      items: { type: 'string' },
-    },
-    matchingPairs: {
-      type: 'array',
-      description: 'Các cặp ghép đúng (chỉ số 0-based) cho dạng matching.',
-      items: {
-        type: 'object',
-        properties: {
-          leftIndex: { type: 'integer' },
-          rightIndex: { type: 'integer' },
-        },
-        required: ['leftIndex', 'rightIndex'],
-      },
-    },
-    matrixTemplateText: {
-      type: 'string',
-      description:
-        'Đoạn văn có chỗ trống _(1)_, _(2)_... cho dạng matrix_choice.',
-    },
-    matrixOptions: {
-      type: 'array',
-      description: 'Danh sách các cột đáp án dùng chung cho dạng matrix_choice.',
-      items: { type: 'string' },
-    },
-    matrixSlots: {
-      type: 'array',
-      description: 'Danh sách từng dòng chỗ trống và đáp án đúng cho matrix_choice.',
-      items: {
-        type: 'object',
-        properties: {
-          label: { type: 'string' },
-          correctOptionIndex: { type: 'integer' },
-        },
-        required: ['label', 'correctOptionIndex'],
-      },
-    },
-    hotspotAlt: {
-      type: 'string',
-      description: 'Mô tả ngắn hình ảnh/vùng thao tác nếu là câu dạng hotspot.',
-    },
-    explanation: {
-      type: 'string',
-      description:
-        'Giải thích ngắn gọn bằng tiếng Việt (có thể dùng thẻ <b>, <i>, <u> đơn giản) hoặc chuỗi rỗng nếu không yêu cầu.',
-    },
-    tips: {
-      type: 'string',
-      description: 'Mẹo ghi nhớ ngắn bằng tiếng Việt hoặc chuỗi rỗng.',
-    },
-    detectedNotes: {
-      type: 'string',
-      description:
-        'Ghi chú ngắn về độ rõ của ảnh hoặc lưu ý để giáo viên kiểm tra lại (ví dụ: cần khoanh vùng trên ảnh nếu là Hotspot).',
-    },
-  },
-  required: ['type', 'prompt'],
-};
+const COMPACT_JSON_FORMAT_GUIDE =
+  '{"type":"single|multiple|true_false|matching|matrix_choice|hotspot","prompt":"...","options":[{"text":"...","isCorrect":true}],"statements":[{"text":"...","isTrue":true}],"matchingLeft":["..."],"matchingRight":["..."],"matchingPairs":[{"leftIndex":0,"rightIndex":0}],"matrixTemplateText":"... _(1)_ ...","matrixOptions":["..."],"matrixSlots":[{"label":"(1)","correctOptionIndex":0}],"hotspotAlt":"...","explanation":"...","tips":"...","detectedNotes":"..."}';
 
 function buildQuestionExtractionPromptContext(
   input: ParseQuestionImageInput
@@ -157,7 +56,7 @@ function buildQuestionExtractionPromptContext(
 } {
   const suggestAnswers = input.suggestAnswers !== false;
   const contextLine = input.contextInfo
-    ? `Ngữ cảnh chuyên đề hiện tại: ${[
+    ? `Ngữ cảnh: ${[
         input.contextInfo.level,
         input.contextInfo.category,
         input.contextInfo.contentCode,
@@ -166,20 +65,21 @@ function buildQuestionExtractionPromptContext(
         .join(' · ')}.`
     : '';
   const hintLine = input.hintType
-    ? `Giáo viên đang mở sẵn dạng "${input.hintType}" (hãy tự đổi sang dạng chính xác hơn nếu ảnh rõ ràng thuộc dạng khác).`
+    ? `Gợi ý dạng đang mở: "${input.hintType}" (tự đổi nếu ảnh thuộc dạng khác).`
     : '';
 
   const systemInstruction = [
-    'Bạn là trợ lý số hóa đề thi IC3 cho giáo viên. Đọc nhanh ảnh chụp và trả về duy nhất 1 JSON object hợp lệ.',
-    'Phân loại type: "single" (1 đáp án), "multiple" (nhiều đáp án), "true_false" (nhiều phát biểu Đúng/Sai), "matching" (nối cột A-B), "matrix_choice" (điền khuyết _(1)_, _(2)_ theo bảng cột chung), "hotspot" (nhấp vị trí trên ảnh giao diện/phần cứng không có A/B/C/D).',
-    'Quy tắc: Giữ nguyên ngôn ngữ gốc; bọc từ khóa phủ định/nhấn mạnh gạch dưới (KHÔNG, NGOẠI TRỪ, NOT, EXCEPT...) bằng <u>...</u>; bỏ ký hiệu đầu dòng "A.", "B.", "1.".',
+    'Bạn là trợ lý số hóa đề thi IC3. Đọc ảnh và trả về duy nhất 1 JSON object hợp lệ (không markdown, chỉ xuất các trường thuộc đúng type đã chọn, bỏ qua mảng của dạng khác).',
+    'Loại type: "single" (1 đáp án), "multiple" (nhiều đáp án), "true_false" (Đúng/Sai), "matching" (nối cột), "matrix_choice" (điền khuyết _(1)_, _(2)_), "hotspot" (nhấp vị trí trên ảnh).',
+    'Quy tắc: Giữ nguyên ngôn ngữ gốc; bọc từ khóa phủ định/nhấn mạnh gạch dưới (KHÔNG, NGOẠI TRỪ, NOT, EXCEPT...) bằng <u>...</u>; bỏ tiền tố "A.", "B.", "1.".',
     suggestAnswers
-      ? 'Nếu ảnh chưa đánh dấu đáp án, hãy chọn đáp án đúng chuẩn IC3 và viết explanation cực ngắn gọn (1-2 câu tiếng Việt), tips 1 câu ngắn. Để trống detectedNotes nếu không có lưu ý đặc biệt.'
-      : 'Chỉ đánh dấu đáp án nếu thấy ký hiệu sẵn trong ảnh; để trống explanation, tips và detectedNotes để trả kết quả nhanh nhất.',
+      ? 'Nếu ảnh chưa đánh dấu đáp án, hãy chọn đáp án đúng chuẩn IC3 và viết explanation cực ngắn (1-2 câu tiếng Việt), tips 1 câu ngắn. Để trống detectedNotes nếu không có lưu ý đặc biệt.'
+      : 'Chỉ đánh dấu đáp án nếu thấy ký hiệu sẵn trong ảnh; để trống explanation, tips và detectedNotes.',
+    `Định dạng JSON bắt buộc:\n${COMPACT_JSON_FORMAT_GUIDE}`,
   ].join('\n');
 
   const promptText = [
-    'Phân tích ảnh câu hỏi IC3 và xuất JSON chuẩn.',
+    'Trích xuất câu hỏi IC3 từ ảnh thành JSON.',
     contextLine,
     hintLine,
   ]
@@ -197,18 +97,12 @@ async function parseWithGroqVision(
   if (!apiKey) {
     throw new GeminiQuestionParseError(
       503,
-      'Chưa cấu hình GROQ_API_KEY trên máy chủ cho Lựa chọn 2 (Groq Vision mặc định). Vui lòng tạo key miễn phí tại console.groq.com và dán vào Settings > Secrets (tên biến GROQ_API_KEY), hoặc chuyển sang Lựa chọn 1 (Gemini AI).'
+      'Chưa cấu hình GROQ_API_KEY trên máy chủ cho Lựa chọn 1 (Groq Vision mặc định). Vui lòng tạo key miễn phí tại console.groq.com và dán vào Settings > Secrets (tên biến GROQ_API_KEY), hoặc chuyển sang Lựa chọn 2 (Gemini AI).'
     );
   }
 
   const { systemInstruction, promptText } =
     buildQuestionExtractionPromptContext(input);
-
-  const groqSchemaGuide = [
-    systemInstruction,
-    'Định dạng JSON bắt buộc (chỉ dùng các khóa sau khi phù hợp với type):',
-    '{"type":"single|multiple|true_false|matching|matrix_choice|hotspot","prompt":"...","options":[{"text":"...","isCorrect":true}],"statements":[{"text":"...","isTrue":true}],"matchingLeft":["..."],"matchingRight":["..."],"matchingPairs":[{"leftIndex":0,"rightIndex":0}],"matrixTemplateText":"... _(1)_ ...","matrixOptions":["..."],"matrixSlots":[{"label":"(1)","correctOptionIndex":0}],"hotspotAlt":"...","explanation":"...","tips":"...","detectedNotes":"..."}',
-  ].join('\n');
 
   const dataUrl = `data:${parts.mimeType};base64,${parts.base64Data}`;
 
@@ -221,7 +115,7 @@ async function parseWithGroqVision(
       messages: [
         {
           role: 'system',
-          content: groqSchemaGuide,
+          content: systemInstruction,
         },
         {
           role: 'user',
@@ -312,7 +206,7 @@ async function parseWithGeminiFlashLite(
   if (!apiKey) {
     throw new GeminiQuestionParseError(
       503,
-      'Chưa cấu hình GEMINI_API_KEY (hoặc GEMINI_CUSTOM_API_KEY) trên máy chủ cho Lựa chọn 1 (Gemini AI). Vui lòng thiết lập khóa trong Settings > Secrets hoặc dùng Lựa chọn 2 (Groq Vision).'
+      'Chưa cấu hình GEMINI_API_KEY (hoặc GEMINI_CUSTOM_API_KEY) trên máy chủ cho Lựa chọn 2 (Gemini AI). Vui lòng thiết lập khóa trong Settings > Secrets hoặc dùng Lựa chọn 1 (Groq Vision).'
     );
   }
 
@@ -328,11 +222,15 @@ async function parseWithGeminiFlashLite(
     const interaction = await ai.interactions.create({
       model: GEMINI_QUESTION_PARSER_MODEL,
       system_instruction: systemInstruction,
+      generation_config: {
+        thinking_level: 'minimal',
+      },
       input: [
         {
           type: 'image',
           mime_type: parts.mimeType,
           data: parts.base64Data,
+          resolution: 'medium',
         },
         {
           type: 'text',
@@ -342,7 +240,6 @@ async function parseWithGeminiFlashLite(
       response_format: {
         type: 'text',
         mime_type: 'application/json',
-        schema: QUESTION_EXTRACTION_SCHEMA,
       },
       store: false,
     });

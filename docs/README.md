@@ -46,8 +46,8 @@ Hệ thống đảm nhiệm:
 | `SUPABASE_URL` | Khuyến nghị | Project URL của Supabase cho `server/supabaseStore.ts` và Realtime client (`GET /api/supabase/realtime-config`) |
 | `SUPABASE_ANON_KEY` | Khuyến nghị | Public Anon Key (hoặc key có quyền phù hợp RLS) cho backend Serverless & Realtime client |
 | `SESSION_SECRET` | Bắt buộc ở Production | Khóa ký token phiên HMAC-SHA256 stateless (giữ phiên đăng nhập ổn định giữa các Serverless instance) |
-| `GROQ_API_KEY` | Khi dùng AI đọc ảnh mặc định | Khóa Groq API chạy **chỉ phía máy chủ** cho **Lựa chọn 2 (Mặc định · Nhanh)** (`qwen/qwen3.8-27b`) |
-| `GEMINI_API_KEY` | Khi dùng AI Gemini | Khóa Gemini API chạy **chỉ phía máy chủ** cho **Lựa chọn 1 (Phân tích sâu)** (`gemini-3.5-flash-lite`) |
+| `GROQ_API_KEY` | Khi dùng AI đọc ảnh mặc định | Khóa Groq API chạy **chỉ phía máy chủ** cho **Lựa chọn 1 (Mặc định · Nhanh)** (`qwen/qwen3.8-27b`) |
+| `GEMINI_API_KEY` | Khi dùng AI Gemini | Khóa Gemini API chạy **chỉ phía máy chủ** cho **Lựa chọn 2 (Phân tích sâu)** (`gemini-3.5-flash-lite`) |
 | `GEMINI_CUSTOM_API_KEY` | Tùy chọn | Khóa Gemini API ưu tiên ghi đè `GEMINI_API_KEY` phía máy chủ (dùng khi cần dán thủ công key từ tài khoản Google khác vào Secrets của Studio) |
 | `APP_URL` | Tùy môi trường | Biến runtime URL ứng dụng |
 
@@ -81,7 +81,7 @@ npm run build
 ├── server.ts                          # Máy chủ Express + Vite dev/static chạy trên cổng 3000 (gọi createApp())
 ├── server/
 │   ├── app.ts                         # Express app factory (createApp) với toàn bộ route /api/*, SSE /api/live-events, requireAuth, requireRoles
-│   ├── geminiQuestionParser.ts        # Module AI đọc ảnh phía server: Lựa chọn 2 mặc định Groq Vision (`qwen/qwen3.8-27b`) & Lựa chọn 1 Gemini (`gemini-3.5-flash-lite`)
+│   ├── geminiQuestionParser.ts        # Module AI đọc ảnh phía server: Lựa chọn 1 mặc định Groq Vision (`qwen/qwen3.8-27b`) & Lựa chọn 2 Gemini (`gemini-3.5-flash-lite`)
 │   ├── supabaseStore.ts               # Đọc/ghi trực tiếp toàn bộ 17 bảng Supabase + Storage + Realtime config + chẩn đoán lược đồ
 │   ├── localStore.ts                  # CSDL JSON dự phòng (data/ic3_admin_db.json hoặc os.tmpdir()) khi chưa cấu hình Supabase
 │   ├── security.ts                    # Hash/verify scrypt, ký & xác thực HMAC-SHA256 stateless token, cookie HttpOnly, UUID helper
@@ -152,7 +152,7 @@ npm run build
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
 - **2026-12-17 (Nhập nhanh câu hỏi từ ảnh chụp với 2 lựa chọn AI Groq Vision mặc định & Gemini Flash-Lite):**
-  - Nâng cấp `server/geminiQuestionParser.ts` và route `POST /api/questions/parse-from-image` (bảo vệ cho `teacher_lv2` & `master`) hỗ trợ **2 chế độ AI**: **Lựa chọn 2 (Mặc định · Nhanh)** dùng Groq Vision (`qwen/qwen3.8-27b` với `reasoning_effort: 'none'` qua `GROQ_API_KEY`) cho câu đơn giản và **Lựa chọn 1 (Phân tích sâu)** dùng Gemini (`gemini-3.5-flash-lite` qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY`) cho câu phức tạp.
+  - Nâng cấp `server/geminiQuestionParser.ts` và route `POST /api/questions/parse-from-image` (bảo vệ cho `teacher_lv2` & `master`) hỗ trợ **2 chế độ AI**: **Lựa chọn 1 (Mặc định · Nhanh)** dùng Groq Vision (`qwen/qwen3.8-27b` với `reasoning_effort: 'none'` qua `GROQ_API_KEY`) cho câu đơn giản và **Lựa chọn 2 (Phân tích sâu)** dùng Gemini (`gemini-3.5-flash-lite` tối ưu tốc độ với `thinking_level: 'minimal'`, ảnh `resolution: 'medium'` và JSON mode gọn không schema nặng qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY`) cho câu phức tạp.
   - Bổ sung hàm thuần `extractBase64ImageParts()`, `parseRawJsonFromModelText()`, `normalizeParsedQuestionFromAiOutput()`, `resolveQuestionAiProvider()`, `mapGeminiErrorToVietnameseMessage()`, `mapGroqErrorToVietnameseMessage()` trong `src/utils/ic3Rules.ts`.
   - Nâng cấp `QuestionEditorModal.tsx` thêm khung **Nhập nhanh từ ảnh chụp câu hỏi (AI)** kèm bộ chọn 2 mô hình AI, chọn file, kéo thả, `Ctrl + V` dán trực tiếp, nút **Dán từ Clipboard**, tùy chọn tự gợi ý đáp án/giải thích, và nút chuyển ảnh quét sang ảnh Minh họa / Hotspot.
 - **2026-12-16 (Điều chỉnh bố cục Giao Bài tập Lớp, đồng bộ toàn bộ `/docs/` & thêm quy tắc `/AGENTS.md`):**

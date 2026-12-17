@@ -18,7 +18,7 @@
 | Frontend | `src/components/ExplanationRichEditor.tsx` & `ExplanationContent.tsx` | Trình soạn thảo giải thích kiểu Word (`B`, `I`, `U`, `<ul>`/`<ol>`, giữ định dạng khi paste từ Word/Docs/web, chèn/dán ảnh tại con trỏ) và render JSX an toàn (thu gọn khi dài kèm `Xem thêm` / `Thu gọn`) |
 | Frontend | `src/components/HotspotCanvas.tsx` | Vẽ/chọn 1 hoặc nhiều vùng đáp án đúng theo tỷ lệ `%` (`targets`) |
 | Logic thuần | `src/utils/ic3Rules.ts` & `src/utils/ic3Excel.ts` | Nhóm hàm AI đọc ảnh (`extractBase64ImageParts`, `parseRawJsonFromModelText`, `normalizeParsedQuestionFromAiOutput`, `resolveQuestionAiProvider`, `mapGeminiErrorToVietnameseMessage`, `mapGroqErrorToVietnameseMessage`), Prompt/Explanation rich text (`convertClipboardHtmlToExplanation`, `buildExplanationInsertHtml`, `sanitizePromptContent`, `sanitizeExplanationContent`), Storage (`filterUnreferencedStoragePaths`, `diffRemovedExplanationStorageUrls`), Active-only & Gộp bộ đề, Random set, 6-type grading & Excel/CSV engine |
-| API & Backend | `src/utils/api.ts`, `server/app.ts`, `server/geminiQuestionParser.ts`, `server/supabaseStore.ts` | `api.parseQuestionFromImage()`, `POST /api/questions/parse-from-image` (**Lựa chọn 2 mặc định**: Groq `qwen/qwen3.8-27b`; **Lựa chọn 1**: Gemini `gemini-3.5-flash-lite`), `/api/modules*`, `/api/knowledge-categories*`, `/api/knowledge-parts*` (`batch-readiness`), `/api/questions*` (`reorder`, `batch-delete`), `/api/question-sets*`, `/api/storage/hotspot-upload`, `POST /api/storage/hotspot-delete`, `/api/question-bank/import-remote` |
+| API & Backend | `src/utils/api.ts`, `server/app.ts`, `server/geminiQuestionParser.ts`, `server/supabaseStore.ts` | `api.parseQuestionFromImage()`, `POST /api/questions/parse-from-image` (**Lựa chọn 1 mặc định**: Groq `qwen/qwen3.8-27b`; **Lựa chọn 2**: Gemini `gemini-3.5-flash-lite`), `/api/modules*`, `/api/knowledge-categories*`, `/api/knowledge-parts*` (`batch-readiness`), `/api/questions*` (`reorder`, `batch-delete`), `/api/question-sets*`, `/api/storage/hotspot-upload`, `POST /api/storage/hotspot-delete`, `/api/question-bank/import-remote` |
 
 ---
 
@@ -46,10 +46,10 @@
 
 ### 2.4. Nhập nhanh Câu hỏi từ Ảnh chụp bằng AI (2 Lựa chọn: Groq Vision & Gemini)
 - Trong `QuestionEditorModal.tsx`, khối **Nhập nhanh từ ảnh chụp câu hỏi (AI)** (`data-ai-question-import="true"`) mặc định mở khi tạo mới câu hỏi (và thu gọn tùy mở khi sửa câu hỏi), cho phép chọn 1 trong 2 mô hình AI:
-  - **Lựa chọn 2 · Groq Vision (Mặc định):** Dùng `qwen/qwen3.8-27b` (`reasoning_effort: 'none'`) qua `GROQ_API_KEY` — phản hồi nhanh, hạn mức miễn phí cao, phù hợp các câu trắc nghiệm (`single`/`multiple`), Đúng/Sai đơn giản.
-  - **Lựa chọn 1 · Gemini Flash-Lite:** Dùng `gemini-3.5-flash-lite` qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY` — phù hợp các câu phức tạp (bảng chọn `_(1)_`, ghép cột, Hotspot hoặc suy luận đáp án khó).
+  - **Lựa chọn 1 · Groq Vision (Mặc định):** Dùng `qwen/qwen3.8-27b` (`reasoning_effort: 'none'`) qua `GROQ_API_KEY` — phản hồi nhanh, hạn mức miễn phí cao, phù hợp các câu trắc nghiệm (`single`/`multiple`), Đúng/Sai đơn giản.
+  - **Lựa chọn 2 · Gemini Flash-Lite:** Dùng `gemini-3.5-flash-lite` (`thinking_level: 'minimal'`, `resolution: 'medium'`, JSON mode gọn bỏ schema lồng nhau & chỉ xuất các trường đúng `type`) qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY` — phản hồi nhanh hơn rõ rệt cho các câu phức tạp (bảng chọn `_(1)_`, ghép cột, Hotspot hoặc suy luận đáp án khó).
 - Giáo viên (`teacher_lv2`, `master`) có 4 cách đưa ảnh vào:
-  1. Bấm **Chọn ảnh câu hỏi** (tối đa 10 MB; tự nén WebP max-width `1024px` khi gửi AI để phản hồi nhanh trong khi vẫn giữ tệp gốc nếu chuyển làm Minh họa/Hotspot).
+  1. Bấm **Chọn ảnh câu hỏi** (tối đa 10 MB; tự nén WebP max-width `960px`, `quality: 0.78` khi gửi AI để phản hồi nhanh trong khi vẫn giữ tệp gốc nếu chuyển làm Minh họa/Hotspot).
   2. **Kéo thả** tệp ảnh vào vùng thả.
   3. Nhấp vào khung thả ảnh rồi nhấn **`Ctrl + V` / `Cmd + V`** để dán ảnh vừa chụp màn hình (được tách biệt khỏi trình nghe `paste` của Ảnh Minh họa/Hotspot và Giải thích đáp án).
   4. Bấm nút **Dán từ Clipboard** (`navigator.clipboard.read()`).
