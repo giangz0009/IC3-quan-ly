@@ -63,6 +63,7 @@ import {
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
   resolveClassPrimaryLevels,
+  type GradebookSortBy,
   resolveDefaultBankPartForModal,
   resolveSchoolAndClassSelection,
   resolveStudentNameParts,
@@ -217,9 +218,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
   const [examUnattemptedMode, setExamUnattemptedMode] =
     useState<GradebookUnattemptedMode>('include_unattempted');
   const [examRankFilter, setExamRankFilter] = useState<'all' | StudentGradeRank>('all');
-  const [examSortBy, setExamSortBy] = useState<
-    'name_asc' | 'name_desc' | 'score_desc' | 'score_asc'
-  >('name_asc');
+  const [examSortBy, setExamSortBy] = useState<GradebookSortBy>('original');
   const activeClassRecord = useMemo(
     () => db.classes.find((c) => c.id === effectiveClassId) ?? null,
     [db.classes, effectiveClassId]
@@ -750,7 +749,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     examRankFilter !== 'all' ||
     submissionStudentFilter !== 'all' ||
     submissionSearchQuery.trim() !== '' ||
-    examSortBy !== 'name_asc';
+    examSortBy !== 'original';
 
   const hasActiveSubmissionFilters =
     submissionViewMode === 'exam_average'
@@ -769,7 +768,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
       setExamRankFilter('all');
       setSubmissionStudentFilter('all');
       setSubmissionSearchQuery('');
-      setExamSortBy('name_asc');
+      setExamSortBy('original');
       return;
     }
     setSubmissionStatusFilter('all');
@@ -2382,16 +2381,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                       data-testid="exam-sort-select"
                       value={examSortBy}
                       onChange={(e) =>
-                        setExamSortBy(
-                          e.target.value as
-                            | 'name_asc'
-                            | 'name_desc'
-                            | 'score_desc'
-                            | 'score_asc'
-                        )
+                        setExamSortBy(e.target.value as GradebookSortBy)
                       }
                       className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     >
+                      <option value="original">Mặc định</option>
                       <option value="name_asc">Tên A → Z</option>
                       <option value="name_desc">Tên Z → A</option>
                       <option value="score_desc">Điểm Tổng cao → thấp</option>

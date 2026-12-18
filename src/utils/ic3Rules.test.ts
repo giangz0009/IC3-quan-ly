@@ -5930,6 +5930,51 @@ test('buildClassStudentGradebookReport merges active parts across class primary 
   assert.equal(attemptedLines[0], '10\t10\t19\t10\t10\t11.8\t9.9\tA');
   assert.equal(attemptedLines[2], '\t\t\t\t\t\t\t'); // Chi unattempted -> blank cells
   assert.equal(attemptedLines[3], '2\t\t\t\t\t2\t2\tD');
+
+  // sortBy defaults to 'original' and preserves the exact input list order as entered
+  const customInputOrderStudents = [students[3], students[1], students[0], students[2]];
+  const defaultOrderReport = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students: customInputOrderStudents,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    selectedPartKey: 'all',
+    unattemptedMode: 'include_unattempted',
+  });
+  assert.deepEqual(
+    defaultOrderReport.rows.map((r) => r.studentId),
+    ['st_dung', 'st_binh', 'st_an', 'st_chi']
+  );
+
+  const originalOrderReport = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1', 'LV2'],
+    students: customInputOrderStudents,
+    modules,
+    knowledgeCategories,
+    knowledgeParts,
+    tasks,
+    submissions,
+    selectedPartKey: 'all',
+    unattemptedMode: 'include_unattempted',
+    sortBy: 'original',
+  });
+  assert.deepEqual(
+    originalOrderReport.rows.map((r) => r.studentId),
+    ['st_dung', 'st_binh', 'st_an', 'st_chi']
+  );
+  const copyOriginalTotal = buildGradebookClipboardText(
+    originalOrderReport,
+    { type: 'total_score' },
+    'include_unattempted'
+  );
+  assert.equal(copyOriginalTotal.text, '0.2\n1.7\n9.45\n0');
 });
 
 test('normalizeStudentDeleteIds and removeStudentsAndRelatedRecords remove selected students and cascade submissions/break states cleanly', () => {

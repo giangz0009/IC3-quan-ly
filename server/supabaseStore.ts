@@ -483,7 +483,11 @@ export async function fetchAdminDatabaseFromSupabase(
   ] = await Promise.all([
     client.from('schools').select('*').order('created_at', { ascending: true }),
     client.from('classes').select('*').order('created_at', { ascending: true }),
-    client.from('students').select('*').order('created_at', { ascending: true }),
+    client
+      .from('students')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('student_code', { ascending: true }),
     options?.includeTeachers
       ? client
           .from('admin_teachers')
@@ -1056,6 +1060,7 @@ export async function batchCreateStudentsOnSupabase(
 
   const created: StudentProfile[] = [];
   const skipped: string[] = [];
+  const batchBaseMs = Date.now();
 
   for (const row of rows) {
     const nameParts = resolveStudentNameParts({
@@ -1089,7 +1094,7 @@ export async function batchCreateStudentsOnSupabase(
       isCustomPassword: false,
       alwaysBreakReady: false,
       studentRank: null,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(batchBaseMs + created.length).toISOString(),
     });
   }
 

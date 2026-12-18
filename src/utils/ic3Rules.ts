@@ -8348,6 +8348,13 @@ export function getClassPrimaryActivePartColumns(params: {
  * - Cột "Điểm Tổng": quy đổi thang điểm 10 để xếp loại A (>=9), B (3-<9), C (<3).
  * - Loại D (Học sinh hoà nhập): do GV chỉnh sửa thủ công, không đánh giá xếp loại dựa trên Điểm Tổng.
  */
+export type GradebookSortBy =
+  | 'original'
+  | 'name_asc'
+  | 'name_desc'
+  | 'score_desc'
+  | 'score_asc';
+
 export function buildClassStudentGradebookReport(params: {
   classId: string;
   classGrade?: string;
@@ -8364,7 +8371,7 @@ export function buildClassStudentGradebookReport(params: {
   rankFilter?: 'all' | StudentGradeRank;
   studentId?: string;
   searchQuery?: string;
-  sortBy?: 'name_asc' | 'name_desc' | 'score_desc' | 'score_asc';
+  sortBy?: GradebookSortBy;
   maxRecentTasksPerPart?: number;
 }): ClassStudentGradebookReport {
   const unattemptedMode: GradebookUnattemptedMode =
@@ -8373,7 +8380,7 @@ export function buildClassStudentGradebookReport(params: {
   const studentIdFilter =
     params.studentId && params.studentId !== 'all' ? params.studentId : '';
   const query = (params.searchQuery ?? '').trim().toLowerCase();
-  const sortBy = params.sortBy ?? 'name_asc';
+  const sortBy = params.sortBy ?? 'original';
   const classGrade = normalizeSchoolClassGrade(params.classGrade || '', '');
   const primaryLevels = normalizeClassPrimaryLevels(
     params.primaryLevels,
@@ -8430,11 +8437,11 @@ export function buildClassStudentGradebookReport(params: {
     }
   }
 
-  const sortedStudents = sortStudentsVietnameseAlpha(
-    params.students.filter((st) => !params.classId || st.classId === params.classId)
+  const classStudentsInInputOrder = params.students.filter(
+    (st) => !params.classId || st.classId === params.classId
   );
 
-  const allRows: StudentGradebookRow[] = sortedStudents.map((st) => {
+  const allRows: StudentGradebookRow[] = classStudentsInInputOrder.map((st) => {
     const parts = resolveStudentNameParts(st);
     const persistedRank = normalizeStudentRank(st.studentRank);
     const isInclusive = persistedRank === 'D';
@@ -8654,28 +8661,30 @@ export function buildClassStudentGradebookReport(params: {
     return true;
   });
 
-  filteredRows = [...filteredRows].sort((a, b) => {
-    if (sortBy === 'name_desc') {
-      return compareVietnameseStudentNames(b, a);
-    }
-    if (sortBy === 'score_desc' || sortBy === 'score_asc') {
-      if (a.isInclusive !== b.isInclusive) {
-        return a.isInclusive ? 1 : -1;
+  if (sortBy !== 'original') {
+    filteredRows = [...filteredRows].sort((a, b) => {
+      if (sortBy === 'name_desc') {
+        return compareVietnameseStudentNames(b, a);
       }
-      if (a.averageScale10 === null && b.averageScale10 === null) {
+      if (sortBy === 'score_desc' || sortBy === 'score_asc') {
+        if (a.isInclusive !== b.isInclusive) {
+          return a.isInclusive ? 1 : -1;
+        }
+        if (a.averageScale10 === null && b.averageScale10 === null) {
+          return compareVietnameseStudentNames(a, b);
+        }
+        if (a.averageScale10 === null) return 1;
+        if (b.averageScale10 === null) return -1;
+        if (a.averageScale10 !== b.averageScale10) {
+          return sortBy === 'score_desc'
+            ? b.averageScale10 - a.averageScale10
+            : a.averageScale10 - b.averageScale10;
+        }
         return compareVietnameseStudentNames(a, b);
       }
-      if (a.averageScale10 === null) return 1;
-      if (b.averageScale10 === null) return -1;
-      if (a.averageScale10 !== b.averageScale10) {
-        return sortBy === 'score_desc'
-          ? b.averageScale10 - a.averageScale10
-          : a.averageScale10 - b.averageScale10;
-      }
       return compareVietnameseStudentNames(a, b);
-    }
-    return compareVietnameseStudentNames(a, b);
-  });
+    });
+  }
 
   return {
     mode: effectiveMode,

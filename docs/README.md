@@ -4,7 +4,7 @@
 > 1. **AI không cần xem lại lịch sử chat cũ:** Mọi ngữ cảnh về kiến trúc, nghiệp vụ, CSDL 17 bảng, API, giao diện và hợp đồng với App Học sinh đều được lưu chuẩn hóa trong `/docs/`. Bất cứ khi nào chưa rõ về một phần của hệ thống, **chỉ cần đọc lại `/docs/`** (`README.md`, `00-kien-truc-va-du-lieu.md`, `types-ic3.md`, `App.md`, `server-app.md` và `features/01..08.md`).
 > 2. **Bắt buộc cập nhật `/docs/` sau mọi thay đổi:** Sau mỗi lần thêm/sửa/xóa tính năng, điều chỉnh giao diện, đổi endpoint, đổi lược đồ SQL hay cấu hình, **phải cập nhật lại ngay các file liên quan trong `/docs/`** trước khi kết thúc công việc, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-17
+**Cập nhật lần cuối:** 2026-12-18
 
 ---
 
@@ -151,6 +151,9 @@ npm run build
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-18 (Thêm và đặt mặc định tùy chọn sắp xếp `Thứ tự ban đầu` trong Quản lý điểm & Xếp loại):**
+  - Bổ sung `GradebookSortBy` (`'original'`) làm mặc định trong `src/utils/ic3Rules.ts` (`buildClassStudentGradebookReport()`) và đặt `<option value="original">Thứ tự ban đầu</option>` làm giá trị mặc định cho `#exam-sort-select` (kể cả khi bấm đặt lại bộ lọc) trong `src/components/ClassTasksView.tsx`, giữ nguyên chính xác thứ tự danh sách học sinh như lúc nhập (kể cả khi copy dọc sang Excel).
+  - Bảo toàn thứ tự nhập hàng loạt bằng timestamp `createdAt` tăng dần từng mili-giây (`server/supabaseStore.ts`, `server/app.ts`) và bổ sung `order('student_code')` làm tie-breaker khi đọc `students` từ Supabase.
 - **2026-12-17 (Nhập nhanh câu hỏi từ ảnh chụp với 2 lựa chọn AI Groq Vision mặc định & Gemini Flash-Lite):**
   - Nâng cấp `server/geminiQuestionParser.ts` và route `POST /api/questions/parse-from-image` (bảo vệ cho `teacher_lv2` & `master`) hỗ trợ **2 chế độ AI**: **Lựa chọn 1 (Mặc định · Nhanh)** dùng Groq Vision (`qwen/qwen3.8-27b` với `reasoning_effort: 'none'` qua `GROQ_API_KEY`) cho câu đơn giản và **Lựa chọn 2 (Phân tích sâu)** dùng Gemini (`gemini-3.5-flash-lite` tối ưu tốc độ với `thinking_level: 'minimal'`, ảnh `resolution: 'medium'` và JSON mode gọn không schema nặng qua `GEMINI_CUSTOM_API_KEY` / `GEMINI_API_KEY`) cho câu phức tạp.
   - Bổ sung hàm thuần `extractBase64ImageParts()`, `parseRawJsonFromModelText()`, `normalizeParsedQuestionFromAiOutput()`, `resolveQuestionAiProvider()`, `mapGeminiErrorToVietnameseMessage()`, `mapGroqErrorToVietnameseMessage()` trong `src/utils/ic3Rules.ts`.

@@ -1882,6 +1882,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       const created: StudentProfile[] = [];
       const skipped: string[] = [];
+      const batchBaseMs = Date.now();
 
       for (const row of rows) {
         const nameParts = resolveStudentNameParts({
@@ -1916,7 +1917,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
           isCustomPassword: false,
           alwaysBreakReady: false,
           studentRank: null,
-          createdAt: new Date().toISOString(),
+          createdAt: new Date(batchBaseMs + created.length).toISOString(),
         };
         db.students.push(student);
         created.push(student);
