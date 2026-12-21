@@ -804,10 +804,12 @@ export const api = {
   },
 
   cleanupExpiredBattleRooms() {
-    return request<{ deletedIds: string[]; deletedCount: number }>(
-      '/api/battle-rooms/cleanup',
-      { method: 'POST' }
-    );
+    return request<{
+      deletedIds: string[];
+      deletedCount: number;
+      autoFinishedIds?: string[];
+      autoFinishedCount?: number;
+    }>('/api/battle-rooms/cleanup', { method: 'POST' });
   },
 
   getSupabaseRealtimeConfig() {

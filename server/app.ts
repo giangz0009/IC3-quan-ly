@@ -29,6 +29,7 @@ import {
   findBlockingLobbyBattleRoom,
   findExpiredBattleRoomIds,
   findInactiveTaskPartError,
+  findPlayingExpiredBattleRoomIds,
   formatBattleTimeLimitMinutes,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
@@ -181,36 +182,129 @@ function upsertBattleRoomSubmissionsLocal(
   return records.length;
 }
 
+function finishBattleRoomLocal(
+  db: ReturnType<typeof getLocalDb>,
+  room: ReturnType<typeof getLocalDb>['battleRooms'][number],
+  options?: { autoExpired?: boolean; allCompleted?: boolean; nowMs?: number }
+): { room: ReturnType<typeof getLocalDb>['battleRooms'][number]; didFinish: boolean } {
+  if (room.status === 'finished') {
+    return { room, didFinish: false };
+  }
+  const rewardNowMs = options?.nowMs ?? Date.now();
+  const now = new Date(rewardNowMs).toISOString();
+  const totalQuestions = Math.max(1, room.questionIds.length);
+  for (const p of room.participants) {
+    p.finished = true;
+    p.finishedAt = p.finishedAt || now;
+    p.activeDebuffs = [];
+  }
+  room.status = 'finished';
+  room.finishedAt = now;
+  room.rankedResults = rankBattleParticipants(
+    room.participants,
+    totalQuestions,
+    room.configSnapshot.topRewardCount,
+    room.configSnapshot.breakRewardMinutes
+  );
+
+  for (const r of room.rankedResults) {
+    if (r.rewardedBreakMinutes > 0) {
+      const existingIdx = db.breakStates.findIndex(
+        (b) => b.studentId === r.studentId
+      );
+      const nextBreak = computeBattleBreakRewardState(
+        existingIdx >= 0 ? db.breakStates[existingIdx] : undefined,
+        r.studentId,
+        r.rewardedBreakMinutes,
+        rewardNowMs
+      );
+      if (existingIdx >= 0) {
+        db.breakStates[existingIdx] = nextBreak;
+      } else {
+        db.breakStates.push(nextBreak);
+      }
+    }
+  }
+
+  upsertBattleRoomSubmissionsLocal(db, room, now);
+
+  const topWinner = room.rankedResults[0];
+  const finishMessage = options?.allCompleted
+    ? `Tất cả học sinh đã hoàn thành!${topWinner ? ` Hạng 1: ${topWinner.studentName} (${topWinner.score} điểm).` : ''} Đã lưu kết quả vào Lịch sử Nộp bài và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`
+    : options?.autoExpired
+      ? `Hết giờ thi đấu. Hệ thống đã tự động kết thúc, lưu kết quả vào Lịch sử Nộp bài và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`
+      : `Giáo viên đã kết thúc trận đấu. Đã lưu kết quả vào Lịch sử Nộp bài và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`;
+
+  room.events.unshift({
+    id: makeId('ev'),
+    roomId: room.id,
+    type: 'finish',
+    message: finishMessage,
+    createdAt: now,
+  });
+
+  return { room, didFinish: true };
+}
+
 export function cleanupExpiredBattleRoomsLocal(
   nowMs: number = Date.now(),
   options?: {
     lobbyIdleMs?: number;
     finishedGraceMs?: number;
   }
-): { deletedIds: string[]; deletedCount: number; savedSubmissionsCount: number } {
+): {
+  deletedIds: string[];
+  deletedCount: number;
+  autoFinishedIds: string[];
+  autoFinishedCount: number;
+  savedSubmissionsCount: number;
+} {
   const db = getLocalDb();
-  const deletedIds = findExpiredBattleRoomIds(db.battleRooms, nowMs, options);
-  if (deletedIds.length === 0) {
-    return { deletedIds: [], deletedCount: 0, savedSubmissionsCount: 0 };
-  }
-  const deletedSet = new Set(deletedIds);
+  const autoFinishedIds: string[] = [];
   let savedSubmissionsCount = 0;
-  for (const room of db.battleRooms) {
-    if (!deletedSet.has(room.id)) continue;
-    if (
-      (room.status === 'playing' || room.status === 'finished') &&
-      room.participants.length > 0
-    ) {
-      savedSubmissionsCount += upsertBattleRoomSubmissionsLocal(
-        db,
-        room,
-        room.finishedAt || room.endsAt || new Date(nowMs).toISOString()
-      );
+
+  // 1) Auto-finish expired playing rooms (grant Top X rewards once, persist history, keep podium for 1 day)
+  const playingExpiredIds = findPlayingExpiredBattleRoomIds(db.battleRooms, nowMs);
+  for (const roomId of playingExpiredIds) {
+    const room = db.battleRooms.find((r) => r.id === roomId);
+    if (!room) continue;
+    const result = finishBattleRoomLocal(db, room, {
+      autoExpired: true,
+      nowMs,
+    });
+    if (result.didFinish) {
+      autoFinishedIds.push(room.id);
+      savedSubmissionsCount += room.participants.length;
     }
   }
-  db.battleRooms = db.battleRooms.filter((r) => !deletedSet.has(r.id));
-  saveLocalDb();
-  return { deletedIds, deletedCount: deletedIds.length, savedSubmissionsCount };
+
+  // 2) Delete only stale lobby rooms & finished rooms past their 1-day grace period
+  const deletedIds = findExpiredBattleRoomIds(db.battleRooms, nowMs, options);
+  if (deletedIds.length > 0) {
+    const deletedSet = new Set(deletedIds);
+    for (const room of db.battleRooms) {
+      if (!deletedSet.has(room.id)) continue;
+      if (room.status === 'finished' && room.participants.length > 0) {
+        savedSubmissionsCount += upsertBattleRoomSubmissionsLocal(
+          db,
+          room,
+          room.finishedAt || room.endsAt || new Date(nowMs).toISOString()
+        );
+      }
+    }
+    db.battleRooms = db.battleRooms.filter((r) => !deletedSet.has(r.id));
+  }
+
+  if (autoFinishedIds.length > 0 || deletedIds.length > 0) {
+    saveLocalDb();
+  }
+  return {
+    deletedIds,
+    deletedCount: deletedIds.length,
+    autoFinishedIds,
+    autoFinishedCount: autoFinishedIds.length,
+    savedSubmissionsCount,
+  };
 }
 
 interface AuthedRequest extends express.Request {
@@ -3752,7 +3846,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         return res.json(result);
       }
       const result = cleanupExpiredBattleRoomsLocal();
-      if (result.savedSubmissionsCount > 0) {
+      if (result.savedSubmissionsCount > 0 || result.autoFinishedCount > 0) {
         broadcastLocalLiveEvent('activity');
       } else if (result.deletedCount > 0) {
         broadcastLocalLiveEvent('battle');
@@ -3760,6 +3854,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       return res.json({
         deletedIds: result.deletedIds,
         deletedCount: result.deletedCount,
+        autoFinishedIds: result.autoFinishedIds,
+        autoFinishedCount: result.autoFinishedCount,
       });
     })
   );
@@ -4027,30 +4123,21 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         }
       }
 
+      let didAutoFinish = false;
       if (
         room.participants.length > 0 &&
         room.participants.every((p) => p.finished)
       ) {
-        room.status = 'finished';
-        room.finishedAt = now.toISOString();
-        room.rankedResults = rankBattleParticipants(
-          room.participants,
-          totalQuestions,
-          room.configSnapshot.topRewardCount,
-          room.configSnapshot.breakRewardMinutes
-        );
-        room.events.unshift({
-          id: makeId('ev'),
-          roomId: room.id,
-          type: 'finish',
-          message: `Tất cả học sinh đã hoàn thành! Hạng 1: ${room.rankedResults[0]?.studentName} (${room.rankedResults[0]?.score} điểm).`,
-          createdAt: now.toISOString(),
+        const result = finishBattleRoomLocal(db, room, {
+          allCompleted: true,
+          nowMs: now.getTime(),
         });
+        didAutoFinish = result.didFinish;
       }
 
       room.events = room.events.slice(0, 40);
       saveLocalDb();
-      broadcastLocalLiveEvent('battle');
+      broadcastLocalLiveEvent(didAutoFinish ? 'activity' : 'battle');
       return res.json(room);
     })
   );
@@ -4067,53 +4154,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       const db = getLocalDb();
       const room = db.battleRooms.find((r) => r.id === req.params.roomId);
       if (!room) return res.status(404).json({ error: 'Không tìm thấy phòng.' });
-      const now = new Date().toISOString();
-      const totalQuestions = Math.max(1, room.questionIds.length);
-      for (const p of room.participants) {
-        p.finished = true;
-        p.finishedAt = p.finishedAt || now;
-        p.activeDebuffs = [];
+      const { didFinish } = finishBattleRoomLocal(db, room);
+      if (didFinish) {
+        saveLocalDb();
+        broadcastLocalLiveEvent();
       }
-      room.status = 'finished';
-      room.finishedAt = now;
-      room.rankedResults = rankBattleParticipants(
-        room.participants,
-        totalQuestions,
-        room.configSnapshot.topRewardCount,
-        room.configSnapshot.breakRewardMinutes
-      );
-
-      const rewardNowMs = Date.now();
-      for (const r of room.rankedResults) {
-        if (r.rewardedBreakMinutes > 0) {
-          const existingIdx = db.breakStates.findIndex(
-            (b) => b.studentId === r.studentId
-          );
-          const nextBreak = computeBattleBreakRewardState(
-            existingIdx >= 0 ? db.breakStates[existingIdx] : undefined,
-            r.studentId,
-            r.rewardedBreakMinutes,
-            rewardNowMs
-          );
-          if (existingIdx >= 0) {
-            db.breakStates[existingIdx] = nextBreak;
-          } else {
-            db.breakStates.push(nextBreak);
-          }
-        }
-      }
-
-      upsertBattleRoomSubmissionsLocal(db, room, now);
-
-      room.events.unshift({
-        id: makeId('ev'),
-        roomId: room.id,
-        type: 'finish',
-        message: `Giáo viên đã kết thúc trận đấu. Đã lưu kết quả vào Lịch sử Nộp bài và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`,
-        createdAt: now,
-      });
-      saveLocalDb();
-      broadcastLocalLiveEvent();
       return res.json(room);
     })
   );
@@ -4172,6 +4217,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         p.defensesUsed = 0;
         p.attacksBlocked = 0;
         p.activeDebuffs = [];
+        p.currentPairCount = 0;
+        p.currentPairElapsedSeconds = 0;
       }
       room.events = [
         {

@@ -311,7 +311,7 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
           .then(() => onRefresh())
           .then(() => {
             onNotify(
-              'Phòng thi đấu đã hết thời gian và được máy chủ tự động xóa.'
+              'Trận đấu đã hết giờ — hệ thống đã tự kết thúc, lưu kết quả và trao thưởng Top X (giữ bảng vinh danh 1 ngày).'
             );
           })
           .catch(() => {

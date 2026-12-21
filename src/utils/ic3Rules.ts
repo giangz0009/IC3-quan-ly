@@ -9675,10 +9675,41 @@ export interface BattleRoomCleanupCandidate {
 }
 
 /**
- * Xác định phòng thi đấu đã dùng xong / hết thời gian để máy chủ tự động dọn dẹp:
- * - Phòng `playing`: đã quá `endsAt` (hoặc `startedAt + timeLimitSeconds`).
+ * Kiểm tra phòng đang thi đấu (`playing`) đã hết thời gian trận hay chưa.
+ * Những phòng này cần được tự động **kết thúc** (`finished`), trao thưởng Top X,
+ * lưu kết quả và giữ lại bảng vinh danh 1 ngày trước khi bị xóa.
+ */
+export function isBattleRoomPlayingExpired(
+  room: BattleRoomCleanupCandidate,
+  nowMs: number = Date.now()
+): boolean {
+  if (room.status !== 'playing') return false;
+  const endsMs = room.endsAt ? Date.parse(room.endsAt) : Number.NaN;
+  if (!Number.isNaN(endsMs)) {
+    return nowMs >= endsMs;
+  }
+  const startedMs = room.startedAt ? Date.parse(room.startedAt) : Number.NaN;
+  const limitMs =
+    Math.max(30, Number(room.configSnapshot?.timeLimitSeconds ?? 300)) * 1000;
+  if (!Number.isNaN(startedMs)) {
+    return nowMs >= startedMs + limitMs;
+  }
+  return false;
+}
+
+export function findPlayingExpiredBattleRoomIds(
+  rooms: BattleRoomCleanupCandidate[],
+  nowMs: number = Date.now()
+): string[] {
+  return rooms
+    .filter((room) => isBattleRoomPlayingExpired(room, nowMs))
+    .map((room) => room.id);
+}
+
+/**
  * - Phòng `finished`: đã kết thúc quá `finishedGraceMs` (mặc định 1 ngày / 24 giờ).
  * - Phòng `lobby`: mở chờ nhưng không bắt đầu quá `lobbyIdleMs` (mặc định 1 ngày / 24 giờ).
+ * - Phòng `playing` hết giờ KHÔNG bị xóa ngay — xem `isBattleRoomPlayingExpired()` để tự kết thúc & trao thưởng trước.
  */
 export function isBattleRoomExpiredForCleanup(
   room: BattleRoomCleanupCandidate,
@@ -9691,20 +9722,6 @@ export function isBattleRoomExpiredForCleanup(
   const lobbyIdleMs = options?.lobbyIdleMs ?? BATTLE_LOBBY_IDLE_CLEANUP_MS;
   const finishedGraceMs =
     options?.finishedGraceMs ?? BATTLE_FINISHED_CLEANUP_GRACE_MS;
-
-  if (room.status === 'playing') {
-    const endsMs = room.endsAt ? Date.parse(room.endsAt) : Number.NaN;
-    if (!Number.isNaN(endsMs)) {
-      return nowMs >= endsMs;
-    }
-    const startedMs = room.startedAt ? Date.parse(room.startedAt) : Number.NaN;
-    const limitMs =
-      Math.max(30, Number(room.configSnapshot?.timeLimitSeconds ?? 300)) * 1000;
-    if (!Number.isNaN(startedMs)) {
-      return nowMs >= startedMs + limitMs;
-    }
-    return false;
-  }
 
   if (room.status === 'finished') {
     const finishedMs = room.finishedAt ? Date.parse(room.finishedAt) : Number.NaN;

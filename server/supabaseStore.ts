@@ -33,6 +33,7 @@ import {
   findBlockingLobbyBattleRoom,
   findExpiredBattleRoomIds,
   findInactiveTaskPartError,
+  findPlayingExpiredBattleRoomIds,
   formatBattleTimeLimitMinutes,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
@@ -3565,7 +3566,12 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
     lobbyIdleMs?: number;
     finishedGraceMs?: number;
   }
-): Promise<{ deletedIds: string[]; deletedCount: number }> {
+): Promise<{
+  deletedIds: string[];
+  deletedCount: number;
+  autoFinishedIds: string[];
+  autoFinishedCount: number;
+}> {
   const { data: rows, error: listErr } = await client
     .from('battle_rooms')
     .select(
@@ -3586,16 +3592,39 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
     };
   });
 
+  // 1) Auto-finish expired playing rooms (grant Top X rewards once, persist results, keep podium 1 day)
+  const playingExpiredIds = findPlayingExpiredBattleRoomIds(candidates, nowMs);
+  const autoFinishedIds: string[] = [];
+  for (const roomId of playingExpiredIds) {
+    try {
+      const res = await finishBattleRoomInternalOnSupabase(client, roomId, {
+        autoExpired: true,
+        nowMs,
+      });
+      if (res.didFinish) {
+        autoFinishedIds.push(roomId);
+      }
+    } catch {
+      // Leave room untouched if auto-finish fails so the next cleanup pass can retry safely
+    }
+  }
+
+  // 2) Delete only stale lobby rooms & finished rooms past their 1-day grace period
   const expiredIds = findExpiredBattleRoomIds(candidates, nowMs, options);
   if (expiredIds.length === 0) {
-    return { deletedIds: [], deletedCount: 0 };
+    return {
+      deletedIds: [],
+      deletedCount: 0,
+      autoFinishedIds,
+      autoFinishedCount: autoFinishedIds.length,
+    };
   }
 
   const candidateById = new Map(candidates.map((c) => [c.id, c]));
   const safeIdsToDelete: string[] = [];
   for (const roomId of expiredIds) {
     const cand = candidateById.get(roomId);
-    if (cand && (cand.status === 'playing' || cand.status === 'finished')) {
+    if (cand && cand.status === 'finished') {
       try {
         const fullRoom = await fetchBattleRoomById(client, roomId);
         if (fullRoom.participants.length > 0) {
@@ -3615,7 +3644,12 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
   }
 
   if (safeIdsToDelete.length === 0) {
-    return { deletedIds: [], deletedCount: 0 };
+    return {
+      deletedIds: [],
+      deletedCount: 0,
+      autoFinishedIds,
+      autoFinishedCount: autoFinishedIds.length,
+    };
   }
 
   const { error: delErr } = await client
@@ -3624,7 +3658,12 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
     .in('id', safeIdsToDelete);
   assertNoError(delErr, 'Lỗi tự động xóa phòng thi đấu hết hạn trên Supabase');
 
-  return { deletedIds: safeIdsToDelete, deletedCount: safeIdsToDelete.length };
+  return {
+    deletedIds: safeIdsToDelete,
+    deletedCount: safeIdsToDelete.length,
+    autoFinishedIds,
+    autoFinishedCount: autoFinishedIds.length,
+  };
 }
 
 export async function createBattleRoomOnSupabase(
@@ -3913,23 +3952,8 @@ export async function simulateBattleStepOnSupabase(
     }
   }
 
-  if (room.participants.length > 0 && room.participants.every((p) => p.finished)) {
-    room.status = 'finished';
-    room.finishedAt = now.toISOString();
-    room.rankedResults = rankBattleParticipants(
-      room.participants,
-      totalQuestions,
-      room.configSnapshot.topRewardCount,
-      room.configSnapshot.breakRewardMinutes
-    );
-    newEvents.unshift({
-      id: makeUuid(),
-      roomId: room.id,
-      type: 'finish',
-      message: `Tất cả học sinh đã hoàn thành! Hạng 1: ${room.rankedResults[0]?.studentName} (${room.rankedResults[0]?.score} điểm).`,
-      createdAt: now.toISOString(),
-    });
-  }
+  const allFinished =
+    room.participants.length > 0 && room.participants.every((p) => p.finished);
 
   if (room.participants.length > 0) {
     const { error: partUpdErr } = await client
@@ -3947,45 +3971,72 @@ export async function simulateBattleStepOnSupabase(
     assertNoError(evInsErr, 'Lỗi lưu diễn biến thi đấu lên Supabase');
   }
 
-  if (room.status === 'finished') {
-    const { error: roomUpdErr } = await client
-      .from('battle_rooms')
-      .update({
-        status: room.status,
-        finished_at: room.finishedAt ?? null,
-        ranked_results: room.rankedResults ?? null,
-      })
-      .eq('id', ensureSupabaseUuid(room.id));
-    assertNoError(roomUpdErr, 'Lỗi cập nhật trạng thái kết thúc phòng đấu');
+  if (allFinished) {
+    const { room: finishedRoom } = await finishBattleRoomInternalOnSupabase(
+      client,
+      room.id,
+      {
+        allCompleted: true,
+        nowMs: now.getTime(),
+      }
+    );
+    finishedRoom.events = finishedRoom.events.slice(0, 40);
+    return finishedRoom;
   }
 
   room.events = [...newEvents, ...room.events].slice(0, 40);
   return room;
 }
 
-export async function finishBattleRoomOnSupabase(
+async function finishBattleRoomInternalOnSupabase(
   client: SupabaseClient,
-  roomId: string
-): Promise<BattleRoomState> {
+  roomId: string,
+  options?: { autoExpired?: boolean; allCompleted?: boolean; nowMs?: number }
+): Promise<{ room: BattleRoomState; didFinish: boolean }> {
   const room = await fetchBattleRoomById(client, roomId);
-  const now = new Date().toISOString();
+  if (room.status === 'finished') {
+    return { room, didFinish: false };
+  }
+  const rewardNowMs = options?.nowMs ?? Date.now();
+  const now = new Date(rewardNowMs).toISOString();
   const totalQuestions = Math.max(1, room.questionIds.length);
+  const normalizedRoomId = ensureSupabaseUuid(room.id);
 
   for (const p of room.participants) {
     p.finished = true;
     p.finishedAt = p.finishedAt || now;
     p.activeDebuffs = [];
   }
-  room.status = 'finished';
-  room.finishedAt = now;
-  room.rankedResults = rankBattleParticipants(
+  const rankedResults = rankBattleParticipants(
     room.participants,
     totalQuestions,
     room.configSnapshot.topRewardCount,
     room.configSnapshot.breakRewardMinutes
   );
 
-  // Grant break reward to Top X
+  // Atomically claim the transition to 'finished' so concurrent finish/cleanup calls never double-reward Top X
+  const { data: claimedRows, error: claimErr } = await client
+    .from('battle_rooms')
+    .update({
+      status: 'finished',
+      finished_at: now,
+      ranked_results: rankedResults,
+    })
+    .eq('id', normalizedRoomId)
+    .neq('status', 'finished')
+    .select('id');
+  assertNoError(claimErr, 'Lỗi cập nhật trạng thái kết thúc phòng đấu');
+
+  if (!claimedRows || claimedRows.length === 0) {
+    const latestRoom = await fetchBattleRoomById(client, roomId);
+    return { room: latestRoom, didFinish: false };
+  }
+
+  room.status = 'finished';
+  room.finishedAt = now;
+  room.rankedResults = rankedResults;
+
+  // Grant break reward to Top X (exactly once after atomic claim)
   const rewardedIds = room.rankedResults
     .filter((r) => r.rewardedBreakMinutes > 0)
     .map((r) => r.studentId);
@@ -4003,7 +4054,6 @@ export async function finishBattleRoomOnSupabase(
       })
     );
 
-    const rewardNowMs = Date.now();
     const nextBreakRows: StudentBreakState[] = [];
     for (const r of room.rankedResults) {
       if (r.rewardedBreakMinutes <= 0) continue;
@@ -4026,23 +4076,22 @@ export async function finishBattleRoomOnSupabase(
     }
   }
 
+  const topWinner = room.rankedResults[0];
+  const finishMessage = options?.allCompleted
+    ? `Tất cả học sinh đã hoàn thành!${topWinner ? ` Hạng 1: ${topWinner.studentName} (${topWinner.score} điểm).` : ''} Đã lưu kết quả và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`
+    : options?.autoExpired
+      ? `Hết giờ thi đấu. Hệ thống đã tự động kết thúc, lưu kết quả và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`
+      : `Giáo viên đã kết thúc trận đấu. Trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`;
+
   const finishEvent: BattleEvent = {
     id: makeUuid(),
     roomId: room.id,
     type: 'finish',
-    message: `Giáo viên đã kết thúc trận đấu. Trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`,
+    message: finishMessage,
     createdAt: now,
   };
 
   const ops: Array<PromiseLike<{ error: { message: string } | null }>> = [
-    client
-      .from('battle_rooms')
-      .update({
-        status: room.status,
-        finished_at: room.finishedAt,
-        ranked_results: room.rankedResults,
-      })
-      .eq('id', ensureSupabaseUuid(room.id)),
     client.from('battle_events').insert(mapBattleEventToRow(finishEvent)),
   ];
   if (room.participants.length > 0) {
@@ -4062,6 +4111,15 @@ export async function finishBattleRoomOnSupabase(
   await persistBattleRoomSubmissionsOnSupabase(client, room, now);
 
   room.events.unshift(finishEvent);
+  return { room, didFinish: true };
+}
+
+export async function finishBattleRoomOnSupabase(
+  client: SupabaseClient,
+  roomId: string,
+  options?: { autoExpired?: boolean; allCompleted?: boolean; nowMs?: number }
+): Promise<BattleRoomState> {
+  const { room } = await finishBattleRoomInternalOnSupabase(client, roomId, options);
   return room;
 }
 
@@ -4124,6 +4182,8 @@ export async function resetBattleRoomOnSupabase(
     p.defensesUsed = 0;
     p.attacksBlocked = 0;
     p.activeDebuffs = [];
+    p.currentPairCount = 0;
+    p.currentPairElapsedSeconds = 0;
   }
 
   const resetEvent: BattleEvent = {
@@ -4160,9 +4220,15 @@ export async function resetBattleRoomOnSupabase(
     ops.push(
       client
         .from('battle_participants')
-        .upsert(room.participants.map(mapBattleParticipantToRow), {
-          onConflict: 'room_id,student_id',
-        })
+        .upsert(
+          room.participants.map((p) => ({
+            ...mapBattleParticipantToRow(p),
+            answers: {},
+          })),
+          {
+            onConflict: 'room_id,student_id',
+          }
+        )
     );
   }
   const results = await Promise.all(ops);

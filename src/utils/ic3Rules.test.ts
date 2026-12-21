@@ -62,6 +62,7 @@ import {
   filterUnreferencedStoragePaths,
   findBlockingLobbyBattleRoom,
   findExpiredBattleRoomIds,
+  findPlayingExpiredBattleRoomIds,
   findInactiveTaskPartError,
   findNewlyArrivedSubmissions,
   formatBattleTimeLimitMinutes,
@@ -109,6 +110,7 @@ import {
   groupBattleSubmissionHistory,
   gradeQuestion,
   isBattleRoomExpiredForCleanup,
+  isBattleRoomPlayingExpired,
   isBattleSubmission,
   isBattleTaskId,
   isIC3ModuleEnabled,
@@ -6473,17 +6475,25 @@ test('isBattleRoomExpiredForCleanup and findExpiredBattleRoomIds clean up expire
   assert.equal(BATTLE_LOBBY_IDLE_CLEANUP_MS, 24 * 60 * 60 * 1000);
   assert.equal(BATTLE_FINISHED_CLEANUP_GRACE_MS, 24 * 60 * 60 * 1000);
 
+  // Playing rooms that ran out of time are auto-finished (keep podium 1 day), NOT deleted immediately
+  assert.equal(isBattleRoomPlayingExpired(rooms[0], now), false);
+  assert.equal(isBattleRoomPlayingExpired(rooms[1], now), true);
+  assert.equal(isBattleRoomPlayingExpired(rooms[2], now), true);
+  assert.equal(isBattleRoomPlayingExpired(rooms[3], now), false);
+  assert.deepEqual(findPlayingExpiredBattleRoomIds(rooms, now), [
+    'playing_expired_by_endsAt',
+    'playing_expired_by_startedAt',
+  ]);
+
   assert.equal(isBattleRoomExpiredForCleanup(rooms[0], now), false);
-  assert.equal(isBattleRoomExpiredForCleanup(rooms[1], now), true);
-  assert.equal(isBattleRoomExpiredForCleanup(rooms[2], now), true);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[1], now), false);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[2], now), false);
   assert.equal(isBattleRoomExpiredForCleanup(rooms[3], now), false);
   assert.equal(isBattleRoomExpiredForCleanup(rooms[4], now), true);
   assert.equal(isBattleRoomExpiredForCleanup(rooms[5], now), false);
   assert.equal(isBattleRoomExpiredForCleanup(rooms[6], now), true);
 
   assert.deepEqual(findExpiredBattleRoomIds(rooms, now), [
-    'playing_expired_by_endsAt',
-    'playing_expired_by_startedAt',
     'finished_old',
     'lobby_stale',
   ]);

@@ -960,11 +960,48 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     'Start event message should display battle time limit in minutes'
   );
 
-  const simStep = await apiFetch<{ events: Array<{ id: string }> }>(
+  const simStep = await apiFetch<{
+    status: string;
+    events: Array<{ id: string; message: string }>;
+    participants: Array<{ finished: boolean }>;
+  }>(
     `/api/battle-rooms/${createRoom.data.id}/simulate-step`,
     { method: 'POST', token: masterToken }
   );
   assert.equal(simStep.status, 200);
+  const simAutoFinished =
+    simStep.data.participants.length > 0 &&
+    simStep.data.participants.every((p) => p.finished);
+  if (simAutoFinished) {
+    assert.equal(simStep.data.status, 'finished');
+    const bootAfterSimFinish = await apiFetch<AdminDatabase>('/api/bootstrap', {
+      token: masterToken,
+    });
+    assert.equal(
+      bootAfterSimFinish.data.submissions.filter(
+        (s) => s.taskId === `battle:${createRoom.data.id}`
+      ).length,
+      1
+    );
+    const rewardedBreak = bootAfterSimFinish.data.breakStates.find(
+      (b) => b.studentId === firstStudent.id
+    );
+    assert.ok(rewardedBreak?.expiredAt);
+    // Calling finish again after sim auto-finish must be idempotent (no double break reward)
+    const doubleFinishRes = await apiFetch(`/api/battle-rooms/${createRoom.data.id}/finish`, {
+      method: 'POST',
+      token: masterToken,
+    });
+    assert.equal(doubleFinishRes.status, 200);
+    const bootAfterDouble = await apiFetch<AdminDatabase>('/api/bootstrap', {
+      token: masterToken,
+    });
+    assert.equal(
+      bootAfterDouble.data.breakStates.find((b) => b.studentId === firstStudent.id)
+        ?.expiredAt,
+      rewardedBreak?.expiredAt
+    );
+  }
 
   const finishRoom = await apiFetch<{
     status: string;
@@ -1122,19 +1159,28 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
   const cleanupRes = await apiFetch<{
     deletedCount: number;
     deletedIds: string[];
+    autoFinishedCount?: number;
+    autoFinishedIds?: string[];
   }>('/api/battle-rooms/cleanup', {
     method: 'POST',
     token: masterToken,
   });
   assert.equal(cleanupRes.status, 200);
-  assert(cleanupRes.data.deletedCount >= 2);
+  // Stale lobby deleted; expired playing room is auto-finished (NOT deleted immediately)
+  assert(cleanupRes.data.deletedCount >= 1);
   assert.equal(cleanupRes.data.deletedCount, cleanupRes.data.deletedIds.length);
-  assert(cleanupRes.data.deletedIds.includes(expiredRoomId));
   assert(cleanupRes.data.deletedIds.includes(staleLobbyId));
+  assert(!cleanupRes.data.deletedIds.includes(expiredRoomId));
   assert(!cleanupRes.data.deletedIds.includes(recentIdleLobbyId));
   assert(!cleanupRes.data.deletedIds.includes(createRoom.data.id));
+  assert((cleanupRes.data.autoFinishedIds ?? []).includes(expiredRoomId));
 
-  // Expired battle room's result must be saved into submissions before deletion
+  const autoFinishedRoom = db.battleRooms.find((r) => r.id === expiredRoomId);
+  assert.equal(autoFinishedRoom?.status, 'finished');
+  assert(Array.isArray(autoFinishedRoom?.rankedResults));
+  assert.equal(autoFinishedRoom?.rankedResults?.[0]?.rewardedBreakMinutes, 10);
+
+  // Expired battle room's result must be saved into submissions on auto-finish
   const preservedExpiredBattleSubs = db.submissions.filter(
     (s) => s.taskId === `battle:${expiredRoomId}`
   );
@@ -1144,6 +1190,60 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     (preservedExpiredBattleSubs[0].answersSnapshot as { standardBank?: unknown }).standardBank,
     { level: 'LV1', category: 'OT', contentCode: 'OT1' }
   );
+
+  // Calling finish again on an already-finished room must NOT stack break rewards twice
+  const breakAfterAutoFinish = db.breakStates.find(
+    (b) => b.studentId === firstStudent.id
+  )?.expiredAt;
+  assert.ok(breakAfterAutoFinish);
+  const eventsCountBefore = autoFinishedRoom?.events.length ?? 0;
+  const secondFinishRes = await apiFetch(`/api/battle-rooms/${expiredRoomId}/finish`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(secondFinishRes.status, 200);
+  const breakAfterDoubleFinish = db.breakStates.find(
+    (b) => b.studentId === firstStudent.id
+  )?.expiredAt;
+  assert.equal(breakAfterDoubleFinish, breakAfterAutoFinish);
+  assert.equal(autoFinishedRoom?.events.length, eventsCountBefore);
+
+  // Reset must clear leftover pair progress fields on participants
+  const targetResetRoom = db.battleRooms.find((r) => r.id === expiredRoomId);
+  if (targetResetRoom?.participants[0]) {
+    targetResetRoom.participants[0].currentPairCount = 2;
+    targetResetRoom.participants[0].currentPairElapsedSeconds = 11;
+  }
+  const resetAfterFinishRes = await apiFetch<{
+    participants: Array<{ currentPairCount: number; currentPairElapsedSeconds: number }>;
+  }>(`/api/battle-rooms/${expiredRoomId}/reset`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  // Clear any other blocking lobby room in the test class so reset runs cleanly
+  if (resetAfterFinishRes.status === 409) {
+    db.battleRooms = db.battleRooms.filter(
+      (r) =>
+        !(
+          r.classId === firstClass.id &&
+          r.status === 'lobby' &&
+          r.id !== expiredRoomId
+        )
+    );
+    const retryReset = await apiFetch<{
+      participants: Array<{ currentPairCount: number; currentPairElapsedSeconds: number }>;
+    }>(`/api/battle-rooms/${expiredRoomId}/reset`, {
+      method: 'POST',
+      token: masterToken,
+    });
+    assert.equal(retryReset.status, 200);
+    assert.equal(retryReset.data.participants[0].currentPairCount, 0);
+    assert.equal(retryReset.data.participants[0].currentPairElapsedSeconds, 0);
+  } else {
+    assert.equal(resetAfterFinishRes.status, 200);
+    assert.equal(resetAfterFinishRes.data.participants[0].currentPairCount, 0);
+    assert.equal(resetAfterFinishRes.data.participants[0].currentPairElapsedSeconds, 0);
+  }
 });
 
 test('battle room creation blocks duplicate lobby room in same class, allows creating when playing, and guards reset', async () => {
