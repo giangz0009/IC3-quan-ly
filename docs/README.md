@@ -4,7 +4,7 @@
 > 1. **AI không cần xem lại lịch sử chat cũ:** Mọi ngữ cảnh về kiến trúc, nghiệp vụ, CSDL 17 bảng, API, giao diện và hợp đồng với App Học sinh đều được lưu chuẩn hóa trong `/docs/`. Bất cứ khi nào chưa rõ về một phần của hệ thống, **chỉ cần đọc lại `/docs/`** (`README.md`, `00-kien-truc-va-du-lieu.md`, `types-ic3.md`, `App.md`, `server-app.md` và `features/01..08.md`).
 > 2. **Bắt buộc cập nhật `/docs/` sau mọi thay đổi:** Sau mỗi lần thêm/sửa/xóa tính năng, điều chỉnh giao diện, đổi endpoint, đổi lược đồ SQL hay cấu hình, **phải cập nhật lại ngay các file liên quan trong `/docs/`** trước khi kết thúc công việc, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-18
+**Cập nhật lần cuối:** 2026-12-20
 
 ---
 
@@ -108,7 +108,7 @@ npm run build
     │   ├── supabaseMappers.test.ts    # Unit tests mapper 17 bảng & UUID xác định
     │   └── supabaseClient.ts          # Cấu hình trình duyệt, createBrowserSupabaseClient (Realtime), pub/sub loading Modal & thông báo đổi config
     └── components/
-        ├── AuthScreen.tsx             # Màn hình đăng nhập giáo viên & 3 nút truy cập nhanh tài khoản mẫu (LV1 / LV2 / Master)
+        ├── AuthScreen.tsx             # Màn hình đăng nhập giáo viên (email / mật khẩu) & nút đổi giao diện Sáng/Tối
         ├── TableSkeleton.tsx          # Hệ thống Skeleton Loading (TableSkeletonRows, TableSkeletonCard, CardGridSkeleton, ListSkeleton)
         ├── ToastContainer.tsx         # Hệ thống thông báo Toast nổi góc dưới bên phải (Success / Warning / Error / Info)
         ├── OverviewView.tsx           # Tab Tổng quan (KPI + tiến độ lớp + lượt nộp gần nhất, cập nhật realtime)
@@ -151,6 +151,29 @@ npm run build
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-21 (Bật đồng bộ Realtime cho 4 bảng Thi đấu — mục 3):**
+  - Cập nhật Section 8 trong `SUPABASE_SCHEMA_SQL` (`src/data/seedData.ts`) bật `REPLICA IDENTITY FULL` và đăng ký thêm 4 bảng (`class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`) vào `supabase_realtime`.
+  - Mở rộng `/api/live-activity` trả `battleConfigs` + `battleRooms` riêng cho `master`, phát SSE `event: battle` ở chế độ Local DB (`server/app.ts`), bổ sung `mergeLiveActivityIntoDatabase()` (`ic3Rules.ts`), đăng ký listener trong `src/App.tsx` và bảo vệ bản nháp khi đang mở Modal chỉnh sửa cấu hình Thi đấu (`BattleControlView.tsx`).
+- **2026-12-20 (Hủy phòng chờ, hộp thoại xác nhận Reset & chống ghi đè lịch sử khi dùng lại phòng đã kết thúc):**
+  - Bổ sung `DELETE /api/battle-rooms/:roomId` (chỉ xóa được phòng `lobby`, chặn `409` nếu phòng đang đấu/đã xong), nút **Hủy phòng chờ** + hộp thoại xác nhận trong `BattleControlView.tsx`.
+  - Bổ sung hộp thoại xác nhận **Reset** cảnh báo theo trạng thái (`lobby` / `playing` / `finished`) và cơ chế `matchRound` (`getNextBattleMatchRoundOnReset()`, `buildBattleTaskId()`) để lượt đấu mới sau khi Reset phòng `finished` không ghi đè lịch sử lượt trước.
+- **2026-12-20 (Đặt tự xóa phòng không dùng là 1 ngày & hiển thị Lịch sử Kết quả ngay trong tab Thi đấu Realtime):**
+  - Tăng thời hạn tự xóa phòng `lobby` bỏ trống và phòng `finished` lên **`1 ngày (24 giờ)`** (`BATTLE_LOBBY_IDLE_CLEANUP_MS`, `BATTLE_FINISHED_CLEANUP_GRACE_MS`).
+  - Bổ sung `groupBattleSubmissionHistory()` và khối **Lịch sử Kết quả Thi đấu** (thu gọn/mở rộng, mặc định mở trận mới nhất) ngay trong `BattleControlView.tsx`, đọc trực tiếp từ `student_task_submissions`.
+- **2026-12-20 (Chặn tạo trùng phòng chờ chưa bắt đầu & cho phép mở thêm phòng khi phòng cũ đang thi đấu):**
+  - Bổ sung `findBlockingLobbyBattleRoom()` (`ic3Rules.ts`), trả `409 Conflict` ở `POST /api/battle-rooms` và `reset` (Local & Supabase) khi cùng lớp đang có phòng `lobby` chưa bắt đầu; vẫn cho tạo thêm khi phòng cũ đang `playing` hoặc `finished`.
+  - Cập nhật `BattleControlView.tsx` khóa nút **Tạo Phòng mới** / **Reset** kèm ghi chú khi có phòng chờ, tự chọn phòng vừa tạo và hiển thị thanh chuyển đổi **Phòng trong lớp** khi lớp có từ 2 phòng trở lên.
+- **2026-12-20 (Thống nhất Thi đấu Realtime dùng chế độ `Thi thử`, lưu chung vào Chi tiết Lịch sử Nộp bài & tính `Điểm & Xếp loại` với Bộ đề chuẩn):**
+  - Ánh xạ thêm cột sẵn có `answers_snapshot` (`BattleSubmissionSnapshot`) trên `student_task_submissions` (không cần migration SQL); tự động lưu kết quả thi đấu (chống trùng lặp theo `roomId + studentId`) khi kết thúc trận và **trước khi** tự xóa phòng `playing`/`finished` hết hạn.
+  - Gắn nhãn **`Thi đấu · Thi thử`** (kèm hạng `#X`) trong **Chi tiết Lịch sử Nộp bài** (`ClassTasksView.tsx`); các trận dùng **Bộ đề chuẩn** (từng mã chuyên đề, trừ `TỔNG HỢP`) tự động được tính vào **Quản lý điểm & Xếp loại** (`extractBattleExamTasksForGradebook()`).
+- **2026-12-20 (Nâng cấp Thi đấu Realtime: Bộ đề chuẩn, đơn vị phút, bỏ tự nạp 3 HS & tự động xóa phòng hết hạn):**
+  - Bổ sung 2 lựa chọn nguồn câu hỏi trong Modal cấu hình Thi đấu (`BattleControlView.tsx`): **`1. Bộ đề chuẩn`** (từ Ngân hàng câu hỏi đang active) và **`2. Bộ đề GV tự tạo`**.
+  - Chuyển **Thời gian trận** trên giao diện và nhật ký sự kiện sang đơn vị **phút** (giữ nguyên cột `time_limit_seconds` trong CSDL).
+  - Gỡ bỏ đoạn mã mẫu tự nạp 3 học sinh đầu lớp khi tạo phòng mới (`server/app.ts` & `server/supabaseStore.ts`) để phòng mới luôn bắt đầu rỗng.
+  - Bổ sung cơ chế tự động xóa phòng đã dùng xong / hết hạn (`POST /api/battle-rooms/cleanup`, chạy kèm `GET /api/bootstrap`, `POST /api/battle-rooms`, quét nền 60s trong `server.ts`, và đồng hồ đếm ngược tự dọn khi về `0:00` trên `BattleControlView.tsx`).
+- **2026-12-20 (Ẩn tài khoản truy cập nhanh & đồng bộ bộ lọc Trường › Lớp):**
+  - Gỡ bỏ khối 3 nút **Truy cập nhanh 3 nhóm phân quyền mẫu** và hàm `quickLogin` trong `src/components/AuthScreen.tsx`.
+  - Đồng bộ bộ chọn phân cấp **`Trường › Lớp`** cho `src/components/BattleControlView.tsx` (`#battle-school-select` › `#battle-class-select`) và `src/components/ReportsView.tsx` (`#report-school-select` › `#report-class-select`) giống `ClassTasksView.tsx`.
 - **2026-12-18 (Thêm và đặt mặc định tùy chọn sắp xếp `Thứ tự ban đầu` trong Quản lý điểm & Xếp loại):**
   - Bổ sung `GradebookSortBy` (`'original'`) làm mặc định trong `src/utils/ic3Rules.ts` (`buildClassStudentGradebookReport()`) và đặt `<option value="original">Thứ tự ban đầu</option>` làm giá trị mặc định cho `#exam-sort-select` (kể cả khi bấm đặt lại bộ lọc) trong `src/components/ClassTasksView.tsx`, giữ nguyên chính xác thứ tự danh sách học sinh như lúc nhập (kể cả khi copy dọc sang Excel).
   - Bảo toàn thứ tự nhập hàng loạt bằng timestamp `createdAt` tăng dần từng mili-giây (`server/supabaseStore.ts`, `server/app.ts`) và bổ sung `order('student_code')` làm tie-breaker khi đọc `students` từ Supabase.

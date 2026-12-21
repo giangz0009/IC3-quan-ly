@@ -38,8 +38,8 @@ Mọi thao tác dữ liệu đều **ưu tiên đọc/ghi trực tiếp 17 bản
 - **`POST /api/auth/logout`:** Thu hồi token hiện tại và gửi header xóa cookie `ic3_admin_session`.
 - **`GET /api/bootstrap` (`requireAuth`):** Trả toàn bộ `AdminDatabase` kèm `serverNow`, chuẩn hóa `breakStates` theo mốc `expiredAt` (`resolveBreakStateAtTime()`), ẩn `teachers` với `teacher_lv1` và loại bỏ `password` ở mọi vai trò.
 - **`GET /api/supabase/realtime-config` (`requireAuth`):** Trả `{ configured, url, anonKey }` an toàn để trình duyệt đăng ký kênh `supabase_realtime` ngay cả khi cấu hình chỉ đặt ở biến môi trường Vercel/server.
-- **`GET /api/live-activity` (`requireAuth`):** Trả nhẹ `{ serverNow, submissions, breakStates }` (đã chuẩn hóa `breakStates` theo `serverNow`) phục vụ cập nhật Realtime phía Admin khi học sinh làm xong bài tập.
-- **`GET /api/live-events` (`requireAuth`):** Kết nối SSE đẩy sự kiện `activity` trong chế độ Local DB (`keepalive` ping mỗi 25s).
+- **`GET /api/live-activity` (`requireAuth`):** Trả nhẹ `{ serverNow, submissions, breakStates }` (kèm `battleConfigs`, `battleRooms` **chỉ với tài khoản `master`**; đã chuẩn hóa `breakStates` theo `serverNow`) phục vụ cập nhật Realtime phía Admin khi học sinh nộp bài hoặc tham gia/trả lời thi đấu.
+- **`GET /api/live-events` (`requireAuth`):** Kết nối SSE đẩy sự kiện `activity` (bài nộp / kết thúc trận) và `battle` (cấu hình, tạo/hủy/tham gia/bắt đầu/mô phỏng/reset phòng thi đấu) trong chế độ Local DB (`keepalive` ping mỗi 25s).
 
 ---
 
@@ -49,8 +49,8 @@ Mọi thao tác dữ liệu đều **ưu tiên đọc/ghi trực tiếp 17 bản
 - `GET /api/health` *(Public)* — trạng thái server, `persistence: 'supabase' | 'local'`, `supabaseConfigured`, `envConfigured`.
 - `GET /api/bootstrap` *(Auth)* — nạp dữ liệu khởi tạo toàn hệ thống kèm `serverNow`.
 - `GET /api/supabase/realtime-config` *(Auth)* — cấu hình URL/AnonKey cho kênh Supabase Realtime của trình duyệt.
-- `GET /api/live-activity` *(Auth)* — snapshot nhẹ `serverNow`, `submissions`, `breakStates`.
-- `GET /api/live-events` *(Auth)* — SSE stream phát tín hiệu cập nhật live ở chế độ Local DB.
+- `GET /api/live-activity` *(Auth)* — snapshot nhẹ `serverNow`, `submissions`, `breakStates` (và `battleConfigs`, `battleRooms` riêng cho `master`).
+- `GET /api/live-events` *(Auth)* — SSE stream phát tín hiệu `activity` / `battle` ở chế độ Local DB.
 - `POST /api/supabase/test` *(Master)* — kiểm tra kết nối & đếm số dòng 15 bảng cốt lõi.
 - `POST /api/supabase/sample` *(Master)* — đọc thử 8 câu hỏi & phần kiến thức từ Supabase.
 - `POST /api/supabase/seed` *(Master)* — đồng bộ toàn bộ CSDL (hoặc `useSeedSample: true`) lên 17 bảng Supabase.
@@ -85,7 +85,7 @@ Mọi thao tác dữ liệu đều **ưu tiên đọc/ghi trực tiếp 17 bản
   - `PUT /api/class-tasks/:classId` *(`teacher_lv2`, `master`)* — kiểm tra active-only (`findInactiveTaskPartError()`), `minScore >= 0`, cập nhật `class_task_configs` + `class_tasks`, **giữ nguyên lịch sử `student_task_submissions` khi xóa nhiệm vụ** (lưu snapshot `task_title`).
   - `POST /api/submissions` *(`teacher_lv2`, `master`)* — tự tính điểm `correctCount * 10`, ghi `completedAt` theo giờ máy chủ, mở khóa `student_break_states` 1 lần (`expiredAt`), phát `broadcastLocalLiveEvent`.
   - `DELETE /api/submissions/:id`, `POST /api/submissions/batch-delete` *(`teacher_lv2`, `master`)* — xóa 1 hoặc nhiều lượt nộp bài trong lịch sử và phát `broadcastLocalLiveEvent`.
-- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId`, `POST /api/battle-rooms`, `join`, `start`, `simulate-step`, `finish`, `reset` *(chỉ `master`)*.
+- **Thi đấu Realtime:** `PUT /api/battle-configs/:classId` *(cập nhật luôn phòng `lobby` đang mở và giữ nguyên `configSnapshot.matchRound` nếu phòng được Reset từ trận `finished`)*, `POST /api/battle-rooms/cleanup`, `POST /api/battle-rooms` *(tạo phòng `lobby` rỗng, không tự nạp 3 HS mẫu; trả `409` nếu lớp đang có phòng `lobby` chưa bắt đầu, nhưng cho tạo thêm khi phòng cũ đang `playing`/`finished`)*, `DELETE /api/battle-rooms/:roomId` *(hủy phòng chờ `lobby` chưa bắt đầu, trả `409` nếu phòng không ở `lobby`; chỉ `master`)*, `join`, `start` *(ghi sự kiện theo phút)*, `simulate-step`, `finish` *(lưu kết quả chế độ `Thi thử` vào `student_task_submissions` kèm `answers_snapshot`)*, `reset` *(trả `409` nếu lớp đang có phòng `lobby` khác; tự tăng `configSnapshot.matchRound` khi Reset từ `finished` để không ghi đè lịch sử trận cũ; chỉ `master`)*. `GET /api/bootstrap` và `POST /api/battle-rooms` tự động lưu kết quả (nếu có thí sinh) rồi mới dọn các phòng đã hết hạn/quá thời gian chờ (và `server.ts` quét nền mỗi 60 giây).
 
 ---
 

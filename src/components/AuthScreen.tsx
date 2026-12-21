@@ -45,25 +45,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }
 
-  async function quickLogin(presetEmail: string, presetPassword: string) {
-    setEmail(presetEmail);
-    setPassword(presetPassword);
-    setError(null);
-    setLoading(true);
-    try {
-      const { teacher, authSource } = await api.login(
-        presetEmail,
-        presetPassword,
-        getSavedSupabaseSettings()
-      );
-      onAuthenticated(teacher, authSource);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <div className="h-dvh overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="shrink-0 max-w-6xl w-full mx-auto flex items-center justify-between px-6 pt-6 pb-2">
@@ -198,68 +179,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   : 'Xác thực qua máy chủ nội bộ (tự động đồng bộ Supabase khi đã cấu hình).'}
               </p>
             </form>
-
-            <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Truy cập nhanh 3 nhóm phân quyền mẫu:
-              </p>
-              <div className="grid grid-cols-1 gap-2">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => quickLogin('admin@ic3master.edu.vn', 'admin123')}
-                  className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Giáo viên Master (LV3)
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Có mọi quyền trên toàn hệ thống (gồm quản trị Giáo viên)
-                    </div>
-                  </div>
-                  <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0">
-                    Master
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => quickLogin('chuyenmon.lv2@ic3master.edu.vn', 'teacher123')}
-                  className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      GV Chuyên môn (LV2)
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Toàn quyền học vụ (Trường, Đề, Bài tập) · Chỉ xem Giáo viên
-                    </div>
-                  </div>
-                  <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
-                    LV2
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => quickLogin('giangday.lv1@ic3master.edu.vn', 'teacher123')}
-                  className="text-left px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer flex items-center justify-between gap-2"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      GV Giảng dạy (LV1)
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Chỉ xem Trường/Lớp/HS, Ngân hàng đề, Bài tập & Báo cáo
-                    </div>
-                  </div>
-                  <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400 shrink-0">
-                    LV1
-                  </span>
-                </button>
-              </div>
-            </div>
           </div>
         </div>
         </div>

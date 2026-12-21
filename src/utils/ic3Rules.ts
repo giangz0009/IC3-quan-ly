@@ -6,6 +6,9 @@ import {
   type AdminTaskStatRecord,
   type BattleParticipant,
   type BattleRankedResult,
+  type BattleRoomState,
+  type BattleSubmissionSnapshot,
+  type ClassBattleConfig,
   type ClassTaskItem,
   type HotspotTarget,
   type IC3Level,
@@ -8387,6 +8390,16 @@ export function buildClassStudentGradebookReport(params: {
     params.classGrade
   );
 
+  const battleExamTasks = extractBattleExamTasksForGradebook(
+    params.classId,
+    params.submissions,
+    params.tasks
+  );
+  const effectiveTasks =
+    battleExamTasks.length > 0
+      ? [...params.tasks, ...battleExamTasks]
+      : params.tasks;
+
   const partOptions = getClassPrimaryActivePartColumns({
     classGrade: params.classGrade,
     primaryLevels,
@@ -8394,7 +8407,7 @@ export function buildClassStudentGradebookReport(params: {
     knowledgeCategories: params.knowledgeCategories,
     knowledgeParts: params.knowledgeParts,
     questions: params.questions,
-    tasks: params.tasks,
+    tasks: effectiveTasks,
     maxRecentTasksPerPart: params.maxRecentTasksPerPart,
   });
 
@@ -9601,4 +9614,651 @@ export function mapGroqErrorToVietnameseMessage(
   };
 }
 
+export const BATTLE_LOBBY_IDLE_CLEANUP_MS = 24 * 60 * 60 * 1000;
+export const BATTLE_FINISHED_CLEANUP_GRACE_MS = 24 * 60 * 60 * 1000;
 
+export function secondsToBattleMinutes(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 5;
+  return Math.max(1, Math.round(seconds / 60));
+}
+
+export function battleMinutesToSeconds(minutes: number): number {
+  if (!Number.isFinite(minutes) || minutes <= 0) return 60;
+  return Math.max(60, Math.round(minutes) * 60);
+}
+
+export function formatBattleTimeLimitMinutes(seconds: number): string {
+  const safeSeconds = Math.max(0, Math.round(Number(seconds) || 0));
+  if (safeSeconds === 0) return '0 phút';
+  const mins = Math.floor(safeSeconds / 60);
+  const secs = safeSeconds % 60;
+  if (mins === 0) return `${secs} giây`;
+  if (secs === 0) return `${mins} phút`;
+  return `${mins} phút ${secs} giây`;
+}
+
+export function buildBattleStandardBankLabel(
+  level: string,
+  category: string,
+  contentCode: string
+): string {
+  const cleanLevel = level.trim().toUpperCase();
+  const cleanCategory = category.trim().toUpperCase();
+  const cleanCode = contentCode.trim().toUpperCase();
+  return `Bộ đề chuẩn · ${cleanLevel} › ${cleanCategory} › ${cleanCode}`;
+}
+
+export function parseBattleStandardBankLabel(
+  questionSetName: string
+): { level: string; category: string; contentCode: string } | null {
+  const match = /^Bộ đề chuẩn\s*·\s*([^›]+?)\s*›\s*([^›]+?)\s*›\s*(.+)$/i.exec(
+    (questionSetName || '').trim()
+  );
+  if (!match) return null;
+  const level = match[1].trim().toUpperCase();
+  const category = match[2].trim().toUpperCase();
+  const contentCode = match[3].trim().toUpperCase();
+  if (!level || !category || !contentCode) return null;
+  return { level, category, contentCode };
+}
+
+export interface BattleRoomCleanupCandidate {
+  id: string;
+  status: 'lobby' | 'playing' | 'finished';
+  endsAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt?: string;
+  configSnapshot?: {
+    timeLimitSeconds?: number;
+  };
+}
+
+/**
+ * Xác định phòng thi đấu đã dùng xong / hết thời gian để máy chủ tự động dọn dẹp:
+ * - Phòng `playing`: đã quá `endsAt` (hoặc `startedAt + timeLimitSeconds`).
+ * - Phòng `finished`: đã kết thúc quá `finishedGraceMs` (mặc định 1 ngày / 24 giờ).
+ * - Phòng `lobby`: mở chờ nhưng không bắt đầu quá `lobbyIdleMs` (mặc định 1 ngày / 24 giờ).
+ */
+export function isBattleRoomExpiredForCleanup(
+  room: BattleRoomCleanupCandidate,
+  nowMs: number = Date.now(),
+  options?: {
+    lobbyIdleMs?: number;
+    finishedGraceMs?: number;
+  }
+): boolean {
+  const lobbyIdleMs = options?.lobbyIdleMs ?? BATTLE_LOBBY_IDLE_CLEANUP_MS;
+  const finishedGraceMs =
+    options?.finishedGraceMs ?? BATTLE_FINISHED_CLEANUP_GRACE_MS;
+
+  if (room.status === 'playing') {
+    const endsMs = room.endsAt ? Date.parse(room.endsAt) : Number.NaN;
+    if (!Number.isNaN(endsMs)) {
+      return nowMs >= endsMs;
+    }
+    const startedMs = room.startedAt ? Date.parse(room.startedAt) : Number.NaN;
+    const limitMs =
+      Math.max(30, Number(room.configSnapshot?.timeLimitSeconds ?? 300)) * 1000;
+    if (!Number.isNaN(startedMs)) {
+      return nowMs >= startedMs + limitMs;
+    }
+    return false;
+  }
+
+  if (room.status === 'finished') {
+    const finishedMs = room.finishedAt ? Date.parse(room.finishedAt) : Number.NaN;
+    if (!Number.isNaN(finishedMs)) {
+      return nowMs >= finishedMs + finishedGraceMs;
+    }
+    return false;
+  }
+
+  if (room.status === 'lobby') {
+    const createdMs = room.createdAt ? Date.parse(room.createdAt) : Number.NaN;
+    if (!Number.isNaN(createdMs)) {
+      return nowMs >= createdMs + lobbyIdleMs;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+export function findExpiredBattleRoomIds(
+  rooms: BattleRoomCleanupCandidate[],
+  nowMs: number = Date.now(),
+  options?: {
+    lobbyIdleMs?: number;
+    finishedGraceMs?: number;
+  }
+): string[] {
+  return rooms
+    .filter((room) => isBattleRoomExpiredForCleanup(room, nowMs, options))
+    .map((room) => room.id);
+}
+
+/**
+ * Tìm phòng thi đấu đang mở nhưng vẫn ở trạng thái chờ (`lobby`) trong cùng một lớp.
+ * Quy tắc:
+ * - Nếu lớp đã có phòng `lobby` chưa bắt đầu → không cho tạo thêm hoặc đặt lại phòng khác về `lobby`.
+ * - Nếu phòng hiện tại đang `playing` (đang thi đấu) hoặc `finished` → vẫn cho tạo thêm phòng mới.
+ */
+export function findBlockingLobbyBattleRoom<
+  T extends { id: string; classId: string; status: string }
+>(rooms: T[], classId: string, excludeRoomId?: string): T | null {
+  if (!classId) return null;
+  return (
+    rooms.find(
+      (room) =>
+        room.classId === classId &&
+        room.status === 'lobby' &&
+        room.id !== excludeRoomId
+    ) ?? null
+  );
+}
+
+export const BATTLE_SUBMISSION_TASK_PREFIX = 'battle:';
+
+export function isBattleTaskId(taskId?: string | null): boolean {
+  return typeof taskId === 'string' && taskId.startsWith(BATTLE_SUBMISSION_TASK_PREFIX);
+}
+
+export function getBattleMatchRound(
+  configSnapshot?: { matchRound?: number | null } | null
+): number {
+  const n = Number(configSnapshot?.matchRound ?? 1);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.floor(n);
+}
+
+/**
+ * Khi bấm Reset trên phòng đã `finished`, tăng `matchRound` để lượt đấu mới
+ * lưu thành một bản ghi riêng trong `student_task_submissions`, không ghi đè trận cũ.
+ * Khi Reset phòng `playing` (chưa kết thúc), giữ nguyên `matchRound`.
+ */
+export function getNextBattleMatchRoundOnReset(
+  status: string,
+  configSnapshot?: { matchRound?: number | null } | null
+): number {
+  const current = getBattleMatchRound(configSnapshot);
+  return status === 'finished' ? current + 1 : current;
+}
+
+/**
+ * Hợp nhất cấu hình mới vào `configSnapshot` của phòng `lobby` đang mở
+ * mà vẫn giữ nguyên `matchRound` hiện tại (khi phòng được Reset từ trận đã kết thúc).
+ */
+export function mergeBattleConfigPreservingMatchRound(
+  nextConfig: ClassBattleConfig,
+  existingSnapshot?: { matchRound?: number | null } | null
+): ClassBattleConfig {
+  const existingRound = getBattleMatchRound(existingSnapshot);
+  if (existingRound > 1) {
+    return {
+      ...nextConfig,
+      matchRound: existingRound,
+    };
+  }
+  const nextRound = getBattleMatchRound(nextConfig);
+  if (nextRound > 1) {
+    return {
+      ...nextConfig,
+      matchRound: nextRound,
+    };
+  }
+  const { matchRound: _drop, ...clean } = nextConfig;
+  return clean;
+}
+
+export function buildBattleTaskId(roomId: string, matchRound: number = 1): string {
+  const round = Math.max(1, Math.floor(Number(matchRound || 1)));
+  return round > 1
+    ? `${BATTLE_SUBMISSION_TASK_PREFIX}${roomId}:r${round}`
+    : `${BATTLE_SUBMISSION_TASK_PREFIX}${roomId}`;
+}
+
+export function buildBattleSubmissionId(
+  roomId: string,
+  studentId: string,
+  matchRound: number = 1
+): string {
+  const round = Math.max(1, Math.floor(Number(matchRound || 1)));
+  return round > 1
+    ? `sub_battle_${roomId}_r${round}_${studentId}`
+    : `sub_battle_${roomId}_${studentId}`;
+}
+
+export function getBattleSubmissionSnapshot(
+  sub: Pick<AdminTaskStatRecord, 'taskId' | 'answersSnapshot'>
+): BattleSubmissionSnapshot | null {
+  const raw = sub.answersSnapshot;
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.source !== 'battle_realtime') return null;
+
+  const rawStd =
+    obj.standardBank && typeof obj.standardBank === 'object'
+      ? (obj.standardBank as Record<string, unknown>)
+      : null;
+  const standardBank =
+    rawStd &&
+    typeof rawStd.level === 'string' &&
+    typeof rawStd.category === 'string' &&
+    typeof rawStd.contentCode === 'string' &&
+    rawStd.level.trim() &&
+    rawStd.category.trim() &&
+    rawStd.contentCode.trim()
+      ? {
+          level: rawStd.level.trim().toUpperCase(),
+          category: rawStd.category.trim().toUpperCase(),
+          contentCode: rawStd.contentCode.trim().toUpperCase(),
+        }
+      : null;
+
+  const rawQuestionIds = Array.isArray(obj.questionIds)
+    ? obj.questionIds.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+    : [];
+
+  return {
+    source: 'battle_realtime',
+    quizMode: 'exam',
+    roomId:
+      typeof obj.roomId === 'string' && obj.roomId.trim()
+        ? obj.roomId.trim()
+        : isBattleTaskId(sub.taskId)
+          ? sub.taskId.slice(BATTLE_SUBMISSION_TASK_PREFIX.length)
+          : '',
+    rank:
+      typeof obj.rank === 'number' && Number.isFinite(obj.rank) && obj.rank > 0
+        ? Math.round(obj.rank)
+        : 0,
+    rewardedBreakMinutes:
+      typeof obj.rewardedBreakMinutes === 'number' &&
+      Number.isFinite(obj.rewardedBreakMinutes) &&
+      obj.rewardedBreakMinutes >= 0
+        ? Math.round(obj.rewardedBreakMinutes)
+        : 0,
+    questionSetId:
+      typeof obj.questionSetId === 'string' && obj.questionSetId.trim()
+        ? obj.questionSetId.trim()
+        : null,
+    questionSetName:
+      typeof obj.questionSetName === 'string' ? obj.questionSetName : '',
+    moduleFilter:
+      typeof obj.moduleFilter === 'string' && obj.moduleFilter.trim()
+        ? (obj.moduleFilter.trim() as 'all' | IC3Module)
+        : 'all',
+    standardBank,
+    questionIds: rawQuestionIds,
+  };
+}
+
+export function isBattleSubmission(
+  sub: Pick<AdminTaskStatRecord, 'taskId' | 'answersSnapshot'>
+): boolean {
+  return isBattleTaskId(sub.taskId) || getBattleSubmissionSnapshot(sub) !== null;
+}
+
+/**
+ * Chuyển kết quả phòng Thi đấu Realtime (chế độ Thi thử / exam) thành các bản ghi
+ * `student_task_submissions` dùng ID xác định theo (roomId, studentId) để lưu chung
+ * vào "Chi tiết Lịch sử Nộp bài" mà không bị trùng khi gọi lại lúc dọn phòng.
+ */
+export function buildBattleSubmissionRecordsForRoom(params: {
+  room: BattleRoomState;
+  schoolId: string;
+  completedAt?: string;
+}): AdminTaskStatRecord[] {
+  const { room, schoolId } = params;
+  if (!room.participants || room.participants.length === 0) return [];
+
+  const totalQuestions = Math.max(1, room.questionIds.length);
+  const completedAt =
+    params.completedAt ||
+    room.finishedAt ||
+    room.endsAt ||
+    new Date().toISOString();
+  const ranked =
+    room.rankedResults && room.rankedResults.length > 0
+      ? room.rankedResults
+      : rankBattleParticipants(
+          room.participants,
+          totalQuestions,
+          room.configSnapshot.topRewardCount,
+          room.configSnapshot.breakRewardMinutes
+        );
+
+  const standardBank = parseBattleStandardBankLabel(
+    room.configSnapshot.questionSetName
+  );
+  const dateTag = formatTaskTitleDate(completedAt);
+  const partTag = standardBank
+    ? ` (${standardBank.level}-${standardBank.contentCode})`
+    : '';
+  const matchRound = getBattleMatchRound(room.configSnapshot);
+  const taskId = buildBattleTaskId(room.id, matchRound);
+  const baseTitle = room.configSnapshot.title?.trim() || 'Đấu trường lớp';
+  const roundTag = matchRound > 1 ? ` (Lượt ${matchRound})` : '';
+  const taskTitle = `[Thi đấu] ${baseTitle}${partTag}${roundTag}${dateTag ? ` · ${dateTag}` : ''}`;
+  const minScore = suggestDefaultMinScore(totalQuestions);
+
+  return ranked.map((r) => {
+    const score = calculateIC3Score(r.correctCount, totalQuestions);
+    const snapshot: BattleSubmissionSnapshot = {
+      source: 'battle_realtime',
+      quizMode: 'exam',
+      roomId: room.id,
+      ...(matchRound > 1 ? { matchRound } : {}),
+      rank: r.rank,
+      rewardedBreakMinutes: r.rewardedBreakMinutes,
+      questionSetId: room.configSnapshot.questionSetId ?? null,
+      questionSetName: room.configSnapshot.questionSetName ?? '',
+      moduleFilter: room.configSnapshot.moduleFilter ?? 'all',
+      standardBank,
+      questionIds: room.questionIds,
+    };
+    return {
+      id: buildBattleSubmissionId(room.id, r.studentId, matchRound),
+      studentId: r.studentId,
+      studentName: r.studentName,
+      studentCode: r.studentCode,
+      schoolId,
+      classId: room.classId,
+      taskId,
+      taskTitle,
+      score,
+      correctCount: r.correctCount,
+      totalCount: totalQuestions,
+      durationSeconds: Math.max(0, Math.round(r.durationSeconds || 0)),
+      completedAt,
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore,
+      metMinScore: isPassingIC3Score(score, totalQuestions),
+      answersSnapshot: snapshot,
+    };
+  });
+}
+
+/**
+ * Tạo các nhiệm vụ "Thi thử" (exam) ảo từ kết quả Thi đấu Realtime dùng Bộ đề chuẩn
+ * (loại trừ TỔNG HỢP & bộ đề GV tự tạo) để tích hợp tự động vào bảng Điểm & Xếp loại.
+ */
+export function extractBattleExamTasksForGradebook(
+  classId: string,
+  submissions: AdminTaskStatRecord[],
+  existingTasks: ClassTaskItem[] = []
+): ClassTaskItem[] {
+  if (!classId || submissions.length === 0) return [];
+  const existingIds = new Set(existingTasks.map((t) => t.id));
+  const grouped = new Map<
+    string,
+    {
+      taskId: string;
+      title: string;
+      completedAt: string;
+      snapshot: BattleSubmissionSnapshot;
+      totalCount: number;
+    }
+  >();
+
+  for (const sub of submissions) {
+    if (sub.classId !== classId) continue;
+    if (existingIds.has(sub.taskId)) continue;
+    const snapshot = getBattleSubmissionSnapshot(sub);
+    if (!snapshot || !snapshot.standardBank) continue;
+    if (
+      isCompositeOrAggregatePartCode(
+        snapshot.standardBank.category,
+        snapshot.standardBank.contentCode
+      )
+    ) {
+      continue;
+    }
+
+    const prev = grouped.get(sub.taskId);
+    if (!prev) {
+      grouped.set(sub.taskId, {
+        taskId: sub.taskId,
+        title: sub.taskTitle || 'Thi đấu Realtime',
+        completedAt: sub.completedAt || '',
+        snapshot,
+        totalCount: Math.max(1, sub.totalCount || snapshot.questionIds.length || 1),
+      });
+    } else if (
+      sub.completedAt &&
+      (!prev.completedAt || sub.completedAt < prev.completedAt)
+    ) {
+      prev.completedAt = sub.completedAt;
+    }
+  }
+
+  if (grouped.size === 0) return [];
+
+  const maxExistingOrderIndex = existingTasks.reduce(
+    (max, t, idx) =>
+      Math.max(
+        max,
+        typeof t.orderIndex === 'number' && Number.isFinite(t.orderIndex)
+          ? t.orderIndex
+          : idx + 1
+      ),
+    0
+  );
+
+  const sortedEntries = Array.from(grouped.values()).sort((a, b) =>
+    a.completedAt.localeCompare(b.completedAt)
+  );
+
+  return sortedEntries.map((entry, idx) => {
+    const std = entry.snapshot.standardBank!;
+    const questionIds =
+      entry.snapshot.questionIds.length > 0
+        ? entry.snapshot.questionIds
+        : Array.from({ length: entry.totalCount }, (_, i) => `battle_q_${i + 1}`);
+    return {
+      id: entry.taskId,
+      classId,
+      orderIndex: maxExistingOrderIndex + idx + 1,
+      title: entry.title,
+      description: 'Kết quả từ phòng Thi đấu Realtime (Bộ đề chuẩn · Chế độ Thi thử).',
+      level: std.level,
+      category: std.category,
+      contentCode: std.contentCode,
+      moduleFilter: entry.snapshot.moduleFilter,
+      quizMode: 'exam',
+      questionIds,
+      estimatedMinutes: 5,
+      requiredAttempts: 1,
+      minScore: suggestDefaultMinScore(questionIds.length),
+    };
+  });
+}
+
+export interface BattleHistoryRow {
+  submissionId: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  rank: number;
+  correctCount: number;
+  totalCount: number;
+  score: number;
+  durationSeconds: number;
+  rewardedBreakMinutes: number;
+  metMinScore: boolean;
+  minScore: number;
+}
+
+export interface BattleHistoryEntry {
+  taskId: string;
+  roomId: string;
+  title: string;
+  completedAt: string;
+  questionSetName: string;
+  standardBank: {
+    level: string;
+    category: string;
+    contentCode: string;
+  } | null;
+  countsTowardGradebook: boolean;
+  participantCount: number;
+  rows: BattleHistoryRow[];
+}
+
+/**
+ * Gom nhóm các lượt nộp Thi đấu Realtime (lưu chung trong `student_task_submissions`)
+ * thành danh sách từng trận đấu sắp xếp mới nhất trước để hiển thị ngay trong tab Thi đấu Realtime.
+ */
+export function groupBattleSubmissionHistory(
+  classId: string,
+  submissions: AdminTaskStatRecord[],
+  students: StudentProfile[] = []
+): BattleHistoryEntry[] {
+  if (!classId || submissions.length === 0) return [];
+  const studentMap = new Map(students.map((s) => [s.id, s]));
+  const grouped = new Map<
+    string,
+    {
+      taskId: string;
+      roomId: string;
+      title: string;
+      completedAt: string;
+      questionSetName: string;
+      standardBank: BattleHistoryEntry['standardBank'];
+      rows: BattleHistoryRow[];
+    }
+  >();
+
+  for (const sub of submissions) {
+    if (sub.classId !== classId) continue;
+    if (!isBattleSubmission(sub)) continue;
+    const snap = getBattleSubmissionSnapshot(sub);
+    const st = studentMap.get(sub.studentId);
+    const displayName =
+      (st ? resolveStudentNameParts(st).fullName : resolveStudentNameParts({ fullName: sub.studentName }).fullName) ||
+      sub.studentName;
+    const displayCode = (st?.studentCode || sub.studentCode || '').trim();
+
+    const row: BattleHistoryRow = {
+      submissionId: sub.id,
+      studentId: sub.studentId,
+      studentName: displayName,
+      studentCode: displayCode,
+      rank: snap?.rank ?? 0,
+      correctCount: sub.correctCount,
+      totalCount: sub.totalCount,
+      score: sub.score,
+      durationSeconds: sub.durationSeconds,
+      rewardedBreakMinutes: snap?.rewardedBreakMinutes ?? 0,
+      metMinScore: sub.metMinScore,
+      minScore: sub.minScore,
+    };
+
+    const existing = grouped.get(sub.taskId);
+    if (!existing) {
+      grouped.set(sub.taskId, {
+        taskId: sub.taskId,
+        roomId:
+          snap?.roomId ||
+          (isBattleTaskId(sub.taskId)
+            ? sub.taskId.slice(BATTLE_SUBMISSION_TASK_PREFIX.length)
+            : sub.taskId),
+        title: sub.taskTitle || 'Thi đấu Realtime',
+        completedAt: sub.completedAt || '',
+        questionSetName: snap?.questionSetName ?? '',
+        standardBank: snap?.standardBank ?? null,
+        rows: [row],
+      });
+    } else {
+      existing.rows.push(row);
+      if (sub.completedAt && sub.completedAt > existing.completedAt) {
+        existing.completedAt = sub.completedAt;
+      }
+      if (!existing.standardBank && snap?.standardBank) {
+        existing.standardBank = snap.standardBank;
+      }
+      if (!existing.questionSetName && snap?.questionSetName) {
+        existing.questionSetName = snap.questionSetName;
+      }
+    }
+  }
+
+  return Array.from(grouped.values())
+    .map((entry) => {
+      const sortedRows = [...entry.rows]
+        .sort((a, b) => {
+          if (a.rank > 0 && b.rank > 0 && a.rank !== b.rank) {
+            return a.rank - b.rank;
+          }
+          if (b.score !== a.score) return b.score - a.score;
+          if (a.durationSeconds !== b.durationSeconds) {
+            return a.durationSeconds - b.durationSeconds;
+          }
+          return b.correctCount - a.correctCount;
+        })
+        .map((r, idx) => ({
+          ...r,
+          rank: r.rank > 0 ? r.rank : idx + 1,
+        }));
+
+      const countsTowardGradebook = Boolean(
+        entry.standardBank &&
+          !isCompositeOrAggregatePartCode(
+            entry.standardBank.category,
+            entry.standardBank.contentCode
+          )
+      );
+
+      return {
+        taskId: entry.taskId,
+        roomId: entry.roomId,
+        title: entry.title,
+        completedAt: entry.completedAt,
+        questionSetName: entry.questionSetName,
+        standardBank: entry.standardBank,
+        countsTowardGradebook,
+        participantCount: sortedRows.length,
+        rows: sortedRows,
+      };
+    })
+    .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+}
+
+export interface LiveActivitySnapshot {
+  serverNow: string;
+  submissions: AdminTaskStatRecord[];
+  breakStates: StudentBreakState[];
+  battleConfigs?: ClassBattleConfig[];
+  battleRooms?: BattleRoomState[];
+}
+
+/**
+ * Hợp nhất dữ liệu Realtime (/api/live-activity) vào state Admin mà không làm mất
+ * tham chiếu hoặc thao tác đang nhập ở các phân hệ khác.
+ * Chỉ ghi đè `battleConfigs` / `battleRooms` khi máy chủ trả về (tài khoản `master`).
+ */
+export function mergeLiveActivityIntoDatabase<
+  T extends {
+    serverNow?: string;
+    submissions: AdminTaskStatRecord[];
+    breakStates: StudentBreakState[];
+    battleConfigs: ClassBattleConfig[];
+    battleRooms: BattleRoomState[];
+  }
+>(prev: T | null, live: LiveActivitySnapshot): T | null {
+  if (!prev) return prev;
+  return {
+    ...prev,
+    serverNow: live.serverNow,
+    submissions: live.submissions,
+    breakStates: live.breakStates,
+    ...(live.battleConfigs !== undefined
+      ? { battleConfigs: live.battleConfigs }
+      : {}),
+    ...(live.battleRooms !== undefined
+      ? { battleRooms: live.battleRooms }
+      : {}),
+  };
+}

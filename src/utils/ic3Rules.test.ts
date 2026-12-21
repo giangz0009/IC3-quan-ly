@@ -2,8 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyQuestionSetToTaskDraft,
+  BATTLE_FINISHED_CLEANUP_GRACE_MS,
+  BATTLE_LOBBY_IDLE_CLEANUP_MS,
+  BATTLE_SUBMISSION_TASK_PREFIX,
+  battleMinutesToSeconds,
   buildAdminTeachersSupabasePayload,
   buildAutoTaskTitle,
+  buildBattleStandardBankLabel,
+  buildBattleSubmissionId,
+  buildBattleSubmissionRecordsForRoom,
+  buildBattleTaskId,
   buildClassStudentGradebookReport,
   buildClassSubmissionExportRows,
   buildCombinedQuestionSetAutoTitle,
@@ -37,6 +45,7 @@ import {
   extractBase64ImageParts,
   extractExplanationImageUrls,
   extractExplanationPlainText,
+  extractBattleExamTasksForGradebook,
   extractPromptPlainText,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
@@ -51,8 +60,11 @@ import {
   filterStudentsByStatusAndQuery,
   filterTeachers,
   filterUnreferencedStoragePaths,
+  findBlockingLobbyBattleRoom,
+  findExpiredBattleRoomIds,
   findInactiveTaskPartError,
   findNewlyArrivedSubmissions,
+  formatBattleTimeLimitMinutes,
   formatClassesToCsv,
   formatNewSubmissionsToast,
   formatQuestionBankToCsv,
@@ -81,6 +93,7 @@ import {
   getFilteredQuestionOrderBounds,
   getHotspotTargetCenter,
   getHotspotTargets,
+  getNextBattleMatchRoundOnReset,
   getNextTopicOrder,
   getObsoleteHotspotStoragePath,
   getObsoleteQuestionStoragePathsOnUpdate,
@@ -92,9 +105,15 @@ import {
   getTeacherPermissionDetails,
   getTeacherPermissions,
   getVisibleSelectionState,
+  getBattleSubmissionSnapshot,
+  groupBattleSubmissionHistory,
   gradeQuestion,
+  isBattleRoomExpiredForCleanup,
+  isBattleSubmission,
+  isBattleTaskId,
   isIC3ModuleEnabled,
   isKnowledgeCategoryEnabled,
+  mergeBattleConfigPreservingMatchRound,
   isKnowledgePartEnabled,
   isPassingIC3Score,
   isSafeExplanationImageUrl,
@@ -106,6 +125,7 @@ import {
   mapGroqErrorToVietnameseMessage,
   mapSupabaseRowToAdminTeacher,
   matchQuestionByKeyword,
+  mergeLiveActivityIntoDatabase,
   mergeQuestionBankImport,
   mergeKnowledgePartsWithinLevel,
   mergeRemoteTeachersWithLocal,
@@ -122,6 +142,7 @@ import {
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
   orderClassTasksNewestFirst,
+  parseBattleStandardBankLabel,
   parseClassesCsv,
   parseClassesTabularRows,
   parseExplanationBlocks,
@@ -151,6 +172,7 @@ import {
   sanitizeExplanationContent,
   sanitizePromptContent,
   searchQuestionsByKeyword,
+  secondsToBattleMinutes,
   selectFilteredQuestionsByOrderRange,
   selectStudentsForBreakReset,
   shouldExpandExplanationByDefault,
@@ -186,6 +208,7 @@ import type {
   QuestionSet,
   StudentBreakState,
   StudentProfile,
+  ClassBattleConfig,
 } from '../types/ic3';
 
 test('normalizeVietnamesePassword handles Đ/đ, accents, and spaces accurately', () => {
@@ -6368,5 +6391,640 @@ test('resolveQuestionAiProvider defaults to groq and mapGroqErrorToVietnameseMes
   assert.match(genericErr.message, /HTTP 500/);
 });
 
+test('battle minutes conversion and standard bank label helpers round-trip cleanly', () => {
+  assert.equal(secondsToBattleMinutes(300), 5);
+  assert.equal(secondsToBattleMinutes(45), 1);
+  assert.equal(secondsToBattleMinutes(0), 5);
+  assert.equal(secondsToBattleMinutes(90), 2);
+  assert.equal(battleMinutesToSeconds(5), 300);
+  assert.equal(battleMinutesToSeconds(0), 60);
+  assert.equal(battleMinutesToSeconds(1.6), 120);
 
+  assert.equal(formatBattleTimeLimitMinutes(0), '0 phút');
+  assert.equal(formatBattleTimeLimitMinutes(45), '45 giây');
+  assert.equal(formatBattleTimeLimitMinutes(300), '5 phút');
+  assert.equal(formatBattleTimeLimitMinutes(95), '1 phút 35 giây');
+
+  const label = buildBattleStandardBankLabel('lv1', 'ot', 'ot1');
+  assert.equal(label, 'Bộ đề chuẩn · LV1 › OT › OT1');
+  assert.deepEqual(parseBattleStandardBankLabel(label), {
+    level: 'LV1',
+    category: 'OT',
+    contentCode: 'OT1',
+  });
+  assert.deepEqual(
+    parseBattleStandardBankLabel('Bộ đề chuẩn · LV2 › WORD › TỔNG HỢP'),
+    {
+      level: 'LV2',
+      category: 'WORD',
+      contentCode: 'TỔNG HỢP',
+    }
+  );
+  assert.equal(parseBattleStandardBankLabel('Đề kiểm tra GV tự tạo'), null);
+});
+
+test('isBattleRoomExpiredForCleanup and findExpiredBattleRoomIds clean up expired playing, finished, and stale lobby rooms accurately', () => {
+  const now = Date.parse('2026-12-20T10:00:00.000Z');
+  const isoOffset = (deltaMs: number) => new Date(now + deltaMs).toISOString();
+
+  const rooms = [
+    {
+      id: 'playing_active',
+      status: 'playing' as const,
+      startedAt: isoOffset(-60_000),
+      endsAt: isoOffset(240_000),
+      configSnapshot: { timeLimitSeconds: 300 },
+    },
+    {
+      id: 'playing_expired_by_endsAt',
+      status: 'playing' as const,
+      startedAt: isoOffset(-360_000),
+      endsAt: isoOffset(-1_000),
+      configSnapshot: { timeLimitSeconds: 300 },
+    },
+    {
+      id: 'playing_expired_by_startedAt',
+      status: 'playing' as const,
+      startedAt: isoOffset(-310_000),
+      configSnapshot: { timeLimitSeconds: 300 },
+    },
+    {
+      id: 'finished_recent',
+      status: 'finished' as const,
+      finishedAt: isoOffset(-(BATTLE_FINISHED_CLEANUP_GRACE_MS - 60_000)),
+    },
+    {
+      id: 'finished_old',
+      status: 'finished' as const,
+      finishedAt: isoOffset(-(BATTLE_FINISHED_CLEANUP_GRACE_MS + 1_000)),
+    },
+    {
+      id: 'lobby_fresh',
+      status: 'lobby' as const,
+      createdAt: isoOffset(-(BATTLE_LOBBY_IDLE_CLEANUP_MS - 60_000)),
+    },
+    {
+      id: 'lobby_stale',
+      status: 'lobby' as const,
+      createdAt: isoOffset(-(BATTLE_LOBBY_IDLE_CLEANUP_MS + 1_000)),
+    },
+  ];
+
+  assert.equal(BATTLE_LOBBY_IDLE_CLEANUP_MS, 24 * 60 * 60 * 1000);
+  assert.equal(BATTLE_FINISHED_CLEANUP_GRACE_MS, 24 * 60 * 60 * 1000);
+
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[0], now), false);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[1], now), true);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[2], now), true);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[3], now), false);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[4], now), true);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[5], now), false);
+  assert.equal(isBattleRoomExpiredForCleanup(rooms[6], now), true);
+
+  assert.deepEqual(findExpiredBattleRoomIds(rooms, now), [
+    'playing_expired_by_endsAt',
+    'playing_expired_by_startedAt',
+    'finished_old',
+    'lobby_stale',
+  ]);
+});
+
+test('battle submissions use Thi thử (exam) mode, persist deterministic IDs, and count toward gradebook ONLY for standard non-composite bank parts', () => {
+  const baseTime = '2026-12-20T08:00:00.000Z';
+  const standardRoom = {
+    id: 'room_std_1',
+    classId: 'c1',
+    status: 'finished' as const,
+    questionIds: ['q1', 'q2'],
+    configSnapshot: {
+      classId: 'c1',
+      isEnabled: true,
+      title: 'Đấu trường OT1',
+      questionSetId: null,
+      questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+      teacherName: 'Master',
+      moduleFilter: 'computing_fundamentals' as const,
+      questionIds: ['q1', 'q2'],
+      fastComboWindowSeconds: 15,
+      topRewardCount: 1,
+      breakRewardMinutes: 15,
+      timeLimitSeconds: 300,
+      updatedAt: baseTime,
+    },
+    finishedAt: baseTime,
+    participants: [
+      {
+        roomId: 'room_std_1',
+        studentId: 'st1',
+        studentName: 'An',
+        studentCode: '6A1-01',
+        connected: true,
+        answeredCount: 2,
+        correctCount: 2,
+        score: 20,
+        durationSeconds: 40,
+        finished: true,
+        shieldCharges: 0,
+        pendingCardChoices: 0,
+        attacksUsed: 0,
+        defensesUsed: 0,
+        attacksBlocked: 0,
+        activeDebuffs: [],
+        currentPairCount: 0,
+        currentPairElapsedSeconds: 0,
+        joinedAt: baseTime,
+      },
+    ],
+    events: [],
+    createdAt: baseTime,
+  };
+
+  const stdSubs = buildBattleSubmissionRecordsForRoom({
+    room: standardRoom,
+    schoolId: 'sc1',
+    completedAt: baseTime,
+  });
+  assert.equal(stdSubs.length, 1);
+  assert.equal(stdSubs[0].id, buildBattleSubmissionId('room_std_1', 'st1'));
+  assert.equal(stdSubs[0].taskId, `${BATTLE_SUBMISSION_TASK_PREFIX}room_std_1`);
+  assert.equal(isBattleTaskId(stdSubs[0].taskId), true);
+  assert.equal(isBattleSubmission(stdSubs[0]), true);
+  assert.equal(stdSubs[0].score, 20);
+  assert.equal(stdSubs[0].metMinScore, true);
+
+  const stdSnap = getBattleSubmissionSnapshot(stdSubs[0]);
+  assert.ok(stdSnap);
+  assert.equal(stdSnap.source, 'battle_realtime');
+  assert.equal(stdSnap.quizMode, 'exam');
+  assert.deepEqual(stdSnap.standardBank, {
+    level: 'LV1',
+    category: 'OT',
+    contentCode: 'OT1',
+  });
+
+  // Custom question set battle saves into history but does NOT become a gradebook exam task
+  const customRoom = {
+    ...standardRoom,
+    id: 'room_custom_1',
+    configSnapshot: {
+      ...standardRoom.configSnapshot,
+      title: 'Đấu trường đề tự tạo',
+      questionSetId: 'set_1',
+      questionSetName: 'Đề ôn tự tạo',
+    },
+  };
+  const customSubs = buildBattleSubmissionRecordsForRoom({
+    room: customRoom,
+    schoolId: 'sc1',
+    completedAt: baseTime,
+  });
+  assert.equal(customSubs.length, 1);
+  assert.equal(getBattleSubmissionSnapshot(customSubs[0])?.standardBank, null);
+
+  // Composite standard bank battle ("TỔNG HỢP") saves into history but does NOT affect gradebook columns
+  const aggRoom = {
+    ...standardRoom,
+    id: 'room_agg_1',
+    configSnapshot: {
+      ...standardRoom.configSnapshot,
+      title: 'Đấu trường tổng hợp',
+      questionSetName: 'Bộ đề chuẩn · LV1 › OT › TỔNG HỢP',
+    },
+  };
+  const aggSubs = buildBattleSubmissionRecordsForRoom({
+    room: aggRoom,
+    schoolId: 'sc1',
+    completedAt: baseTime,
+  });
+
+  const allSubs = [...stdSubs, ...customSubs, ...aggSubs];
+  const syntheticTasks = extractBattleExamTasksForGradebook('c1', allSubs, []);
+  assert.equal(syntheticTasks.length, 1);
+  assert.equal(syntheticTasks[0].id, 'battle:room_std_1');
+  assert.equal(syntheticTasks[0].quizMode, 'exam');
+  assert.equal(syntheticTasks[0].level, 'LV1');
+  assert.equal(syntheticTasks[0].contentCode, 'OT1');
+
+  // Verify buildClassStudentGradebookReport automatically incorporates standard-bank battle score!
+  const report = buildClassStudentGradebookReport({
+    classId: 'c1',
+    classGrade: 'Khối 6',
+    primaryLevels: ['LV1'],
+    students: [
+      {
+        id: 'st1',
+        classId: 'c1',
+        lastName: 'Nguyễn',
+        firstName: 'An',
+        fullName: 'Nguyễn An',
+        studentCode: '6A1-01',
+        passwordHash: 'nguyenan',
+        isCustomPassword: false,
+        alwaysBreakReady: false,
+        createdAt: baseTime,
+      },
+    ],
+    modules: [
+      {
+        id: 'm1',
+        code: 'computing_fundamentals',
+        level: 'LV1',
+        title: 'CF',
+        description: '',
+        orderIndex: 1,
+        isEnabled: true,
+      },
+    ],
+    knowledgeCategories: [
+      {
+        id: 'cat1',
+        module: 'computing_fundamentals',
+        code: 'OT',
+        title: 'Ôn tập',
+        description: '',
+        orderIndex: 1,
+        isEnabled: true,
+      },
+    ],
+    knowledgeParts: [
+      {
+        id: 'p1',
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'OT',
+        code: 'OT1',
+        title: 'OT1',
+        description: '',
+        orderIndex: 1,
+        isEnabled: true,
+      },
+    ],
+    questions: [
+      {
+        id: 'q1',
+        module: 'computing_fundamentals',
+        level: 'LV1',
+        category: 'OT',
+        contentCode: 'OT1',
+        topicOrder: 1,
+        topic: 'T',
+        type: 'single',
+        prompt: 'Q1',
+        payload: {
+          options: [
+            { id: 'a', text: 'A' },
+            { id: 'b', text: 'B' },
+          ],
+          correctOptionId: 'a',
+        },
+        explanation: '',
+        createdAt: baseTime,
+        updatedAt: baseTime,
+      },
+    ],
+    tasks: [],
+    submissions: allSubs,
+  });
+
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.rows[0].averageScale10, 10);
+  assert.equal(report.rows[0].rank, 'A');
+  assert.equal(report.partOptions[0].recentTasks.length, 1);
+  assert.equal(report.partOptions[0].recentTasks[0].id, 'battle:room_std_1');
+});
+
+test('groupBattleSubmissionHistory groups matches newest-first, ranks participants, and marks gradebook eligibility accurately', () => {
+  const olderTime = '2026-12-19T08:00:00.000Z';
+  const newerTime = '2026-12-20T09:00:00.000Z';
+  const history = groupBattleSubmissionHistory('c1', [
+    {
+      id: 'sub_battle_old_st1',
+      studentId: 'st1',
+      studentName: 'An',
+      studentCode: '6A1-01',
+      schoolId: 'sc1',
+      classId: 'c1',
+      taskId: 'battle:old',
+      taskTitle: '[Thi đấu] Trận cũ',
+      score: 10,
+      correctCount: 1,
+      totalCount: 2,
+      durationSeconds: 50,
+      completedAt: olderTime,
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 20,
+      metMinScore: false,
+      answersSnapshot: {
+        source: 'battle_realtime',
+        quizMode: 'exam',
+        roomId: 'old',
+        rank: 1,
+        rewardedBreakMinutes: 10,
+        questionSetId: 'set1',
+        questionSetName: 'Đề GV tự tạo',
+        moduleFilter: 'all',
+        standardBank: null,
+        questionIds: ['q1', 'q2'],
+      },
+    },
+    {
+      id: 'sub_battle_new_st2',
+      studentId: 'st2',
+      studentName: 'Bình',
+      studentCode: '6A1-02',
+      schoolId: 'sc1',
+      classId: 'c1',
+      taskId: 'battle:new',
+      taskTitle: '[Thi đấu] Trận mới (LV1-OT1)',
+      score: 20,
+      correctCount: 2,
+      totalCount: 2,
+      durationSeconds: 45,
+      completedAt: newerTime,
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 20,
+      metMinScore: true,
+      answersSnapshot: {
+        source: 'battle_realtime',
+        quizMode: 'exam',
+        roomId: 'new',
+        rank: 2,
+        rewardedBreakMinutes: 15,
+        questionSetId: null,
+        questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+        moduleFilter: 'computing_fundamentals',
+        standardBank: { level: 'LV1', category: 'OT', contentCode: 'OT1' },
+        questionIds: ['q1', 'q2'],
+      },
+    },
+    {
+      id: 'sub_battle_new_st1',
+      studentId: 'st1',
+      studentName: 'An',
+      studentCode: '6A1-01',
+      schoolId: 'sc1',
+      classId: 'c1',
+      taskId: 'battle:new',
+      taskTitle: '[Thi đấu] Trận mới (LV1-OT1)',
+      score: 20,
+      correctCount: 2,
+      totalCount: 2,
+      durationSeconds: 30,
+      completedAt: newerTime,
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 20,
+      metMinScore: true,
+      answersSnapshot: {
+        source: 'battle_realtime',
+        quizMode: 'exam',
+        roomId: 'new',
+        rank: 1,
+        rewardedBreakMinutes: 15,
+        questionSetId: null,
+        questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+        moduleFilter: 'computing_fundamentals',
+        standardBank: { level: 'LV1', category: 'OT', contentCode: 'OT1' },
+        questionIds: ['q1', 'q2'],
+      },
+    },
+    // Non-battle submission must be ignored
+    {
+      id: 'sub_regular_1',
+      studentId: 'st1',
+      studentName: 'An',
+      studentCode: '6A1-01',
+      schoolId: 'sc1',
+      classId: 'c1',
+      taskId: 'task_1',
+      taskTitle: 'Bài tập thường',
+      score: 100,
+      correctCount: 10,
+      totalCount: 10,
+      durationSeconds: 60,
+      completedAt: newerTime,
+      attemptNumber: 1,
+      requiredAttempts: 1,
+      minScore: 70,
+      metMinScore: true,
+    },
+  ]);
+
+  assert.equal(history.length, 2);
+  assert.equal(history[0].roomId, 'new');
+  assert.equal(history[0].countsTowardGradebook, true);
+  assert.equal(history[0].participantCount, 2);
+  assert.deepEqual(
+    history[0].rows.map((r) => [r.rank, r.studentName]),
+    [
+      [1, 'An'],
+      [2, 'Bình'],
+    ]
+  );
+  assert.equal(history[1].roomId, 'old');
+  assert.equal(history[1].countsTowardGradebook, false);
+});
+
+test('findBlockingLobbyBattleRoom blocks duplicate lobby room per class but allows creating when existing rooms are playing or finished', () => {
+  const rooms = [
+    { id: 'r_playing', classId: 'c1', status: 'playing' },
+    { id: 'r_finished', classId: 'c1', status: 'finished' },
+    { id: 'r_other_lobby', classId: 'c2', status: 'lobby' },
+  ];
+
+  // Only playing/finished in c1 -> allowed
+  assert.equal(findBlockingLobbyBattleRoom(rooms, 'c1'), null);
+  // Another class c2 has a lobby -> blocks c2
+  assert.equal(findBlockingLobbyBattleRoom(rooms, 'c2')?.id, 'r_other_lobby');
+  // Empty classId -> null
+  assert.equal(findBlockingLobbyBattleRoom(rooms, ''), null);
+
+  // Add a lobby room in c1 -> blocks create and reset of other rooms
+  const withLobby = [...rooms, { id: 'r_c1_lobby', classId: 'c1', status: 'lobby' }];
+  assert.equal(findBlockingLobbyBattleRoom(withLobby, 'c1')?.id, 'r_c1_lobby');
+  // Excluding the lobby room itself allows self-reference
+  assert.equal(
+    findBlockingLobbyBattleRoom(withLobby, 'c1', 'r_c1_lobby'),
+    null
+  );
+  // Excluding a different playing room still detects the lobby room
+  assert.equal(
+    findBlockingLobbyBattleRoom(withLobby, 'c1', 'r_playing')?.id,
+    'r_c1_lobby'
+  );
+});
+
+test('matchRound preserves battle history across finished room resets without breaking round-1 IDs', () => {
+  assert.equal(buildBattleTaskId('room1'), 'battle:room1');
+  assert.equal(buildBattleTaskId('room1', 1), 'battle:room1');
+  assert.equal(buildBattleTaskId('room1', 2), 'battle:room1:r2');
+
+  assert.equal(buildBattleSubmissionId('room1', 'st1'), 'sub_battle_room1_st1');
+  assert.equal(
+    buildBattleSubmissionId('room1', 'st1', 2),
+    'sub_battle_room1_r2_st1'
+  );
+
+  // Resetting playing or lobby room keeps current round; resetting finished increments round
+  assert.equal(getNextBattleMatchRoundOnReset('playing', { matchRound: 1 }), 1);
+  assert.equal(getNextBattleMatchRoundOnReset('lobby', { matchRound: 2 }), 2);
+  assert.equal(getNextBattleMatchRoundOnReset('finished', undefined), 2);
+  assert.equal(getNextBattleMatchRoundOnReset('finished', { matchRound: 2 }), 3);
+
+  const baseConfig: ClassBattleConfig = {
+    classId: 'c1',
+    isEnabled: true,
+    title: 'Đấu trường tuần 1',
+    questionSetId: 'qs1',
+    questionSetName: 'Bộ đề GV',
+    teacherName: 'Master',
+    moduleFilter: 'all',
+    questionIds: ['q1', 'q2'],
+    fastComboWindowSeconds: 15,
+    topRewardCount: 1,
+    breakRewardMinutes: 10,
+    timeLimitSeconds: 300,
+    updatedAt: '2026-12-20T08:00:00.000Z',
+  };
+  const participant = {
+    roomId: 'room_multi',
+    studentId: 'st1',
+    studentName: 'An',
+    studentCode: '6A1-01',
+    connected: true,
+    answeredCount: 2,
+    correctCount: 1,
+    score: 10,
+    durationSeconds: 40,
+    finished: true,
+    shieldCharges: 0,
+    pendingCardChoices: 0,
+    attacksUsed: 0,
+    defensesUsed: 0,
+    attacksBlocked: 0,
+    activeDebuffs: [],
+    currentPairCount: 0,
+    currentPairElapsedSeconds: 0,
+    joinedAt: '2026-12-20T08:00:00.000Z',
+  };
+
+  const r1Recs = buildBattleSubmissionRecordsForRoom({
+    room: {
+      id: 'room_multi',
+      classId: 'c1',
+      status: 'finished',
+      questionIds: ['q1', 'q2'],
+      configSnapshot: baseConfig,
+      participants: [participant],
+      events: [],
+      createdAt: '2026-12-20T08:00:00.000Z',
+      finishedAt: '2026-12-20T08:05:00.000Z',
+    },
+    schoolId: 'sc1',
+  });
+  const r2Recs = buildBattleSubmissionRecordsForRoom({
+    room: {
+      id: 'room_multi',
+      classId: 'c1',
+      status: 'finished',
+      questionIds: ['q1', 'q2'],
+      configSnapshot: { ...baseConfig, matchRound: 2 },
+      participants: [{ ...participant, correctCount: 2, score: 20 }],
+      events: [],
+      createdAt: '2026-12-20T08:00:00.000Z',
+      finishedAt: '2026-12-20T08:15:00.000Z',
+    },
+    schoolId: 'sc1',
+  });
+
+  assert.equal(r1Recs[0].id, 'sub_battle_room_multi_st1');
+  assert.equal(r1Recs[0].taskId, 'battle:room_multi');
+  assert.equal(r2Recs[0].id, 'sub_battle_room_multi_r2_st1');
+  assert.equal(r2Recs[0].taskId, 'battle:room_multi:r2');
+  assert.match(r2Recs[0].taskTitle, /Lượt 2/);
+
+  const grouped = groupBattleSubmissionHistory('c1', [...r1Recs, ...r2Recs]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].taskId, 'battle:room_multi:r2');
+  assert.equal(grouped[1].taskId, 'battle:room_multi');
+
+  // Updating config while lobby is open preserves matchRound >= 2 and strips redundant round 1
+  const updatedRound2 = mergeBattleConfigPreservingMatchRound(
+    { ...baseConfig, title: 'Đấu trường tuần 2 — Đã sửa' },
+    { matchRound: 2 }
+  );
+  assert.equal(updatedRound2.title, 'Đấu trường tuần 2 — Đã sửa');
+  assert.equal(updatedRound2.matchRound, 2);
+
+  const updatedRound1 = mergeBattleConfigPreservingMatchRound(
+    { ...baseConfig, title: 'Đấu trường mới' },
+    undefined
+  );
+  assert.equal(updatedRound1.title, 'Đấu trường mới');
+  assert.equal(updatedRound1.matchRound, undefined);
+});
+
+test('mergeLiveActivityIntoDatabase merges battle data when provided and preserves prior state when omitted', () => {
+  const prev = {
+    serverNow: '2026-12-21T00:00:00.000Z',
+    submissions: [],
+    breakStates: [],
+    battleConfigs: [
+      {
+        classId: 'c1',
+        isEnabled: false,
+        title: 'Cũ',
+        questionSetId: null,
+        questionSetName: '',
+        teacherName: 'Master',
+        moduleFilter: 'all' as const,
+        questionIds: [],
+        fastComboWindowSeconds: 15,
+        topRewardCount: 1,
+        breakRewardMinutes: 5,
+        timeLimitSeconds: 300,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      },
+    ],
+    battleRooms: [],
+    unrelated: { keep: true },
+  };
+
+  assert.equal(
+    mergeLiveActivityIntoDatabase(null, {
+      serverNow: '2026-12-21T00:01:00.000Z',
+      submissions: [],
+      breakStates: [],
+    }),
+    null
+  );
+
+  // Non-master live snapshot omits battle fields -> preserve existing arrays by reference
+  const nonMasterMerged = mergeLiveActivityIntoDatabase(prev, {
+    serverNow: '2026-12-21T00:01:00.000Z',
+    submissions: [],
+    breakStates: [],
+  });
+  assert.equal(nonMasterMerged?.serverNow, '2026-12-21T00:01:00.000Z');
+  assert.equal(nonMasterMerged?.battleConfigs, prev.battleConfigs);
+  assert.equal(nonMasterMerged?.battleRooms, prev.battleRooms);
+  assert.equal(nonMasterMerged?.unrelated, prev.unrelated);
+
+  // Master live snapshot includes battle fields -> replace cleanly
+  const newBattleConfigs = [
+    { ...prev.battleConfigs[0], isEnabled: true, title: 'Mới' },
+  ];
+  const masterMerged = mergeLiveActivityIntoDatabase(prev, {
+    serverNow: '2026-12-21T00:02:00.000Z',
+    submissions: [],
+    breakStates: [],
+    battleConfigs: newBattleConfigs,
+    battleRooms: [],
+  });
+  assert.equal(masterMerged?.battleConfigs, newBattleConfigs);
+  assert.equal(masterMerged?.battleConfigs[0].isEnabled, true);
+  assert.equal(masterMerged?.unrelated, prev.unrelated);
+});
 

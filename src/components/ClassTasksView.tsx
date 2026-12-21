@@ -53,10 +53,13 @@ import {
   getDefaultActiveLevelsForClassGrade,
   getPartQuestionsSorted,
   getStudentBreakDisplayInfo,
+  getBattleSubmissionSnapshot,
   getSubmissionDateKey,
   getSubmissionTaskFilterOptions,
   getTeacherPermissions,
   getVisibleSelectionState,
+  isBattleSubmission,
+  isBattleTaskId,
   moveClassTaskInList,
   normalizeClassPrimaryLevels,
   orderClassTasksNewestFirst,
@@ -3291,10 +3294,19 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                         </td>
                         <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
                           <span>{r.taskTitle}</span>
-                          {r.isDeletedTask && (
-                            <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                              Đã xóa
+                          {isBattleTaskId(r.taskId) ? (
+                            <span
+                              title="Kết quả Thi đấu Realtime (chế độ Thi thử). Nếu dùng Bộ đề chuẩn từng chuyên đề sẽ tự động tính vào Điểm & Xếp loại."
+                              className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300"
+                            >
+                              Thi đấu · Thi thử
                             </span>
+                          ) : (
+                            r.isDeletedTask && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                Đã xóa
+                              </span>
+                            )
                           )}
                         </td>
                         <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right text-slate-600 dark:text-slate-300">
@@ -3364,7 +3376,11 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                 ) : (
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {classSubmissions.map((s) => {
-                      const isDeletedTask = !activeTaskIdSet.has(s.taskId);
+                      const isBattleRow = isBattleSubmission(s);
+                      const battleSnapshot = isBattleRow
+                        ? getBattleSubmissionSnapshot(s)
+                        : null;
+                      const isDeletedTask = !isBattleRow && !activeTaskIdSet.has(s.taskId);
                       const studentRecord = classStudentById.get(s.studentId);
                       const displayStudentName =
                         (studentRecord
@@ -3415,10 +3431,24 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
                           </td>
                           <td className="py-2 pr-4 text-xs text-slate-600 dark:text-slate-300">
                             <span>{s.taskTitle}</span>
-                            {isDeletedTask && (
-                              <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                                Đã xóa
+                            {isBattleRow ? (
+                              <span
+                                title={
+                                  battleSnapshot?.standardBank
+                                    ? `Chế độ Thi thử · Đã tính vào Điểm & Xếp loại (${battleSnapshot.standardBank.level}-${battleSnapshot.standardBank.contentCode})`
+                                    : 'Kết quả Thi đấu Realtime (chế độ Thi thử)'
+                                }
+                                className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300"
+                              >
+                                Thi đấu · Thi thử
+                                {battleSnapshot?.rank ? ` · Hạng #${battleSnapshot.rank}` : ''}
                               </span>
+                            ) : (
+                              isDeletedTask && (
+                                <span className="ml-1.5 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                  Đã xóa
+                                </span>
+                              )
                             )}
                           </td>
                           <td className="py-2 pr-4 font-mono text-xs tabular-nums text-right">

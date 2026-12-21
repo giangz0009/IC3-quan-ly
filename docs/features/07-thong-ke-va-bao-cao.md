@@ -1,7 +1,7 @@
 # Tính năng 07: Thống kê & Báo cáo Xuất Excel (CSV)
 
 **Trạng thái:** Đã hoàn thành (tự động nhận lượt nộp mới qua Realtime từ `App.tsx`)  
-**Cập nhật lần cuối:** 2026-12-16
+**Cập nhật lần cuối:** 2026-12-20
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Lớp | File | Thành phần / Hàm chính |
 |---|---|---|
-| Frontend | `src/components/ReportsView.tsx` | Bộ lọc Lớp & Trạng thái, bảng **Tổng hợp Thành tích Học sinh** (`TableSkeletonRows`), danh sách **Lịch sử Các trận Thi đấu đã Kết thúc** (`ListSkeleton`), nút Xuất CSV *(Chi tiết Lịch sử Nộp bài và Quản lý điểm & Xếp loại nằm trong `ClassTasksView.tsx`)* |
+| Frontend | `src/components/ReportsView.tsx` | Bộ lọc **Trường › Lớp** (`#report-school-select` › `#report-class-select`) & Trạng thái, bảng **Tổng hợp Thành tích Học sinh** (`TableSkeletonRows`), danh sách **Lịch sử Các trận Thi đấu đã Kết thúc** (`ListSkeleton`), nút Xuất CSV *(Chi tiết Lịch sử Nộp bài và Quản lý điểm & Xếp loại nằm trong `ClassTasksView.tsx`)* |
 | Logic thuần | `src/utils/ic3Rules.ts` | `formatSubmissionsToCsv()`, `formatDuration()` |
 | Kiểm thử | `src/utils/ic3Rules.test.ts` | Unit test xuất CSV kiểm tra UTF-8 BOM (`\uFEFF`) và xử lý ký tự đặc biệt/dấu phẩy tiếng Việt |
 
@@ -20,7 +20,7 @@
 Tab **Thống kê & Báo cáo** cung cấp góc nhìn tổng hợp về kết quả luyện thi và thi đấu trên toàn hệ thống (`scopedSchoolId = null` cho mọi cấp giáo viên):
 
 ### 2.1. Thanh Lọc & Xuất Báo cáo
-- **Lọc theo Lớp:** `Tất cả các lớp` hoặc chọn 1 lớp cụ thể.
+- **Lọc theo Trường › Lớp:** Chọn `Tất cả các trường` hoặc 1 trường cụ thể để thu hẹp danh sách lớp (`Tất cả các lớp` / `Tất cả lớp trong trường` hoặc 1 lớp cụ thể). Khi đổi trường, bộ lọc lớp tự đặt lại về tất cả lớp thuộc trường đó.
 - **Lọc theo Trạng thái đạt chuẩn:** `Tất cả lượt` / `Đạt điểm sàn` (`metMinScore === true`) / `Chưa đạt` (`metMinScore === false`).
 - **Nút "Xuất CSV (Excel)":** Tải xuống file `ic3-bao-cao-diem-YYYY-MM-DD.csv` chứa đúng danh sách lượt nộp đang được lọc (`filteredSubmissions`). Nút tự động khóa nếu không có dữ liệu lọc.
 
@@ -44,6 +44,7 @@ Tab **Thống kê & Báo cáo** cung cấp góc nhìn tổng hợp về kết qu
 
 ## 4. Nhật ký thay đổi
 
+- **2026-12-20:** Chuyển bộ lọc lớp đơn lẻ sang lọc phân cấp **`Trường › Lớp`** (`#report-school-select` › `#report-class-select`) áp dụng đồng bộ cho bảng tổng hợp thành tích, danh sách trận thi đấu đã kết thúc và file CSV xuất ra.
 - **2026-12-16:** Dữ liệu `submissions` trên tab Báo cáo tự động nhận cập nhật Realtime từ `App.tsx` ngay khi học sinh nộp bài xong mà không cần bấm Làm mới.
 - **2026-12-02 (Đổi cột điểm CSV & chuyển bảng chi tiết sang Giao Bài tập Lớp):** Đổi tiêu đề cột xuất CSV từ `Điểm (1000)` sang `Điểm`; chuyển bảng *Chi tiết Lịch sử Nộp bài* sang `ClassTasksView.tsx`.
 - **2026-11-24 – 2026-11-20:** Skeleton loading, đọc trực tiếp từ Supabase qua `server/supabaseStore.ts`, tài liệu hóa ban đầu.

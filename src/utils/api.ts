@@ -796,6 +796,20 @@ export const api = {
     });
   },
 
+  deleteBattleRoom(roomId: string) {
+    return request<{ ok: boolean; deletedId: string }>(
+      `/api/battle-rooms/${roomId}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  cleanupExpiredBattleRooms() {
+    return request<{ deletedIds: string[]; deletedCount: number }>(
+      '/api/battle-rooms/cleanup',
+      { method: 'POST' }
+    );
+  },
+
   getSupabaseRealtimeConfig() {
     return request<{ configured: boolean; url: string; anonKey: string }>(
       '/api/supabase/realtime-config'
@@ -807,6 +821,8 @@ export const api = {
       serverNow: string;
       submissions: AdminTaskStatRecord[];
       breakStates: StudentBreakState[];
+      battleConfigs?: ClassBattleConfig[];
+      battleRooms?: BattleRoomState[];
     }>('/api/live-activity');
   },
 };

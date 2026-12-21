@@ -1,7 +1,7 @@
 # Tính năng 01: Xác thực & Phân quyền Giáo viên (3 cấp liên trường)
 
 **Trạng thái:** Đã hoàn thành (đọc/ghi trực tiếp Supabase `public.admin_teachers` / Supabase Auth + **Cookie `HttpOnly` HMAC-SHA256 giữ phiên khi F5** & Bearer Token `scrypt`)  
-**Cập nhật lần cuối:** 2026-12-17
+**Cập nhật lần cuối:** 2026-12-20
 
 ---
 
@@ -12,7 +12,7 @@
 | Kiểu dữ liệu | `src/types/ic3.ts` | `AdminRole = 'teacher_lv1' | 'teacher_lv2' | 'master'`, `TeacherAccountStatus = 'active' | 'locked'`, `AdminTeacher`, `SafeTeacher` |
 | Logic thuần | `src/utils/ic3Rules.ts` | `ADMIN_ROLE_PERMISSIONS`, `ADMIN_ROLE_LIST`, `normalizeAdminRole()`, `normalizeTeacherStatus()`, `getTeacherPermissions()`, `getTeacherPermissionDetails()`, `canDeleteOrDemoteMaster()`, `filterTeachers()`, `summarizeTeachersByRole()`, `summarizeTeacherStatuses()`, `buildAdminTeachersSupabasePayload()`, `mapSupabaseRowToAdminTeacher()`, `mergeRemoteTeachersWithLocal()`, `isSafeRemoteSupabaseUrl()` |
 | Kiểm thử | `src/utils/ic3Rules.test.ts` & `server/app.test.ts` | Unit test ma trận quyền 3 cấp, bảng chi tiết 7 quyền, trạng thái tài khoản, lọc/đếm giáo viên, chặn xóa/hạ quyền/khóa Master cuối cùng, đăng nhập/403/401, **duy trì phiên cookie `HttpOnly` qua F5**, CSRF & fallback schema |
-| Frontend | `src/components/AuthScreen.tsx` | Form đăng nhập (truyền cấu hình Supabase tùy chọn hoặc dùng biến môi trường server), 3 nút truy cập nhanh theo từng cấp quyền, nút đổi giao diện Sáng/Tối |
+| Frontend | `src/components/AuthScreen.tsx` | Form đăng nhập (truyền cấu hình Supabase tùy chọn hoặc dùng biến môi trường server), nút đổi giao diện Sáng/Tối (đã bỏ 3 nút truy cập nhanh tài khoản mẫu) |
 | Frontend | `src/App.tsx` | Tự động khôi phục phiên đăng nhập khi tải lại trang (F5) qua `api.restoreSession()` và giữ tab đang mở (`ic3_admin_active_tab`), ẩn tab theo quyền (`teachers` chỉ hiện cho LV2/Master; `battle`, `supabase` chỉ hiện cho Master), hỗ trợ `?autostart=1` |
 | Frontend | `src/components/TeacherManagementView.tsx` | Tab *"Quản lý Giáo viên"* (`canViewTeachers` cho LV2 & Master): LV2 **chỉ xem** danh sách + chi tiết quyền (`Eye`), ẩn hoàn toàn thao tác Cấp/Sửa/Khóa/Xóa/Đồng bộ; Master (`canManageTeachers`) có toàn quyền CRUD + đồng bộ 2 chiều với Supabase |
 | API Client | `src/utils/api.ts` | `setAuthToken()`, gửi `credentials: 'same-origin'` & header `X-Requested-With`, gắn `Authorization: Bearer <token>` (khi có) & `X-Supabase-*`, `restoreSession()`, `login()`, `logout()`, `createTeacher()`, `updateTeacher()`, `deleteTeacher()`, `syncTeachersToSupabase()`, `pullTeachersFromSupabase()` |
@@ -30,10 +30,6 @@
   3. Cấp **Cookie phiên `HttpOnly` (`ic3_admin_session`, hạn 24 giờ)** ký **HMAC-SHA256 stateless** (gắn `Secure; SameSite=None; Partitioned` trên HTTPS/iframe hoặc `SameSite=Lax` trên HTTP localhost) đồng thời trả về Bearer Token cho API client (gắn cả `userId` và `email` trong payload để `requireAuth` tra cứu lại chính xác trên mọi Serverless instance qua `getTeacherFromSupabaseById()` / `findAdminTeacherInSupabaseByEmail()`).
   4. Khi chưa cấu hình Supabase hoặc bảng `admin_teachers` đang trống, tự động fallback xác thực qua `server/localStore.ts`.
 - **Duy trì đăng nhập khi nhấn F5 / tải lại trang:** Phiên đăng nhập được lưu an toàn trong **Cookie `HttpOnly` ký HMAC-SHA256** (trình duyệt tự động giữ qua F5, JavaScript không đọc được token, tuyệt đối không lưu mật khẩu hay token vào `localStorage`/`sessionStorage`, và không bao giờ trả `password_hash` về trình duyệt). Khi tải lại trang (`App.tsx`), ứng dụng gọi `GET /api/auth/session` (`api.restoreSession()`) để xác thực lại tài khoản giáo viên từ server, giữ nguyên tab đang làm việc (`ic3_admin_active_tab` trong `sessionStorage`) mà không phải đăng nhập lại.
-- Hỗ trợ **3 nút Truy cập nhanh tài khoản mẫu** đại diện cho 3 cấp quyền liên trường:
-  - **Giáo viên Master:** `admin@ic3master.edu.vn` / `admin123` (`role: 'master'`).
-  - **GV Chuyên môn (LV2):** `chuyenmon.lv2@ic3master.edu.vn` / `teacher123` (`role: 'teacher_lv2'`).
-  - **GV Giảng dạy (LV1):** `giangday.lv1@ic3master.edu.vn` / `teacher123` (`role: 'teacher_lv1'`).
 - Hỗ trợ tham số URL `?autostart=1` (`App.tsx`) để tự động đăng nhập tài khoản Master khi kiểm thử tự động.
 - Khi bấm **Đăng xuất**, gọi `POST /api/auth/logout` để thu hồi token trên server, xóa cookie phiên `ic3_admin_session` (`Max-Age=0`), xóa token khỏi bộ nhớ trình duyệt và đưa `activeTab` về mặc định.
 
@@ -75,6 +71,7 @@ Mọi tài khoản giáo viên đều **không bị khóa vào một trường c
 
 ## 5. Nhật ký thay đổi
 
+- **2026-12-20:** Gỡ bỏ khu vực 3 nút **Truy cập nhanh 3 nhóm phân quyền mẫu** (và hàm `quickLogin`) khỏi màn hình đăng nhập `AuthScreen.tsx`.
 - **2026-12-17:** Áp dụng `requireRoles('teacher_lv2', 'master')` cho route `POST /api/questions/parse-from-image` (chặn `teacher_lv1` với `403`, chỉ cho phép giáo viên có quyền soạn câu hỏi sử dụng AI trích xuất ảnh).
 - **2026-12-16:** Bổ sung `requireAuth` cho `GET /api/supabase/realtime-config`, `GET /api/live-activity`, `GET /api/live-events` và `requireRoles('teacher_lv2', 'master')` cho `POST /api/classes/:id/sync-student-ranks`, `POST /api/students/batch-delete`, `DELETE /api/submissions/:id`, `POST /api/submissions/batch-delete`.
 - **2026-12-12 (Bỏ quyền Thi đấu Realtime và Kết nối Supabase ở LV2):** Thu hẹp quyền `teacher_lv2` chỉ còn toàn quyền học vụ (Trường/Lớp/HS, Ngân hàng Câu hỏi & Bộ đề, Giao Bài tập Lớp, Báo cáo) và chế độ chỉ xem Giáo viên; cả tab lẫn API `/api/battle-*` và `/api/supabase/*` đều khóa chỉ dành cho `master`.

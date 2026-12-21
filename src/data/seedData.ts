@@ -532,12 +532,16 @@ create policy "ic3_hotspot_images_delete"
   using (bucket_id = 'hotspot-images');
 
 -- =========================================================
--- 8. BẬT SUPABASE REALTIME CHO BÀI TẬP & NỘP BÀI HỌC SINH
+-- 8. BẬT SUPABASE REALTIME CHO BÀI TẬP, NỘP BÀI & THI ĐẤU
 -- =========================================================
 alter table public.class_task_configs replica identity full;
 alter table public.class_tasks replica identity full;
 alter table public.student_task_submissions replica identity full;
 alter table public.student_break_states replica identity full;
+alter table public.class_battle_configs replica identity full;
+alter table public.battle_rooms replica identity full;
+alter table public.battle_participants replica identity full;
+alter table public.battle_events replica identity full;
 
 do $$
 declare
@@ -548,7 +552,11 @@ begin
       'class_task_configs',
       'class_tasks',
       'student_task_submissions',
-      'student_break_states'
+      'student_break_states',
+      'class_battle_configs',
+      'battle_rooms',
+      'battle_participants',
+      'battle_events'
     ] loop
       if not exists (
         select 1

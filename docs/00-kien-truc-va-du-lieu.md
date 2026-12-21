@@ -17,10 +17,10 @@
    - `findAdminTeacherInSupabaseByEmail()` và `getTeacherFromSupabaseById()` hỗ trợ fallback truy vấn `select('*')` khi DB Supabase cũ chưa kịp chạy migration thêm cột (`42703` / `PGRST204`), tránh lỗi `500` khi đăng nhập.
    - Nếu Supabase mới tạo chưa chạy `SUPABASE_SCHEMA_SQL` (`42P01` / `PGRST205`), `/api/bootstrap` tự fallback về cấu trúc rỗng/seed an toàn để Master vào ngay mục **Kết nối Supabase** sao chép SQL và nạp dữ liệu mẫu.
 
-2. **Đồng bộ Realtime Hai chiều (Bài tập Giao ↔ Lịch sử Nộp bài & Giải lao)**:
-   - **Mục 8 trong `SUPABASE_SCHEMA_SQL`** bật `REPLICA IDENTITY FULL` và đăng ký 4 bảng (`class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states`) vào publication `supabase_realtime`.
-   - **Admin → Học sinh:** Khi GV lưu `PUT /api/class-tasks/:classId`, dữ liệu `class_task_configs` & `class_tasks` thay đổi phát sự kiện Realtime qua `supabase_realtime` để App Học sinh tự cập nhật danh sách nhiệm vụ ngay không cần F5.
-   - **Học sinh → Admin:** `src/App.tsx` lấy cấu hình công khai an toàn qua `GET /api/supabase/realtime-config` (hoặc `ic3-supabase-config-changed`), đăng ký kênh `supabase_realtime` theo dõi `INSERT/UPDATE/DELETE` trên `student_task_submissions` và `student_break_states` (fallback SSE `/api/live-events` khi chạy Local DB + đồng bộ nhẹ khi quay lại tab `focus`/`visibilitychange`), sau đó gọi `GET /api/live-activity` hợp nhất âm thầm `submissions`, `breakStates`, `serverNow` vào state mà không làm giật/mất thao tác đang nhập và bật Toast thông báo khi có bài nộp mới.
+2. **Đồng bộ Realtime Hai chiều (Bài tập Giao ↔ Lịch sử Nộp bài, Giải lao & Thi đấu Realtime)**:
+   - **Mục 8 trong `SUPABASE_SCHEMA_SQL`** bật `REPLICA IDENTITY FULL` và đăng ký **8 bảng** (`class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states`, `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`) vào publication `supabase_realtime`.
+   - **Admin → Học sinh:** Khi GV lưu `PUT /api/class-tasks/:classId` hoặc thao tác cấu hình/phòng thi đấu, dữ liệu thay đổi phát sự kiện Realtime qua `supabase_realtime` để App Học sinh tự cập nhật ngay không cần F5.
+   - **Học sinh → Admin:** `src/App.tsx` lấy cấu hình công khai an toàn qua `GET /api/supabase/realtime-config` (hoặc `ic3-supabase-config-changed`), đăng ký kênh `supabase_realtime` theo dõi `INSERT/UPDATE/DELETE` trên `student_task_submissions`, `student_break_states` và (riêng `master`) **4 bảng thi đấu** (fallback SSE `/api/live-events` với `event: activity` và `event: battle` khi chạy Local DB + đồng bộ nhẹ khi quay lại tab `focus`/`visibilitychange`), sau đó gọi `GET /api/live-activity` hợp nhất âm thầm qua `mergeLiveActivityIntoDatabase()` mà không làm giật/mất thao tác đang nhập và bật Toast thông báo khi có bài nộp mới.
 
 3. **Định tuyến Vercel (`vercel.json` + `api/index.ts`)**:
    - `vercel.json` cấu hình build `npm run build` → `dist`, giới hạn thời gian chạy Serverless function `api/index.ts` là `30s`, và rewrite:
@@ -134,8 +134,8 @@ Kịch bản SQL tại `src/data/seedData.ts` định nghĩa **17 bảng** trong
 5. **RLS & Hàm giờ máy chủ:** Bật RLS cho 17 bảng + hàm `public.get_server_now()` trả `now()`.
 6. **Storage `hotspot-images`:** Bucket công khai + 4 policy RLS trên `storage.objects`.
 7. **Section 8 — Đồng bộ Realtime (Supabase Realtime):**
-   - Bật `REPLICA IDENTITY FULL` cho `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states`.
-   - Thêm cả 4 bảng trên vào publication `supabase_realtime` một cách idempotent (`pg_publication_tables`).
+   - Bật `REPLICA IDENTITY FULL` cho **8 bảng**: `class_task_configs`, `class_tasks`, `student_task_submissions`, `student_break_states`, `class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`.
+   - Thêm cả 8 bảng trên vào publication `supabase_realtime` một cách idempotent (`pg_publication_tables`).
 
 ---
 

@@ -15,6 +15,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   scopedSchoolId,
   loading = false,
 }) => {
+  const visibleSchools = useMemo(
+    () =>
+      scopedSchoolId
+        ? db.schools.filter((s) => s.id === scopedSchoolId)
+        : db.schools,
+    [db.schools, scopedSchoolId]
+  );
+
   const visibleClasses = useMemo(
     () =>
       scopedSchoolId
@@ -23,21 +31,47 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     [db.classes, scopedSchoolId]
   );
 
+  const [schoolFilter, setSchoolFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'fail'>('all');
 
-  const visibleClassIds = new Set(visibleClasses.map((c) => c.id));
-  const classMap = new Map(db.classes.map((c) => [c.id, c]));
+  const effectiveSchoolFilter = scopedSchoolId
+    ? scopedSchoolId
+    : schoolFilter !== 'all' && visibleSchools.some((s) => s.id === schoolFilter)
+      ? schoolFilter
+      : 'all';
+
+  const filteredClasses = useMemo(
+    () =>
+      effectiveSchoolFilter === 'all'
+        ? visibleClasses
+        : visibleClasses.filter((c) => c.schoolId === effectiveSchoolFilter),
+    [visibleClasses, effectiveSchoolFilter]
+  );
+
+  const effectiveClassFilter =
+    classFilter !== 'all' && filteredClasses.some((c) => c.id === classFilter)
+      ? classFilter
+      : 'all';
+
+  const filteredClassIds = useMemo(
+    () => new Set(filteredClasses.map((c) => c.id)),
+    [filteredClasses]
+  );
+  const classMap = useMemo(
+    () => new Map(db.classes.map((c) => [c.id, c])),
+    [db.classes]
+  );
 
   const filteredSubmissions = useMemo(() => {
     return db.submissions.filter((s) => {
-      if (!visibleClassIds.has(s.classId)) return false;
-      if (classFilter !== 'all' && s.classId !== classFilter) return false;
+      if (!filteredClassIds.has(s.classId)) return false;
+      if (effectiveClassFilter !== 'all' && s.classId !== effectiveClassFilter) return false;
       if (statusFilter === 'pass' && !s.metMinScore) return false;
       if (statusFilter === 'fail' && s.metMinScore) return false;
       return true;
     });
-  }, [db.submissions, visibleClassIds, classFilter, statusFilter]);
+  }, [db.submissions, filteredClassIds, effectiveClassFilter, statusFilter]);
 
   const studentSummary = useMemo(() => {
     const map = new Map<
@@ -83,10 +117,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       db.battleRooms.filter(
         (r) =>
           r.status === 'finished' &&
-          visibleClassIds.has(r.classId) &&
-          (classFilter === 'all' || r.classId === classFilter)
+          filteredClassIds.has(r.classId) &&
+          (effectiveClassFilter === 'all' || r.classId === effectiveClassFilter)
       ),
-    [db.battleRooms, visibleClassIds, classFilter]
+    [db.battleRooms, filteredClassIds, effectiveClassFilter]
   );
 
   function handleExportCsv() {
@@ -109,19 +143,55 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* Filter & Export Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Lọc báo cáo theo lớp"
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-            className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-          >
-            <option value="all">Tất cả các lớp</option>
-            {visibleClasses.map((c) => (
-              <option key={c.id} value={c.id}>
-                Lớp {c.name}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              id="report-school-select"
+              data-testid="report-school-select"
+              aria-label="Lọc báo cáo theo trường"
+              value={effectiveSchoolFilter}
+              disabled={Boolean(scopedSchoolId) || visibleSchools.length === 0}
+              onChange={(e) => {
+                setSchoolFilter(e.target.value);
+                setClassFilter('all');
+              }}
+              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+            >
+              <option value="all">Tất cả các trường</option>
+              {visibleSchools.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+
+            <span
+              aria-hidden="true"
+              className="text-slate-400 dark:text-slate-500 text-sm"
+            >
+              ›
+            </span>
+
+            <select
+              id="report-class-select"
+              data-testid="report-class-select"
+              aria-label="Lọc báo cáo theo lớp"
+              value={effectiveClassFilter}
+              disabled={filteredClasses.length === 0}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+            >
+              <option value="all">
+                {effectiveSchoolFilter === 'all'
+                  ? 'Tất cả các lớp'
+                  : 'Tất cả lớp trong trường'}
               </option>
-            ))}
-          </select>
+              {filteredClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Lớp {c.name} ({c.grade})
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
             {[
@@ -244,9 +314,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* Finished Battle Archive */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-        <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-          Lịch sử Các trận Thi đấu đã Kết thúc ({finishedBattles.length})
-        </h2>
+        <div>
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+            Lịch sử Các trận Thi đấu đã Kết thúc ({finishedBattles.length})
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Phòng thi đấu không sử dụng được dọn tự động sau 1 ngày; toàn bộ kết quả điểm học sinh đã được lưu lâu dài trong <strong>Chi tiết Lịch sử Nộp bài</strong> (chế độ Thi thử) và mục <strong>Thi đấu Realtime</strong>.
+          </p>
+        </div>
         {loading ? (
           <ListSkeleton
             variant="detailed"

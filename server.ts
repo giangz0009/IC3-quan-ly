@@ -2,12 +2,17 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { createApp } from './server/app.js';
+import { createApp, cleanupExpiredBattleRoomsLocal } from './server/app.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 
 async function startServer() {
   const app = createApp();
+
+  const battleCleanupTimer = setInterval(() => {
+    cleanupExpiredBattleRoomsLocal();
+  }, 60_000);
+  battleCleanupTimer.unref?.();
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

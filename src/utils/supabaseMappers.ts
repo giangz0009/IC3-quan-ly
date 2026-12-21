@@ -439,6 +439,10 @@ export function mapSubmissionsFromRows(
       requiredAttempts: Number(row.required_attempts ?? 1),
       minScore: Number(row.min_score ?? 0),
       metMinScore: Boolean(row.met_min_score),
+      answersSnapshot:
+        row.answers_snapshot && typeof row.answers_snapshot === 'object'
+          ? (row.answers_snapshot as Record<string, unknown>)
+          : undefined,
     };
   });
 }
@@ -459,6 +463,7 @@ export function mapSubmissionToRow(sub: AdminTaskStatRecord) {
     required_attempts: sub.requiredAttempts,
     min_score: sub.minScore,
     met_min_score: sub.metMinScore,
+    answers_snapshot: sub.answersSnapshot ?? null,
     completed_at: sub.completedAt,
   };
 }

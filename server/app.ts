@@ -21,19 +21,25 @@ import type {
   TeacherAccountStatus,
 } from '../src/types/ic3.js';
 import {
+  buildBattleSubmissionRecordsForRoom,
   calculateIC3Score,
   canDeleteOrDemoteMaster,
   computeBattleBreakRewardState,
   computeBreakUnlockState,
+  findBlockingLobbyBattleRoom,
+  findExpiredBattleRoomIds,
   findInactiveTaskPartError,
+  formatBattleTimeLimitMinutes,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
   getDefaultLevelsForClassGrade,
+  getNextBattleMatchRoundOnReset,
   getNextTopicOrder,
   isSafeRemoteSupabaseUrl,
   isStudentBreakUnlocked,
   isValidStudentRankInput,
   joinStudentFullName,
+  mergeBattleConfigPreservingMatchRound,
   mergeQuestionBankImport,
   mergeRemoteTeachersWithLocal,
   normalizeAdminRole,
@@ -92,6 +98,7 @@ import {
   batchDeleteSubmissionsOnSupabase,
   batchCreateStudentsOnSupabase,
   batchUpdatePartsReadinessOnSupabase,
+  cleanupExpiredBattleRoomsOnSupabase,
   createBattleRoomOnSupabase,
   createCategoryOnSupabase,
   createClassOnSupabase,
@@ -103,6 +110,7 @@ import {
   createStudentOnSupabase,
   createSubmissionOnSupabase,
   deleteCategoryOnSupabase,
+  deleteBattleRoomOnSupabase,
   deleteClassOnSupabase,
   deleteHotspotImagesOnSupabaseServer,
   deleteModuleOnSupabase,
@@ -146,6 +154,64 @@ import {
   uploadHotspotImageOnSupabaseServer,
   upsertSingleTeacherOnSupabaseServer,
 } from './supabaseStore.js';
+
+function upsertBattleRoomSubmissionsLocal(
+  db: AdminDatabase,
+  room: BattleRoomState,
+  completedAt?: string
+): number {
+  if (!room.participants || room.participants.length === 0) return 0;
+  const schoolId = db.classes.find((c) => c.id === room.classId)?.schoolId ?? '';
+  if (!schoolId) return 0;
+  const records = buildBattleSubmissionRecordsForRoom({
+    room,
+    schoolId,
+    completedAt,
+  });
+  if (records.length === 0) return 0;
+
+  for (const rec of records) {
+    const idx = db.submissions.findIndex((s) => s.id === rec.id);
+    if (idx >= 0) {
+      db.submissions[idx] = rec;
+    } else {
+      db.submissions.push(rec);
+    }
+  }
+  return records.length;
+}
+
+export function cleanupExpiredBattleRoomsLocal(
+  nowMs: number = Date.now(),
+  options?: {
+    lobbyIdleMs?: number;
+    finishedGraceMs?: number;
+  }
+): { deletedIds: string[]; deletedCount: number; savedSubmissionsCount: number } {
+  const db = getLocalDb();
+  const deletedIds = findExpiredBattleRoomIds(db.battleRooms, nowMs, options);
+  if (deletedIds.length === 0) {
+    return { deletedIds: [], deletedCount: 0, savedSubmissionsCount: 0 };
+  }
+  const deletedSet = new Set(deletedIds);
+  let savedSubmissionsCount = 0;
+  for (const room of db.battleRooms) {
+    if (!deletedSet.has(room.id)) continue;
+    if (
+      (room.status === 'playing' || room.status === 'finished') &&
+      room.participants.length > 0
+    ) {
+      savedSubmissionsCount += upsertBattleRoomSubmissionsLocal(
+        db,
+        room,
+        room.finishedAt || room.endsAt || new Date(nowMs).toISOString()
+      );
+    }
+  }
+  db.battleRooms = db.battleRooms.filter((r) => !deletedSet.has(r.id));
+  saveLocalDb();
+  return { deletedIds, deletedCount: deletedIds.length, savedSubmissionsCount };
+}
 
 interface AuthedRequest extends express.Request {
   authTeacher?: Omit<AdminTeacher, 'password'>;
@@ -499,11 +565,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   const parseQuestionFromImage =
     options.parseQuestionFromImage ?? parseQuestionFromImageWithGemini;
 
-  const localLiveSubscribers = new Set<() => void>();
-  const broadcastLocalLiveEvent = () => {
+  const localLiveSubscribers = new Set<(kind: 'activity' | 'battle') => void>();
+  const broadcastLocalLiveEvent = (kind: 'activity' | 'battle' = 'activity') => {
     for (const notifyClient of localLiveSubscribers) {
       try {
-        notifyClient();
+        notifyClient(kind);
       } catch {
         // Ignore broken SSE listeners
       }
@@ -837,6 +903,9 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       if (sbClient) {
         try {
+          await cleanupExpiredBattleRoomsOnSupabase(sbClient).catch(
+            () => undefined
+          );
           const remoteDb = await fetchAdminDatabaseFromSupabase(sbClient, {
             includeTeachers: canViewTeachers,
             seedFallbackTeachers: localDb.teachers,
@@ -853,6 +922,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         } catch (err) {
           if (isMissingSchemaError(err)) {
             const nowMs = Date.now();
+            cleanupExpiredBattleRoomsLocal(nowMs);
             return res.json({
               ...localDb,
               serverNow: new Date(nowMs).toISOString(),
@@ -867,6 +937,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       }
 
       const nowMs = Date.now();
+      cleanupExpiredBattleRoomsLocal(nowMs);
       return res.json({
         ...localDb,
         serverNow: new Date(nowMs).toISOString(),
@@ -890,12 +961,15 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
   app.get(
     '/api/live-activity',
     requireAuth,
-    asyncHandler(async (req, res) => {
+    asyncHandler(async (req: AuthedRequest, res) => {
       const { client: sbClient } = resolveSupabaseFromRequest(req);
       const localDb = getLocalDb();
+      const includeBattle = req.authTeacher?.role === 'master';
       if (sbClient) {
         try {
-          const live = await fetchLiveActivityFromSupabase(sbClient);
+          const live = await fetchLiveActivityFromSupabase(sbClient, {
+            includeBattle,
+          });
           return res.json(live);
         } catch (err) {
           if (!isMissingSchemaError(err)) {
@@ -910,6 +984,12 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         breakStates: localDb.breakStates.map((b) =>
           resolveBreakStateAtTime(b, nowMs)
         ),
+        ...(includeBattle
+          ? {
+              battleConfigs: localDb.battleConfigs,
+              battleRooms: localDb.battleRooms,
+            }
+          : {}),
       });
     })
   );
@@ -921,8 +1001,8 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
     res.flushHeaders?.();
     res.write(': connected\n\n');
 
-    const sendActivity = () => {
-      res.write(`event: activity\ndata: ${Date.now()}\n\n`);
+    const sendActivity = (kind: 'activity' | 'battle') => {
+      res.write(`event: ${kind}\ndata: ${Date.now()}\n\n`);
     };
     localLiveSubscribers.add(sendActivity);
 
@@ -3645,16 +3725,42 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         db.battleConfigs[idx] = config;
       }
 
-      const lobby = db.battleRooms.find(
+      const lobbyRooms = db.battleRooms.filter(
         (r) => r.classId === classId && r.status === 'lobby'
       );
-      if (lobby) {
-        lobby.configSnapshot = config;
+      for (const lobby of lobbyRooms) {
+        lobby.configSnapshot = mergeBattleConfigPreservingMatchRound(
+          config,
+          lobby.configSnapshot
+        );
         lobby.questionIds = config.questionIds;
       }
 
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.json(config);
+    })
+  );
+
+  app.post(
+    '/api/battle-rooms/cleanup',
+    requireRoles('master'),
+    asyncHandler(async (req, res) => {
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const result = await cleanupExpiredBattleRoomsOnSupabase(client);
+        return res.json(result);
+      }
+      const result = cleanupExpiredBattleRoomsLocal();
+      if (result.savedSubmissionsCount > 0) {
+        broadcastLocalLiveEvent('activity');
+      } else if (result.deletedCount > 0) {
+        broadcastLocalLiveEvent('battle');
+      }
+      return res.json({
+        deletedIds: result.deletedIds,
+        deletedCount: result.deletedCount,
+      });
     })
   );
 
@@ -3668,6 +3774,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         const room = await createBattleRoomOnSupabase(client, String(classId));
         return res.status(201).json(room);
       }
+      cleanupExpiredBattleRoomsLocal();
       const db = getLocalDb();
       const cfg = db.battleConfigs.find((c) => c.classId === classId);
       if (!cfg) {
@@ -3676,11 +3783,14 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
             'Vui lòng lưu cấu hình Thi đấu cho lớp trước khi mở phòng.',
         });
       }
+      const existingLobby = findBlockingLobbyBattleRoom(db.battleRooms, classId);
+      if (existingLobby) {
+        return res.status(409).json({
+          error:
+            'Lớp đang có một phòng chờ chưa bắt đầu. Hãy bắt đầu trận đó trước khi tạo thêm phòng mới.',
+        });
+      }
       const now = new Date().toISOString();
-      const classStudents = db.students
-        .filter((s) => s.classId === classId)
-        .slice(0, 6);
-
       const roomId = makeId('room');
       const room: BattleRoomState = {
         id: roomId,
@@ -3688,41 +3798,14 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         status: 'lobby',
         questionIds: cfg.questionIds,
         configSnapshot: cfg,
-        participants: classStudents.slice(0, 3).map((st) => ({
-          roomId,
-          studentId: st.id,
-          studentName: st.fullName,
-          studentCode: st.studentCode,
-          connected: true,
-          answeredCount: 0,
-          correctCount: 0,
-          score: 0,
-          durationSeconds: 0,
-          finished: false,
-          shieldCharges: 0,
-          pendingCardChoices: 0,
-          attacksUsed: 0,
-          defensesUsed: 0,
-          attacksBlocked: 0,
-          activeDebuffs: [],
-          currentPairCount: 0,
-          currentPairElapsedSeconds: 0,
-          joinedAt: now,
-        })),
-        events: classStudents.slice(0, 3).map((st) => ({
-          id: makeId('ev'),
-          roomId,
-          type: 'join' as const,
-          message: `${st.fullName} (${st.studentCode}) đã vào phòng chờ.`,
-          actorStudentId: st.id,
-          actorStudentName: st.fullName,
-          createdAt: now,
-        })),
+        participants: [],
+        events: [],
         createdAt: now,
       };
 
       db.battleRooms.unshift(room);
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.status(201).json(room);
     })
   );
@@ -3782,6 +3865,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         createdAt: now,
       });
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.json(room);
     })
   );
@@ -3814,10 +3898,11 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         id: makeId('ev'),
         roomId: room.id,
         type: 'start',
-        message: `Giáo viên đã phát lệnh BẮT ĐẦU trận đấu (${room.questionIds.length} câu hỏi, ${room.configSnapshot.timeLimitSeconds}s).`,
+        message: `Giáo viên đã phát lệnh BẮT ĐẦU trận đấu (${room.questionIds.length} câu hỏi, ${formatBattleTimeLimitMinutes(room.configSnapshot.timeLimitSeconds)}).`,
         createdAt: now.toISOString(),
       });
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.json(room);
     })
   );
@@ -3965,6 +4050,7 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
 
       room.events = room.events.slice(0, 40);
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.json(room);
     })
   );
@@ -4017,14 +4103,17 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         }
       }
 
+      upsertBattleRoomSubmissionsLocal(db, room, now);
+
       room.events.unshift({
         id: makeId('ev'),
         roomId: room.id,
         type: 'finish',
-        message: `Giáo viên đã kết thúc trận đấu. Trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`,
+        message: `Giáo viên đã kết thúc trận đấu. Đã lưu kết quả vào Lịch sử Nộp bài và trao thưởng Top ${room.configSnapshot.topRewardCount} (+${room.configSnapshot.breakRewardMinutes} phút giải lao).`,
         createdAt: now,
       });
       saveLocalDb();
+      broadcastLocalLiveEvent();
       return res.json(room);
     })
   );
@@ -4041,7 +4130,30 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       const db = getLocalDb();
       const room = db.battleRooms.find((r) => r.id === req.params.roomId);
       if (!room) return res.status(404).json({ error: 'Không tìm thấy phòng.' });
+      if (room.status !== 'lobby') {
+        const existingLobby = findBlockingLobbyBattleRoom(
+          db.battleRooms,
+          room.classId,
+          room.id
+        );
+        if (existingLobby) {
+          return res.status(409).json({
+            error:
+              'Lớp đang có một phòng chờ khác chưa bắt đầu. Không thể đặt lại phòng này về Phòng chờ.',
+          });
+        }
+      }
       const now = new Date().toISOString();
+      const nextMatchRound = getNextBattleMatchRoundOnReset(
+        room.status,
+        room.configSnapshot
+      );
+      if (nextMatchRound !== (room.configSnapshot.matchRound ?? 1)) {
+        room.configSnapshot = {
+          ...room.configSnapshot,
+          matchRound: nextMatchRound,
+        };
+      }
       room.status = 'lobby';
       room.startedAt = undefined;
       room.endsAt = undefined;
@@ -4066,12 +4178,44 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
           id: makeId('ev'),
           roomId: room.id,
           type: 'join',
-          message: 'Phòng thi đấu đã được giáo viên đặt lại về trạng thái Phòng chờ.',
+          message:
+            nextMatchRound > 1
+              ? `Phòng thi đấu đã được đặt lại về Phòng chờ cho lượt đấu thứ ${nextMatchRound} (kết quả lượt cũ vẫn giữ nguyên).`
+              : 'Phòng thi đấu đã được giáo viên đặt lại về trạng thái Phòng chờ.',
           createdAt: now,
         },
       ];
       saveLocalDb();
+      broadcastLocalLiveEvent('battle');
       return res.json(room);
+    })
+  );
+
+  app.delete(
+    '/api/battle-rooms/:roomId',
+    requireRoles('master'),
+    asyncHandler(async (req, res) => {
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const result = await deleteBattleRoomOnSupabase(client, req.params.roomId);
+        return res.json(result);
+      }
+      const db = getLocalDb();
+      const idx = db.battleRooms.findIndex((r) => r.id === req.params.roomId);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Không tìm thấy phòng.' });
+      }
+      const room = db.battleRooms[idx];
+      if (room.status !== 'lobby') {
+        return res.status(409).json({
+          error:
+            'Chỉ có thể hủy/xóa phòng đang ở trạng thái Phòng chờ chưa bắt đầu.',
+        });
+      }
+      db.battleRooms.splice(idx, 1);
+      saveLocalDb();
+      broadcastLocalLiveEvent('battle');
+      return res.json({ ok: true, deletedId: room.id });
     })
   );
 

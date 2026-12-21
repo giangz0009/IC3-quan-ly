@@ -227,6 +227,24 @@ export interface ClassTaskConfig {
   tasks: ClassTaskItem[];
 }
 
+export interface BattleSubmissionSnapshot {
+  source: 'battle_realtime';
+  quizMode: 'exam';
+  roomId: string;
+  matchRound?: number;
+  rank: number;
+  rewardedBreakMinutes: number;
+  questionSetId: string | null;
+  questionSetName: string;
+  moduleFilter: 'all' | IC3Module;
+  standardBank: {
+    level: string;
+    category: string;
+    contentCode: string;
+  } | null;
+  questionIds: string[];
+}
+
 export interface AdminTaskStatRecord {
   id: string;
   studentId: string;
@@ -245,6 +263,7 @@ export interface AdminTaskStatRecord {
   requiredAttempts: number;
   minScore: number;
   metMinScore: boolean;
+  answersSnapshot?: BattleSubmissionSnapshot | Record<string, unknown> | null;
 }
 
 export interface StudentBreakState {
@@ -270,6 +289,7 @@ export interface ClassBattleConfig {
   topRewardCount: number;
   breakRewardMinutes: number;
   timeLimitSeconds: number;
+  matchRound?: number;
   updatedAt: string;
 }
 

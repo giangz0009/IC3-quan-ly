@@ -23,20 +23,26 @@ import type {
 } from '../src/types/ic3.js';
 import {
   buildAdminTeachersSupabasePayload,
+  buildBattleSubmissionRecordsForRoom,
   buildQuestionBankSupabasePayload,
   calculateIC3Score,
   collectHotspotStoragePathsToDelete,
   computeBattleBreakRewardState,
   computeBreakUnlockState,
   filterUnreferencedStoragePaths,
+  findBlockingLobbyBattleRoom,
+  findExpiredBattleRoomIds,
   findInactiveTaskPartError,
+  formatBattleTimeLimitMinutes,
   generateNextStudentCode,
   getDefaultInstructionForQuestionType,
   getDefaultLevelsForClassGrade,
+  getNextBattleMatchRoundOnReset,
   getNextTopicOrder,
   getObsoleteQuestionStoragePathsOnUpdate,
   isStudentBreakUnlocked,
   joinStudentFullName,
+  mergeBattleConfigPreservingMatchRound,
   normalizeAdminRole,
   normalizeClassPrimaryLevels,
   normalizeHotspotStoragePath,
@@ -637,12 +643,16 @@ export async function fetchAdminDatabaseFromSupabase(
 }
 
 export async function fetchLiveActivityFromSupabase(
-  client: SupabaseClient
+  client: SupabaseClient,
+  options?: { includeBattle?: boolean }
 ): Promise<{
   serverNow: string;
   submissions: AdminTaskStatRecord[];
   breakStates: StudentBreakState[];
+  battleConfigs?: ClassBattleConfig[];
+  battleRooms?: BattleRoomState[];
 }> {
+  const includeBattle = Boolean(options?.includeBattle);
   const [studentsRes, tasksRes, submissionsRes, breakStatesRes] =
     await Promise.all([
       client.from('students').select('id, full_name, student_code'),
@@ -661,6 +671,45 @@ export async function fetchLiveActivityFromSupabase(
     'Lỗi đọc bảng student_task_submissions'
   );
   assertNoError(breakStatesRes.error, 'Lỗi đọc bảng student_break_states');
+
+  let battleConfigs: ClassBattleConfig[] | undefined;
+  let battleRooms: BattleRoomState[] | undefined;
+  if (includeBattle) {
+    const [
+      battleConfigsRes,
+      battleRoomsRes,
+      battleParticipantsRes,
+      battleEventsRes,
+    ] = await Promise.all([
+      client.from('class_battle_configs').select('*'),
+      client
+        .from('battle_rooms')
+        .select('*')
+        .order('created_at', { ascending: false }),
+      client.from('battle_participants').select('*'),
+      client
+        .from('battle_events')
+        .select('*')
+        .order('created_at', { ascending: false }),
+    ]);
+
+    assertNoError(battleConfigsRes.error, 'Lỗi đọc bảng class_battle_configs');
+    assertNoError(battleRoomsRes.error, 'Lỗi đọc bảng battle_rooms');
+    assertNoError(
+      battleParticipantsRes.error,
+      'Lỗi đọc bảng battle_participants'
+    );
+    assertNoError(battleEventsRes.error, 'Lỗi đọc bảng battle_events');
+
+    battleConfigs = (battleConfigsRes.data ?? []).map((r) =>
+      mapBattleConfigRowToDomain(r as Record<string, unknown>)
+    );
+    battleRooms = mapBattleRoomsFromRows(
+      (battleRoomsRes.data ?? []) as Array<Record<string, unknown>>,
+      (battleParticipantsRes.data ?? []) as Array<Record<string, unknown>>,
+      (battleEventsRes.data ?? []) as Array<Record<string, unknown>>
+    );
+  }
 
   const students = (studentsRes.data ?? []).map((r) =>
     mapStudentRowToDomain(r as Record<string, unknown>)
@@ -709,6 +758,7 @@ export async function fetchLiveActivityFromSupabase(
     serverNow: new Date(nowMs).toISOString(),
     submissions,
     breakStates,
+    ...(includeBattle ? { battleConfigs, battleRooms } : {}),
   };
 }
 
@@ -3450,23 +3500,139 @@ export async function saveBattleConfigOnSupabase(
     .upsert(mapBattleConfigToRow(config), { onConflict: 'class_id' });
   assertNoError(cfgErr, 'Lỗi lưu cấu hình thi đấu lên Supabase');
 
-  const { error: lobbyErr } = await client
+  const { data: lobbyRows, error: lobbyFetchErr } = await client
     .from('battle_rooms')
-    .update({
-      config_snapshot: config,
-      question_ids: config.questionIds,
-    })
+    .select('id, config_snapshot')
     .eq('class_id', classId)
     .eq('status', 'lobby');
-  assertNoError(lobbyErr, 'Lỗi cập nhật phòng chờ thi đấu trên Supabase');
+  assertNoError(lobbyFetchErr, 'Lỗi đọc phòng chờ thi đấu trên Supabase');
+
+  for (const row of (lobbyRows ?? []) as Array<Record<string, unknown>>) {
+    const mergedSnapshot = mergeBattleConfigPreservingMatchRound(
+      config,
+      row.config_snapshot as { matchRound?: number | null } | null | undefined
+    );
+    const { error: lobbyErr } = await client
+      .from('battle_rooms')
+      .update({
+        config_snapshot: mergedSnapshot,
+        question_ids: config.questionIds,
+      })
+      .eq('id', String(row.id ?? ''))
+      .eq('status', 'lobby');
+    assertNoError(lobbyErr, 'Lỗi cập nhật phòng chờ thi đấu trên Supabase');
+  }
 
   return config;
+}
+
+async function persistBattleRoomSubmissionsOnSupabase(
+  client: SupabaseClient,
+  room: BattleRoomState,
+  completedAt?: string
+): Promise<number> {
+  if (!room.participants || room.participants.length === 0) return 0;
+
+  const { data: clsRow, error: clsErr } = await client
+    .from('classes')
+    .select('school_id')
+    .eq('id', room.classId)
+    .maybeSingle();
+  assertNoError(clsErr, 'Lỗi đọc trường của lớp khi lưu kết quả thi đấu');
+
+  const schoolId = String((clsRow as Record<string, unknown> | null)?.school_id ?? '');
+  if (!schoolId) return 0;
+
+  const records = buildBattleSubmissionRecordsForRoom({
+    room,
+    schoolId,
+    completedAt,
+  });
+  if (records.length === 0) return 0;
+
+  const { error: upsertErr } = await client
+    .from('student_task_submissions')
+    .upsert(records.map(mapSubmissionToRow), { onConflict: 'id' });
+  assertNoError(upsertErr, 'Lỗi lưu kết quả thi đấu vào lịch sử nộp bài');
+
+  return records.length;
+}
+
+export async function cleanupExpiredBattleRoomsOnSupabase(
+  client: SupabaseClient,
+  nowMs: number = Date.now(),
+  options?: {
+    lobbyIdleMs?: number;
+    finishedGraceMs?: number;
+  }
+): Promise<{ deletedIds: string[]; deletedCount: number }> {
+  const { data: rows, error: listErr } = await client
+    .from('battle_rooms')
+    .select(
+      'id, status, ends_at, started_at, finished_at, created_at, config_snapshot'
+    );
+  assertNoError(listErr, 'Lỗi kiểm tra phòng thi đấu hết hạn trên Supabase');
+
+  const candidates = (rows ?? []).map((r) => {
+    const row = r as Record<string, unknown>;
+    return {
+      id: String(row.id ?? ''),
+      status: String(row.status ?? 'lobby') as 'lobby' | 'playing' | 'finished',
+      endsAt: row.ends_at ? String(row.ends_at) : undefined,
+      startedAt: row.started_at ? String(row.started_at) : undefined,
+      finishedAt: row.finished_at ? String(row.finished_at) : undefined,
+      createdAt: row.created_at ? String(row.created_at) : undefined,
+      configSnapshot: (row.config_snapshot as { timeLimitSeconds?: number } | undefined) ?? undefined,
+    };
+  });
+
+  const expiredIds = findExpiredBattleRoomIds(candidates, nowMs, options);
+  if (expiredIds.length === 0) {
+    return { deletedIds: [], deletedCount: 0 };
+  }
+
+  const candidateById = new Map(candidates.map((c) => [c.id, c]));
+  const safeIdsToDelete: string[] = [];
+  for (const roomId of expiredIds) {
+    const cand = candidateById.get(roomId);
+    if (cand && (cand.status === 'playing' || cand.status === 'finished')) {
+      try {
+        const fullRoom = await fetchBattleRoomById(client, roomId);
+        if (fullRoom.participants.length > 0) {
+          await persistBattleRoomSubmissionsOnSupabase(
+            client,
+            fullRoom,
+            fullRoom.finishedAt || fullRoom.endsAt || new Date(nowMs).toISOString()
+          );
+        }
+        safeIdsToDelete.push(roomId);
+      } catch {
+        // Keep room untouched if persisting student battle results fails, preventing data loss
+      }
+    } else {
+      safeIdsToDelete.push(roomId);
+    }
+  }
+
+  if (safeIdsToDelete.length === 0) {
+    return { deletedIds: [], deletedCount: 0 };
+  }
+
+  const { error: delErr } = await client
+    .from('battle_rooms')
+    .delete()
+    .in('id', safeIdsToDelete);
+  assertNoError(delErr, 'Lỗi tự động xóa phòng thi đấu hết hạn trên Supabase');
+
+  return { deletedIds: safeIdsToDelete, deletedCount: safeIdsToDelete.length };
 }
 
 export async function createBattleRoomOnSupabase(
   client: SupabaseClient,
   classId: string
 ): Promise<BattleRoomState> {
+  await cleanupExpiredBattleRoomsOnSupabase(client).catch(() => undefined);
+
   const { data: cfgRow, error: cfgErr } = await client
     .from('class_battle_configs')
     .select('*')
@@ -3481,50 +3647,31 @@ export async function createBattleRoomOnSupabase(
   }
   const cfg = mapBattleConfigRowToDomain(cfgRow as Record<string, unknown>);
 
-  const { data: studentRows, error: stErr } = await client
-    .from('students')
-    .select('*')
+  const { data: lobbyRows, error: lobbyErr } = await client
+    .from('battle_rooms')
+    .select('id, class_id, status')
     .eq('class_id', classId)
-    .order('created_at', { ascending: true })
-    .limit(3);
-  assertNoError(stErr, 'Lỗi đọc danh sách học sinh vào phòng chờ');
-
-  const classStudents = (studentRows ?? []).map((r) =>
-    mapStudentRowToDomain(r as Record<string, unknown>)
+    .eq('status', 'lobby');
+  assertNoError(lobbyErr, 'Lỗi kiểm tra phòng chờ hiện tại trên Supabase');
+  const existingLobby = findBlockingLobbyBattleRoom(
+    (lobbyRows ?? []).map((r) => ({
+      id: String((r as Record<string, unknown>).id ?? ''),
+      classId: String((r as Record<string, unknown>).class_id ?? ''),
+      status: String((r as Record<string, unknown>).status ?? ''),
+    })),
+    classId
   );
+  if (existingLobby) {
+    throw new SupabaseStoreError(
+      409,
+      'Lớp đang có một phòng chờ chưa bắt đầu. Hãy bắt đầu trận đó trước khi tạo thêm phòng mới.'
+    );
+  }
 
   const now = new Date().toISOString();
   const roomId = makeUuid();
-  const participants: BattleParticipant[] = classStudents.map((st) => ({
-    roomId,
-    studentId: st.id,
-    studentName: st.fullName,
-    studentCode: st.studentCode,
-    connected: true,
-    answeredCount: 0,
-    correctCount: 0,
-    score: 0,
-    durationSeconds: 0,
-    finished: false,
-    shieldCharges: 0,
-    pendingCardChoices: 0,
-    attacksUsed: 0,
-    defensesUsed: 0,
-    attacksBlocked: 0,
-    activeDebuffs: [],
-    currentPairCount: 0,
-    currentPairElapsedSeconds: 0,
-    joinedAt: now,
-  }));
-  const events: BattleEvent[] = classStudents.map((st) => ({
-    id: makeUuid(),
-    roomId,
-    type: 'join',
-    message: `${st.fullName} (${st.studentCode}) đã vào phòng chờ.`,
-    actorStudentId: st.id,
-    actorStudentName: st.fullName,
-    createdAt: now,
-  }));
+  const participants: BattleParticipant[] = [];
+  const events: BattleEvent[] = [];
 
   const room: BattleRoomState = {
     id: roomId,
@@ -3541,19 +3688,6 @@ export async function createBattleRoomOnSupabase(
     .from('battle_rooms')
     .insert(mapBattleRoomToRow(room));
   assertNoError(roomInsErr, 'Lỗi mở phòng thi đấu mới trên Supabase');
-
-  if (participants.length > 0) {
-    const { error: partInsErr } = await client
-      .from('battle_participants')
-      .insert(participants.map(mapBattleParticipantToRow));
-    assertNoError(partInsErr, 'Lỗi thêm thí sinh vào phòng thi đấu');
-  }
-  if (events.length > 0) {
-    const { error: evInsErr } = await client
-      .from('battle_events')
-      .insert(events.map(mapBattleEventToRow));
-    assertNoError(evInsErr, 'Lỗi ghi diễn biến phòng thi đấu');
-  }
 
   return room;
 }
@@ -3646,7 +3780,7 @@ export async function startBattleRoomOnSupabase(
     id: makeUuid(),
     roomId: room.id,
     type: 'start',
-    message: `Giáo viên đã phát lệnh BẮT ĐẦU trận đấu (${room.questionIds.length} câu hỏi, ${room.configSnapshot.timeLimitSeconds}s).`,
+    message: `Giáo viên đã phát lệnh BẮT ĐẦU trận đấu (${room.questionIds.length} câu hỏi, ${formatBattleTimeLimitMinutes(room.configSnapshot.timeLimitSeconds)}).`,
     createdAt: now.toISOString(),
   };
 
@@ -3925,6 +4059,8 @@ export async function finishBattleRoomOnSupabase(
     assertNoError(r.error, 'Lỗi kết thúc phòng đấu trên Supabase');
   }
 
+  await persistBattleRoomSubmissionsOnSupabase(client, room, now);
+
   room.events.unshift(finishEvent);
   return room;
 }
@@ -3934,7 +4070,41 @@ export async function resetBattleRoomOnSupabase(
   roomId: string
 ): Promise<BattleRoomState> {
   const room = await fetchBattleRoomById(client, roomId);
+  if (room.status !== 'lobby') {
+    const normalizedCurrentId = ensureSupabaseUuid(room.id);
+    const { data: lobbyRows, error: lobbyErr } = await client
+      .from('battle_rooms')
+      .select('id, class_id, status')
+      .eq('class_id', room.classId)
+      .eq('status', 'lobby');
+    assertNoError(lobbyErr, 'Lỗi kiểm tra phòng chờ hiện tại trên Supabase');
+    const existingLobby = findBlockingLobbyBattleRoom(
+      (lobbyRows ?? []).map((r) => ({
+        id: String((r as Record<string, unknown>).id ?? ''),
+        classId: String((r as Record<string, unknown>).class_id ?? ''),
+        status: String((r as Record<string, unknown>).status ?? ''),
+      })),
+      room.classId,
+      normalizedCurrentId
+    );
+    if (existingLobby) {
+      throw new SupabaseStoreError(
+        409,
+        'Lớp đang có một phòng chờ khác chưa bắt đầu. Không thể đặt lại phòng này về Phòng chờ.'
+      );
+    }
+  }
   const now = new Date().toISOString();
+  const nextMatchRound = getNextBattleMatchRoundOnReset(
+    room.status,
+    room.configSnapshot
+  );
+  if (nextMatchRound !== (room.configSnapshot.matchRound ?? 1)) {
+    room.configSnapshot = {
+      ...room.configSnapshot,
+      matchRound: nextMatchRound,
+    };
+  }
   room.status = 'lobby';
   room.startedAt = undefined;
   room.endsAt = undefined;
@@ -3977,6 +4147,7 @@ export async function resetBattleRoomOnSupabase(
       .from('battle_rooms')
       .update({
         status: 'lobby',
+        config_snapshot: room.configSnapshot,
         started_at: null,
         ends_at: null,
         finished_at: null,
@@ -3999,6 +4170,26 @@ export async function resetBattleRoomOnSupabase(
     assertNoError(r.error, 'Lỗi đặt lại phòng thi đấu trên Supabase');
   }
   return room;
+}
+
+export async function deleteBattleRoomOnSupabase(
+  client: SupabaseClient,
+  roomId: string
+): Promise<{ ok: boolean; deletedId: string }> {
+  const room = await fetchBattleRoomById(client, roomId);
+  if (room.status !== 'lobby') {
+    throw new SupabaseStoreError(
+      409,
+      'Chỉ có thể hủy/xóa phòng đang ở trạng thái Phòng chờ chưa bắt đầu.'
+    );
+  }
+  const normalizedRoomId = ensureSupabaseUuid(room.id);
+  const { error: delErr } = await client
+    .from('battle_rooms')
+    .delete()
+    .eq('id', normalizedRoomId);
+  assertNoError(delErr, 'Lỗi hủy phòng chờ thi đấu trên Supabase');
+  return { ok: true, deletedId: room.id };
 }
 
 // =========================================================================

@@ -38,6 +38,7 @@ import {
   formatNewSubmissionsToast,
   formatSupabaseLoadingStatus,
   getTeacherPermissions,
+  mergeLiveActivityIntoDatabase,
   resolveToastVariant,
   type SupabasePendingTask,
   type ToastVariant,
@@ -210,16 +211,7 @@ export default function App() {
         setServerSyncedPerfMs(
           typeof performance !== 'undefined' ? performance.now() : 0
         );
-        setDb((prev) =>
-          prev
-            ? {
-                ...prev,
-                serverNow: live.serverNow,
-                submissions: live.submissions,
-                breakStates: live.breakStates,
-              }
-            : prev
-        );
+        setDb((prev) => mergeLiveActivityIntoDatabase(prev, live));
 
         if (options?.notifyNewSubmission && newlyArrived.length > 0) {
           notify(formatNewSubmissionsToast(newlyArrived), 'success');
@@ -295,7 +287,7 @@ export default function App() {
         if (sbClient) {
           activeSbClient = sbClient;
           let hasSubscribedOnce = false;
-          const channel = sbClient
+          let channel = sbClient
             .channel(`ic3-admin-live-${Date.now()}`)
             .on(
               'postgres_changes',
@@ -314,15 +306,33 @@ export default function App() {
                 table: 'student_break_states',
               },
               () => scheduleLiveSync(false)
-            )
-            .subscribe((status) => {
-              if (status === 'SUBSCRIBED') {
-                if (hasSubscribedOnce) {
-                  scheduleLiveSync(true);
-                }
-                hasSubscribedOnce = true;
+            );
+          if (teacher.role === 'master') {
+            for (const battleTable of [
+              'class_battle_configs',
+              'battle_rooms',
+              'battle_participants',
+              'battle_events',
+            ]) {
+              channel = channel.on(
+                'postgres_changes',
+                {
+                  event: '*',
+                  schema: 'public',
+                  table: battleTable,
+                },
+                () => scheduleLiveSync(false)
+              );
+            }
+          }
+          channel.subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              if (hasSubscribedOnce) {
+                scheduleLiveSync(true);
               }
-            });
+              hasSubscribedOnce = true;
+            }
+          });
           activeChannel = channel;
           return;
         }
@@ -333,6 +343,9 @@ export default function App() {
           eventSource = new EventSource('/api/live-events');
           eventSource.addEventListener('activity', () => {
             scheduleLiveSync(true);
+          });
+          eventSource.addEventListener('battle', () => {
+            scheduleLiveSync(false);
           });
         } catch {
           // Fallback to focus/visibility sync

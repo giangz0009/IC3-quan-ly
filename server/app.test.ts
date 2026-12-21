@@ -918,16 +918,20 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
   );
   assert.equal(cfgRes.status, 200);
 
-  const createRoom = await apiFetch<{ id: string; status: string }>(
-    '/api/battle-rooms',
-    {
-      method: 'POST',
-      token: masterToken,
-      body: { classId: firstClass.id },
-    }
-  );
+  const createRoom = await apiFetch<{
+    id: string;
+    status: string;
+    participants: Array<{ studentId: string }>;
+    events: Array<{ id: string }>;
+  }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
   assert.equal(createRoom.status, 201);
   assert.equal(createRoom.data.status, 'lobby');
+  assert.equal(createRoom.data.participants.length, 0);
+  assert.equal(createRoom.data.events.length, 0);
 
   const joinRoom = await apiFetch<{ participants: Array<{ studentId: string }> }>(
     `/api/battle-rooms/${createRoom.data.id}/join`,
@@ -942,12 +946,19 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
     joinRoom.data.participants.some((p) => p.studentId === firstStudent.id)
   );
 
-  const startRoom = await apiFetch<{ status: string }>(
-    `/api/battle-rooms/${createRoom.data.id}/start`,
-    { method: 'POST', token: masterToken }
-  );
+  const startRoom = await apiFetch<{
+    status: string;
+    events: Array<{ message: string }>;
+  }>(`/api/battle-rooms/${createRoom.data.id}/start`, {
+    method: 'POST',
+    token: masterToken,
+  });
   assert.equal(startRoom.status, 200);
   assert.equal(startRoom.data.status, 'playing');
+  assert(
+    startRoom.data.events.some((e) => e.message.includes('1 phút')),
+    'Start event message should display battle time limit in minutes'
+  );
 
   const simStep = await apiFetch<{ events: Array<{ id: string }> }>(
     `/api/battle-rooms/${createRoom.data.id}/simulate-step`,
@@ -966,12 +977,375 @@ test('Class tasks + student submission unlocks break state & battle room lifecyc
   assert.equal(finishRoom.data.status, 'finished');
   assert(finishRoom.data.rankedResults.length >= 1);
 
+  // Verify battle result was immediately saved into student_task_submissions (Chi tiết Lịch sử Nộp bài)
+  const bootAfterFinish = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const savedBattleSubs = bootAfterFinish.data.submissions.filter(
+    (s) => s.taskId === `battle:${createRoom.data.id}`
+  );
+  assert.equal(savedBattleSubs.length, 1);
+  assert.equal(savedBattleSubs[0].studentId, firstStudent.id);
+  assert.equal(
+    (savedBattleSubs[0].answersSnapshot as { source?: string; quizMode?: string } | undefined)
+      ?.source,
+    'battle_realtime'
+  );
+  assert.equal(
+    (savedBattleSubs[0].answersSnapshot as { quizMode?: string } | undefined)?.quizMode,
+    'exam'
+  );
+
   const resetRoom = await apiFetch<{ status: string }>(
     `/api/battle-rooms/${createRoom.data.id}/reset`,
     { method: 'POST', token: masterToken }
   );
   assert.equal(resetRoom.status, 200);
   assert.equal(resetRoom.data.status, 'lobby');
+
+  // Auto-cleanup: stale lobby room and expired playing room should be deleted; fresh lobby room stays
+  // Expired playing room with a participant must persist its battle result into submissions before deletion
+  const { getLocalDb } = await import('./localStore.js');
+  const db = getLocalDb();
+  const expiredRoomId = 'room_expired_cleanup_test';
+  const staleLobbyId = 'room_stale_lobby_cleanup_test';
+  const recentIdleLobbyId = 'room_recent_idle_lobby_keep';
+  db.battleRooms.push(
+    {
+      id: expiredRoomId,
+      classId: firstClass.id,
+      questionIds: firstSet.questionIds.slice(0, 2),
+      configSnapshot: {
+        classId: firstClass.id,
+        isEnabled: true,
+        title: 'Expired Standard Battle',
+        questionSetId: null,
+        questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+        teacherName: 'Master',
+        moduleFilter: 'computing_fundamentals',
+        questionIds: firstSet.questionIds.slice(0, 2),
+        fastComboWindowSeconds: 15,
+        topRewardCount: 2,
+        breakRewardMinutes: 10,
+        timeLimitSeconds: 60,
+        updatedAt: new Date(Date.now() - 120_000).toISOString(),
+      },
+      status: 'playing',
+      startedAt: new Date(Date.now() - 120_000).toISOString(),
+      endsAt: new Date(Date.now() - 5_000).toISOString(),
+      participants: [
+        {
+          roomId: expiredRoomId,
+          studentId: firstStudent.id,
+          studentName: firstStudent.fullName,
+          studentCode: firstStudent.studentCode,
+          connected: true,
+          answeredCount: 2,
+          correctCount: 2,
+          score: 20,
+          durationSeconds: 30,
+          finished: true,
+          shieldCharges: 0,
+          pendingCardChoices: 0,
+          attacksUsed: 0,
+          defensesUsed: 0,
+          attacksBlocked: 0,
+          activeDebuffs: [],
+          currentPairCount: 0,
+          currentPairElapsedSeconds: 0,
+          joinedAt: new Date(Date.now() - 120_000).toISOString(),
+        },
+      ],
+      events: [],
+      rankedResults: [],
+      createdAt: new Date(Date.now() - 120_000).toISOString(),
+    },
+    {
+      id: recentIdleLobbyId,
+      classId: firstClass.id,
+      questionIds: firstSet.questionIds.slice(0, 2),
+      configSnapshot: {
+        classId: firstClass.id,
+        isEnabled: true,
+        title: 'Recent Idle Lobby (23h)',
+        questionSetId: firstSet.id,
+        questionSetName: firstSet.title,
+        teacherName: 'Master',
+        moduleFilter: 'all',
+        questionIds: firstSet.questionIds.slice(0, 2),
+        fastComboWindowSeconds: 15,
+        topRewardCount: 2,
+        breakRewardMinutes: 10,
+        timeLimitSeconds: 300,
+        updatedAt: new Date(Date.now() - 23 * 60 * 60_000).toISOString(),
+      },
+      status: 'lobby',
+      participants: [],
+      events: [],
+      rankedResults: [],
+      createdAt: new Date(Date.now() - 23 * 60 * 60_000).toISOString(),
+    },
+    {
+      id: staleLobbyId,
+      classId: firstClass.id,
+      questionIds: firstSet.questionIds.slice(0, 2),
+      configSnapshot: {
+        classId: firstClass.id,
+        isEnabled: true,
+        title: 'Stale Lobby (25h)',
+        questionSetId: firstSet.id,
+        questionSetName: firstSet.title,
+        teacherName: 'Master',
+        moduleFilter: 'all',
+        questionIds: firstSet.questionIds.slice(0, 2),
+        fastComboWindowSeconds: 15,
+        topRewardCount: 2,
+        breakRewardMinutes: 10,
+        timeLimitSeconds: 300,
+        updatedAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+      },
+      status: 'lobby',
+      participants: [],
+      events: [],
+      rankedResults: [],
+      createdAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+    }
+  );
+
+  // teacher_lv1 is forbidden from triggering cleanup
+  const forbiddenCleanup = await apiFetch('/api/battle-rooms/cleanup', {
+    method: 'POST',
+    token: lv1Token,
+  });
+  assert.equal(forbiddenCleanup.status, 403);
+
+  const cleanupRes = await apiFetch<{
+    deletedCount: number;
+    deletedIds: string[];
+  }>('/api/battle-rooms/cleanup', {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(cleanupRes.status, 200);
+  assert(cleanupRes.data.deletedCount >= 2);
+  assert.equal(cleanupRes.data.deletedCount, cleanupRes.data.deletedIds.length);
+  assert(cleanupRes.data.deletedIds.includes(expiredRoomId));
+  assert(cleanupRes.data.deletedIds.includes(staleLobbyId));
+  assert(!cleanupRes.data.deletedIds.includes(recentIdleLobbyId));
+  assert(!cleanupRes.data.deletedIds.includes(createRoom.data.id));
+
+  // Expired battle room's result must be saved into submissions before deletion
+  const preservedExpiredBattleSubs = db.submissions.filter(
+    (s) => s.taskId === `battle:${expiredRoomId}`
+  );
+  assert.equal(preservedExpiredBattleSubs.length, 1);
+  assert.equal(preservedExpiredBattleSubs[0].score, 20);
+  assert.deepEqual(
+    (preservedExpiredBattleSubs[0].answersSnapshot as { standardBank?: unknown }).standardBank,
+    { level: 'LV1', category: 'OT', contentCode: 'OT1' }
+  );
+});
+
+test('battle room creation blocks duplicate lobby room in same class, allows creating when playing, and guards reset', async () => {
+  const boot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(boot.status, 200);
+  const firstClass = boot.data.classes[0];
+  const secondClass = boot.data.classes[1];
+  const firstSet = boot.data.questionSets[0];
+  assert(firstClass && secondClass && firstSet);
+
+  // Ensure a clean room slate for test classes
+  const { getLocalDb, saveLocalDb } = await import('./localStore.js');
+  const db = getLocalDb();
+  db.battleRooms = db.battleRooms.filter(
+    (r) => r.classId !== firstClass.id && r.classId !== secondClass.id
+  );
+  saveLocalDb();
+
+  // Configure both classes
+  for (const cls of [firstClass, secondClass]) {
+    const cfgRes = await apiFetch(`/api/battle-configs/${cls.id}`, {
+      method: 'PUT',
+      token: masterToken,
+      body: {
+        isEnabled: true,
+        title: `Trận lớp ${cls.name}`,
+        questionSetId: firstSet.id,
+        questionIds: firstSet.questionIds.slice(0, 2),
+        timeLimitSeconds: 300,
+        fastComboWindowSeconds: 15,
+        topRewardCount: 1,
+        breakRewardMinutes: 5,
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+  }
+
+  // 1) Create first lobby room in class 1 -> 201
+  const r1 = await apiFetch<{ id: string; status: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(r1.status, 201);
+  assert.equal(r1.data.status, 'lobby');
+
+  // 2) Creating a second room while room 1 is still lobby -> 409
+  const r2Blocked = await apiFetch<{ error: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(r2Blocked.status, 409);
+  assert.match(r2Blocked.data.error, /phòng chờ/i);
+
+  // 3) Creating a room in another class is NOT blocked -> 201
+  const otherClassRoom = await apiFetch<{ id: string; status: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: secondClass.id },
+  });
+  assert.equal(otherClassRoom.status, 201);
+
+  // 4) Join a student into room 1, start room 1 (status -> playing), then creating room 2 in class 1 -> 201
+  const firstStudent = boot.data.students.find((s) => s.classId === firstClass.id);
+  assert(firstStudent);
+  const joinR1 = await apiFetch(`/api/battle-rooms/${r1.data.id}/join`, {
+    method: 'POST',
+    token: masterToken,
+    body: { studentId: firstStudent.id },
+  });
+  assert.equal(joinR1.status, 200);
+
+  const startR1 = await apiFetch<{ id: string; status: string }>(
+    `/api/battle-rooms/${r1.data.id}/start`,
+    {
+      method: 'POST',
+      token: masterToken,
+    }
+  );
+  assert.equal(startR1.status, 200);
+  assert.equal(startR1.data.status, 'playing');
+
+  const r2Allowed = await apiFetch<{ id: string; status: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(r2Allowed.status, 201);
+  assert.equal(r2Allowed.data.status, 'lobby');
+
+  // 5) Resetting playing room 1 back to lobby while room 2 is lobby -> 409
+  const resetBlocked = await apiFetch<{ error: string }>(
+    `/api/battle-rooms/${r1.data.id}/reset`,
+    {
+      method: 'POST',
+      token: masterToken,
+    }
+  );
+  assert.equal(resetBlocked.status, 409);
+
+  // 6) Creating a 3rd room while room 2 is still lobby -> 409
+  const r3Blocked = await apiFetch<{ error: string }>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(r3Blocked.status, 409);
+
+  // 7) DELETE RBAC & safety guards: teacher_lv1 gets 403, deleting playing room returns 409
+  const lv1Delete = await apiFetch(`/api/battle-rooms/${r2Allowed.data.id}`, {
+    method: 'DELETE',
+    token: lv1Token,
+  });
+  assert.equal(lv1Delete.status, 403);
+
+  const deletePlayingBlocked = await apiFetch<{ error: string }>(
+    `/api/battle-rooms/${r1.data.id}`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(deletePlayingBlocked.status, 409);
+
+  // 8) Deleting the unstarted lobby room succeeds and unlocks creating a new room
+  const deleteLobbyOk = await apiFetch<{ ok: boolean; deletedId: string }>(
+    `/api/battle-rooms/${r2Allowed.data.id}`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(deleteLobbyOk.status, 200);
+  assert.equal(deleteLobbyOk.data.ok, true);
+  assert.equal(deleteLobbyOk.data.deletedId, r2Allowed.data.id);
+
+  // 9) Finish room 1 (round 1), reset -> matchRound bumps to 2, play & finish again -> BOTH matches kept in history
+  const finishRound1 = await apiFetch(`/api/battle-rooms/${r1.data.id}/finish`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(finishRound1.status, 200);
+
+  const resetToRound2 = await apiFetch<{
+    status: string;
+    configSnapshot: { matchRound?: number };
+  }>(`/api/battle-rooms/${r1.data.id}/reset`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(resetToRound2.status, 200);
+  assert.equal(resetToRound2.data.status, 'lobby');
+  assert.equal(resetToRound2.data.configSnapshot.matchRound, 2);
+
+  // Updating class battle config while the reset lobby room is open must keep matchRound = 2
+  const updatedCfgRes = await apiFetch(`/api/battle-configs/${firstClass.id}`, {
+    method: 'PUT',
+    token: masterToken,
+    body: {
+      isEnabled: true,
+      title: `Trận lớp ${firstClass.name} (Đã cập nhật lượt 2)`,
+      questionSetId: firstSet.id,
+      questionIds: firstSet.questionIds.slice(0, 2),
+      timeLimitSeconds: 420,
+      fastComboWindowSeconds: 15,
+      topRewardCount: 1,
+      breakRewardMinutes: 5,
+    },
+  });
+  assert.equal(updatedCfgRes.status, 200);
+  const lobbyAfterCfgUpdate = getLocalDb().battleRooms.find(
+    (r) => r.id === r1.data.id
+  );
+  assert.equal(lobbyAfterCfgUpdate?.status, 'lobby');
+  assert.equal(
+    lobbyAfterCfgUpdate?.configSnapshot.title,
+    `Trận lớp ${firstClass.name} (Đã cập nhật lượt 2)`
+  );
+  assert.equal(lobbyAfterCfgUpdate?.configSnapshot.timeLimitSeconds, 420);
+  assert.equal(lobbyAfterCfgUpdate?.configSnapshot.matchRound, 2);
+
+  const startRound2 = await apiFetch(`/api/battle-rooms/${r1.data.id}/start`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(startRound2.status, 200);
+
+  const finishRound2 = await apiFetch(`/api/battle-rooms/${r1.data.id}/finish`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(finishRound2.status, 200);
+
+  const afterBothRounds = getLocalDb().submissions.filter(
+    (s) =>
+      s.taskId === `battle:${r1.data.id}` ||
+      s.taskId === `battle:${r1.data.id}:r2`
+  );
+  assert.equal(afterBothRounds.length, 2);
 });
 
 test('security.verifyTeacherPassword safely rejects malformed scrypt hashes without throwing', async () => {
@@ -1001,6 +1375,8 @@ test('Express JSON error middleware returns JSON instead of HTML 500 on malforme
 });
 
 test('Supabase teacher created directly in admin_teachers (including schema fallback & custom user_id) logs in and bootstraps cleanly', async () => {
+  const { getLocalDb, saveLocalDb } = await import('./localStore.js');
+  const prevTeachers = getLocalDb().teachers.map((t) => ({ ...t }));
   const origFetch = globalThis.fetch;
   const customTeacherRow = {
     user_id: 'sb_custom_teacher_uid_01',
@@ -1099,6 +1475,8 @@ test('Supabase teacher created directly in admin_teachers (including schema fall
     assert.equal(bootRes.status, 200);
   } finally {
     globalThis.fetch = origFetch;
+    getLocalDb().teachers = prevTeachers;
+    saveLocalDb();
   }
 });
 
@@ -2853,10 +3231,18 @@ test('Live activity, Supabase realtime-config, SSE /api/live-events, and SQL sch
     'class_tasks',
     'student_task_submissions',
     'student_break_states',
+    'class_battle_configs',
+    'battle_rooms',
+    'battle_participants',
+    'battle_events',
   ]) {
     assert(
+      SUPABASE_SCHEMA_SQL.includes(`alter table public.${tbl} replica identity full;`),
+      `SUPABASE_SCHEMA_SQL must enable replica identity full for ${tbl}`
+    );
+    assert(
       SUPABASE_SCHEMA_SQL.includes(`'${tbl}'`),
-      `SUPABASE_SCHEMA_SQL must configure realtime for ${tbl}`
+      `SUPABASE_SCHEMA_SQL must configure realtime publication for ${tbl}`
     );
   }
 
@@ -2933,10 +3319,71 @@ test('Live activity, Supabase realtime-config, SSE /api/live-events, and SQL sch
   const liveAfter = await apiFetch<{
     serverNow: string;
     submissions: Array<{ id: string }>;
+    battleConfigs?: unknown[];
+    battleRooms?: unknown[];
   }>('/api/live-activity', { token: masterToken });
   assert.equal(liveAfter.status, 200);
   assert.equal(liveAfter.data.submissions.length, beforeCount + 1);
   assert(liveAfter.data.submissions.some((s) => s.id === createdSub.data.id));
+  assert(Array.isArray(liveAfter.data.battleConfigs));
+  assert(Array.isArray(liveAfter.data.battleRooms));
+
+  // teacher_lv1 must NOT receive battleConfigs / battleRooms in /api/live-activity
+  const lv1Live = await apiFetch<{
+    battleConfigs?: unknown[];
+    battleRooms?: unknown[];
+  }>('/api/live-activity', { token: lv1Token });
+  assert.equal(lv1Live.status, 200);
+  assert.equal(lv1Live.data.battleConfigs, undefined);
+  assert.equal(lv1Live.data.battleRooms, undefined);
+
+  // Verify battle mutation emits event: battle on /api/live-events SSE stream
+  const battleSseController = new AbortController();
+  const battleSseRes = await fetch(`${baseUrl}/api/live-events`, {
+    headers: { Authorization: `Bearer ${masterToken}` },
+    signal: battleSseController.signal,
+  });
+  assert.equal(battleSseRes.status, 200);
+  const battleReader = battleSseRes.body!.getReader();
+  const battleDecoder = new TextDecoder();
+  let battleSseText = '';
+  const battleReadPromise = (async () => {
+    try {
+      while (true) {
+        const { value, done } = await battleReader.read();
+        if (done) break;
+        battleSseText += battleDecoder.decode(value, { stream: true });
+        if (battleSseText.includes('event: battle')) break;
+      }
+    } catch {
+      // Aborted after receiving expected event
+    }
+  })();
+
+  await apiFetch(`/api/battle-configs/${targetTaskCfg.classId}`, {
+    method: 'PUT',
+    token: masterToken,
+    body: {
+      isEnabled: true,
+      title: 'Kiểm tra Realtime SSE Battle',
+      questionSetId: null,
+      questionIds: targetTask.questionIds.slice(0, 1),
+      timeLimitSeconds: 300,
+      fastComboWindowSeconds: 15,
+      topRewardCount: 1,
+      breakRewardMinutes: 5,
+    },
+  });
+
+  await Promise.race([
+    battleReadPromise,
+    new Promise((resolve) => setTimeout(resolve, 1500)),
+  ]);
+  battleSseController.abort();
+  assert(
+    battleSseText.includes('event: battle'),
+    `Expected SSE stream to emit event: battle, got: ${battleSseText}`
+  );
 });
 
 test('POST /api/questions/parse-from-image enforces RBAC, validates images, handles missing/expired GEMINI_API_KEY, and returns normalized parsed question', async () => {
