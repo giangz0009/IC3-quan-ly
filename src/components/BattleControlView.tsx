@@ -13,15 +13,20 @@ import {
   Swords,
   Trash2,
   Trophy,
+  UserMinus,
   X,
   Zap,
 } from 'lucide-react';
 import type { AdminDatabase, ClassBattleConfig } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  BATTLE_DISCONNECT_KICK_GRACE_MS,
   battleMinutesToSeconds,
+  buildBattlePresenceChannelName,
   buildBattleStandardBankLabel,
+  extractOnlineStudentIdsFromPresenceState,
   findBlockingLobbyBattleRoom,
+  findDisconnectedLobbyParticipants,
   formatBattleTimeLimitMinutes,
   formatDuration,
   formatSubmissionDateTime,
@@ -31,15 +36,19 @@ import {
   getCategoryAggregateQuestionsSorted,
   groupBattleSubmissionHistory,
   parseBattleStandardBankLabel,
+  resolveBattleParticipantOnline,
   secondsToBattleMinutes,
 } from '../utils/ic3Rules';
+import { createBrowserSupabaseClient } from '../utils/supabaseClient';
 import { ListSkeleton, TableSkeletonRows } from './TableSkeleton';
 
 interface BattleControlViewProps {
   db: Omit<AdminDatabase, 'teachers'>;
   currentTeacher: SafeTeacher;
   loading?: boolean;
+  realtimeConfig?: { configured: boolean; url: string; anonKey: string } | null;
   onRefresh: () => Promise<void>;
+  onSilentRefresh?: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -47,7 +56,9 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
   db,
   currentTeacher,
   loading = false,
+  realtimeConfig = null,
   onRefresh,
+  onSilentRefresh,
   onNotify,
 }) => {
   const scopedClasses = db.classes;
@@ -167,6 +178,14 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
   const [joinStudentId, setJoinStudentId] = useState('');
   const [nowTickMs, setNowTickMs] = useState(() => Date.now());
   const cleanupTriggeredRoomIdsRef = React.useRef<Set<string>>(new Set());
+  const [onlineStudentIds, setOnlineStudentIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const seenInPresenceByRoomRef = React.useRef<Map<string, Set<string>>>(
+    new Map()
+  );
+  const kickTimersRef = React.useRef<Map<string, number>>(new Map());
+  const kickingKeysRef = React.useRef<Set<string>>(new Set());
 
   function resolveBankSelectionFromConfig(cfg: ClassBattleConfig) {
     const parsed = parseBattleStandardBankLabel(cfg.questionSetName);
@@ -321,6 +340,164 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [activeRoom, onRefresh, onNotify]);
+
+  const activeRoomId = activeRoom?.id ?? '';
+  const activeRoomStatus = activeRoom?.status ?? '';
+  const activeRoomParticipants = activeRoom?.participants;
+  const rtConfigured = Boolean(
+    realtimeConfig?.configured && realtimeConfig.url && realtimeConfig.anonKey
+  );
+  const rtUrl = realtimeConfig?.url ?? '';
+  const rtAnonKey = realtimeConfig?.anonKey ?? '';
+
+  // Subscribe to Supabase Realtime Presence channel for the currently open room
+  useEffect(() => {
+    setOnlineStudentIds(new Set());
+    for (const timerId of kickTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    kickTimersRef.current.clear();
+
+    if (!activeRoomId || !rtConfigured || !rtUrl || !rtAnonKey) {
+      return;
+    }
+
+    const sbClient = createBrowserSupabaseClient({
+      url: rtUrl,
+      anonKey: rtAnonKey,
+    });
+    if (!sbClient) return;
+
+    const channel = sbClient
+      .channel(buildBattlePresenceChannelName(activeRoomId))
+      .on('presence', { event: 'sync' }, () => {
+        const nextOnline = extractOnlineStudentIdsFromPresenceState(
+          channel.presenceState() as Record<string, unknown>
+        );
+        let seenSet = seenInPresenceByRoomRef.current.get(activeRoomId);
+        if (!seenSet) {
+          seenSet = new Set<string>();
+          seenInPresenceByRoomRef.current.set(activeRoomId, seenSet);
+        }
+        for (const studentId of nextOnline) {
+          seenSet.add(studentId);
+        }
+        setOnlineStudentIds(nextOnline);
+      });
+
+    channel.subscribe();
+
+    return () => {
+      void sbClient.removeChannel(channel);
+    };
+  }, [activeRoomId, rtConfigured, rtUrl, rtAnonKey]);
+
+  // Auto-kick disconnected participants strictly while room is in `lobby`
+  useEffect(() => {
+    const clearAllTimers = () => {
+      for (const timerId of kickTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      kickTimersRef.current.clear();
+    };
+
+    if (!activeRoomId || activeRoomStatus !== 'lobby' || !activeRoomParticipants) {
+      clearAllTimers();
+      return;
+    }
+
+    const seenSet =
+      seenInPresenceByRoomRef.current.get(activeRoomId) ?? new Set<string>();
+    const refreshAfterKick = () => {
+      if (onSilentRefresh) {
+        return onSilentRefresh();
+      }
+      return onRefresh();
+    };
+
+    const executeDisconnectKick = (studentId: string, studentName: string) => {
+      const kickKey = `${activeRoomId}:${studentId}`;
+      if (kickingKeysRef.current.has(kickKey)) return;
+      kickingKeysRef.current.add(kickKey);
+      api
+        .removeBattleParticipant(activeRoomId, studentId, 'disconnected')
+        .then(async (res) => {
+          await refreshAfterKick();
+          if (res.removed) {
+            onNotify(
+              `Đã tự động loại ${studentName} khỏi phòng chờ do mất kết nối.`
+            );
+          }
+        })
+        .catch(() => {
+          // Bỏ qua lỗi thoáng qua; lần đồng bộ tiếp theo sẽ thử lại nếu vẫn mất kết nối
+        })
+        .finally(() => {
+          kickingKeysRef.current.delete(kickKey);
+          kickTimersRef.current.delete(kickKey);
+        });
+    };
+
+    const disconnectedList = findDisconnectedLobbyParticipants(
+      activeRoomStatus,
+      activeRoomParticipants,
+      {
+        onlineStudentIds,
+        seenInPresenceIds: seenSet,
+      }
+    );
+    const disconnectedKeySet = new Set(
+      disconnectedList.map((p) => `${activeRoomId}:${p.studentId}`)
+    );
+
+    // Cancel pending grace timers for students who reconnected or left already
+    for (const [kickKey, timerId] of kickTimersRef.current.entries()) {
+      if (!disconnectedKeySet.has(kickKey)) {
+        window.clearTimeout(timerId);
+        kickTimersRef.current.delete(kickKey);
+      }
+    }
+
+    for (const p of disconnectedList) {
+      const kickKey = `${activeRoomId}:${p.studentId}`;
+      if (kickingKeysRef.current.has(kickKey)) continue;
+
+      if (!p.connected) {
+        // Explicit offline flag in DB -> remove immediately
+        const pendingTimer = kickTimersRef.current.get(kickKey);
+        if (pendingTimer !== undefined) {
+          window.clearTimeout(pendingTimer);
+          kickTimersRef.current.delete(kickKey);
+        }
+        executeDisconnectKick(p.studentId, p.studentName);
+      } else if (!kickTimersRef.current.has(kickKey)) {
+        // Disappeared from Presence -> wait grace window (avoids kicking on F5 reload)
+        const timerId = window.setTimeout(() => {
+          kickTimersRef.current.delete(kickKey);
+          executeDisconnectKick(p.studentId, p.studentName);
+        }, BATTLE_DISCONNECT_KICK_GRACE_MS);
+        kickTimersRef.current.set(kickKey, timerId);
+      }
+    }
+  }, [
+    activeRoomId,
+    activeRoomStatus,
+    activeRoomParticipants,
+    onlineStudentIds,
+    onRefresh,
+    onSilentRefresh,
+    onNotify,
+  ]);
+
+  useEffect(() => {
+    const timersRef = kickTimersRef;
+    return () => {
+      for (const timerId of timersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      timersRef.current.clear();
+    };
+  }, []);
 
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === effectiveClassId),
@@ -538,6 +715,23 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
       onNotify('Đã đưa học sinh vào phòng chờ.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Lỗi thêm học sinh.', true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveParticipant(studentId: string, studentName: string) {
+    if (!activeRoom || activeRoom.status !== 'lobby') return;
+    setBusy(true);
+    try {
+      await api.removeBattleParticipant(activeRoom.id, studentId, 'manual');
+      await onRefresh();
+      onNotify(`Đã loại ${studentName} khỏi phòng chờ.`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể loại học sinh khỏi phòng chờ.',
+        true
+      );
     } finally {
       setBusy(false);
     }
@@ -995,41 +1189,88 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
                   />
                 ) : (
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {sortedParticipants.map((p, index) => (
-                      <tr key={p.studentId} className="h-11">
-                        <td className="py-2 pr-3 font-mono text-xs font-semibold tabular-nums">
-                          #{index + 1}
-                        </td>
-                        <td className="py-2 pr-3">
-                          <div className="font-medium text-slate-900 dark:text-slate-100">
-                            {p.studentName}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500">
-                            {p.studentCode}
-                          </div>
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs tabular-nums">
-                          {p.answeredCount}/{activeRoom.questionIds.length} (đúng {p.correctCount})
-                        </td>
-                        <td className="py-2 pr-3 font-mono font-semibold tabular-nums">
-                          {p.score}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
-                          {formatDuration(p.durationSeconds)}
-                        </td>
-                        <td className="py-2 text-right text-xs">
-                          <span className="inline-flex items-center gap-1 font-mono text-slate-700 dark:text-slate-300">
-                            <Shield className="w-3.5 h-3.5 text-blue-600" />
-                            {p.shieldCharges}
-                          </span>
-                          {p.activeDebuffs.length > 0 && (
-                            <span className="ml-2 text-red-600 dark:text-red-400 font-medium">
-                              [{p.activeDebuffs.map((d) => d.type).join(', ')}]
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {sortedParticipants.map((p, index) => {
+                      const seenSet = seenInPresenceByRoomRef.current.get(
+                        activeRoom.id
+                      );
+                      const isOnline = resolveBattleParticipantOnline(p, {
+                        onlineStudentIds,
+                        seenInPresenceIds: seenSet,
+                      });
+                      return (
+                        <tr key={p.studentId} className="h-11">
+                          <td className="py-2 pr-3 font-mono text-xs font-semibold tabular-nums">
+                            #{index + 1}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-slate-900 dark:text-slate-100">
+                                {p.studentName}
+                              </span>
+                              <span
+                                data-testid={`battle-participant-status-${p.studentId}`}
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                                  isOnline
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isOnline ? 'bg-emerald-500' : 'bg-amber-500'
+                                  }`}
+                                />
+                                {isOnline ? 'Trực tuyến' : 'Mất kết nối'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {p.studentCode}
+                            </div>
+                          </td>
+                          <td className="py-2 pr-3 font-mono text-xs tabular-nums">
+                            {p.answeredCount}/{activeRoom.questionIds.length} (đúng {p.correctCount})
+                          </td>
+                          <td className="py-2 pr-3 font-mono font-semibold tabular-nums">
+                            {p.score}
+                          </td>
+                          <td className="py-2 pr-3 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatDuration(p.durationSeconds)}
+                          </td>
+                          <td className="py-2 text-right text-xs">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <span className="inline-flex items-center gap-1 font-mono text-slate-700 dark:text-slate-300">
+                                <Shield className="w-3.5 h-3.5 text-blue-600" />
+                                {p.shieldCharges}
+                              </span>
+                              {p.activeDebuffs.length > 0 && (
+                                <span className="text-red-600 dark:text-red-400 font-medium">
+                                  [{p.activeDebuffs.map((d) => d.type).join(', ')}]
+                                </span>
+                              )}
+                              {activeRoom.status === 'lobby' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  data-testid="battle-kick-participant-btn"
+                                  aria-label={`Loại ${p.studentName} khỏi phòng chờ`}
+                                  onClick={() =>
+                                    void handleRemoveParticipant(
+                                      p.studentId,
+                                      p.studentName
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-300 disabled:opacity-50 transition-colors cursor-pointer"
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                  <span>Loại</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {sortedParticipants.length === 0 && (
                       <tr>
                         <td

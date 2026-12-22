@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AdminDatabase, ClassTaskConfig } from '../src/types/ic3';
+import type { AdminDatabase, BattleRoomState, ClassTaskConfig } from '../src/types/ic3';
 import type { SafeTeacher } from '../src/utils/api';
 
 let server: http.Server;
@@ -3685,6 +3685,134 @@ test('POST /api/questions/parse-from-image enforces RBAC, validates images, hand
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
   }
 });
+
+test('DELETE /api/battle-rooms/:roomId/participants/:studentId enforces RBAC, lobby-only guard, and idempotent disconnect removal', async () => {
+  const bootRes = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(bootRes.status, 200);
+  const firstClass = bootRes.data.classes[0];
+  assert.ok(firstClass);
+  const classStudents = bootRes.data.students.filter(
+    (s) => s.classId === firstClass.id
+  );
+  assert.ok(classStudents.length >= 2);
+  const [st1, st2] = classStudents;
+
+  // Ensure no lingering lobby room blocks creation in this class
+  for (const r of bootRes.data.battleRooms) {
+    if (r.classId === firstClass.id && r.status === 'lobby') {
+      await apiFetch(`/api/battle-rooms/${r.id}`, {
+        method: 'DELETE',
+        token: masterToken,
+      });
+    }
+  }
+
+  const createRes = await apiFetch<BattleRoomState>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(createRes.status, 201);
+  const roomId = createRes.data.id;
+
+  const join1 = await apiFetch<BattleRoomState>(`/api/battle-rooms/${roomId}/join`, {
+    method: 'POST',
+    token: masterToken,
+    body: { studentId: st1.id },
+  });
+  assert.equal(join1.status, 200);
+  const join2 = await apiFetch<BattleRoomState>(`/api/battle-rooms/${roomId}/join`, {
+    method: 'POST',
+    token: masterToken,
+    body: { studentId: st2.id },
+  });
+  assert.equal(join2.status, 200);
+
+  // RBAC: teacher_lv1 cannot remove participants
+  const forbidden = await apiFetch<{ error: string }>(
+    `/api/battle-rooms/${roomId}/participants/${st1.id}`,
+    {
+      method: 'DELETE',
+      token: lv1Token,
+    }
+  );
+  assert.equal(forbidden.status, 403);
+
+  // Remove st1 with ?reason=disconnected -> succeeds & logs disconnect message
+  const removeDisconnect = await apiFetch<{
+    ok: boolean;
+    roomId: string;
+    studentId: string;
+    removed: boolean;
+  }>(
+    `/api/battle-rooms/${roomId}/participants/${st1.id}?reason=disconnected`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(removeDisconnect.status, 200);
+  assert.equal(removeDisconnect.data.ok, true);
+  assert.equal(removeDisconnect.data.removed, true);
+
+  // Verify idempotent repeat call returns removed: false
+  const removeAgain = await apiFetch<{
+    ok: boolean;
+    removed: boolean;
+  }>(
+    `/api/battle-rooms/${roomId}/participants/${st1.id}?reason=disconnected`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(removeAgain.status, 200);
+  assert.equal(removeAgain.data.removed, false);
+
+  const afterKickBoot = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  const roomAfterKick = afterKickBoot.data.battleRooms.find((r) => r.id === roomId);
+  assert.ok(roomAfterKick);
+  assert.deepEqual(
+    roomAfterKick.participants.map((p) => p.studentId),
+    [st2.id]
+  );
+  assert.match(roomAfterKick.events[0]?.message ?? '', /mất kết nối/i);
+
+  // Start room -> removing st2 must be rejected with 409
+  const startRes = await apiFetch<BattleRoomState>(`/api/battle-rooms/${roomId}/start`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(startRes.status, 200);
+  const kickWhilePlaying = await apiFetch<{ error: string }>(
+    `/api/battle-rooms/${roomId}/participants/${st2.id}`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(kickWhilePlaying.status, 409);
+
+  // Finish room -> removing st2 must also be rejected with 409
+  const finishRes = await apiFetch<BattleRoomState>(`/api/battle-rooms/${roomId}/finish`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(finishRes.status, 200);
+  const kickWhileFinished = await apiFetch<{ error: string }>(
+    `/api/battle-rooms/${roomId}/participants/${st2.id}`,
+    {
+      method: 'DELETE',
+      token: masterToken,
+    }
+  );
+  assert.equal(kickWhileFinished.status, 409);
+});
+
 
 
 

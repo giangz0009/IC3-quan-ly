@@ -134,6 +134,7 @@ import {
   listTeachersFromSupabase,
   reorderQuestionsOnSupabaseServer,
   resetBattleRoomOnSupabase,
+  removeBattleParticipantFromLobbyOnSupabase,
   resetClassBreakTimesOnSupabase,
   resetClassPasswordsOnSupabase,
   resetStudentPasswordOnSupabase,
@@ -4263,6 +4264,58 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
       saveLocalDb();
       broadcastLocalLiveEvent('battle');
       return res.json({ ok: true, deletedId: room.id });
+    })
+  );
+
+  app.delete(
+    '/api/battle-rooms/:roomId/participants/:studentId',
+    requireRoles('master'),
+    asyncHandler(async (req, res) => {
+      const { roomId, studentId } = req.params;
+      const reason =
+        req.query.reason === 'disconnected' ? 'disconnected' : 'manual';
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const result = await removeBattleParticipantFromLobbyOnSupabase(
+          client,
+          roomId,
+          studentId,
+          reason
+        );
+        return res.json(result);
+      }
+      const db = getLocalDb();
+      const room = db.battleRooms.find((r) => r.id === roomId);
+      if (!room) {
+        return res.status(404).json({ error: 'Không tìm thấy phòng.' });
+      }
+      if (room.status !== 'lobby') {
+        return res.status(409).json({
+          error:
+            'Chỉ có thể loại học sinh khỏi phòng đang ở trạng thái Phòng chờ chưa bắt đầu.',
+        });
+      }
+      const pIdx = room.participants.findIndex((p) => p.studentId === studentId);
+      if (pIdx === -1) {
+        return res.json({ ok: true, roomId: room.id, studentId, removed: false });
+      }
+      const [removedParticipant] = room.participants.splice(pIdx, 1);
+      room.events.unshift({
+        id: makeId('ev'),
+        roomId: room.id,
+        type: 'join',
+        message:
+          reason === 'disconnected'
+            ? `${removedParticipant.studentName} (${removedParticipant.studentCode}) đã mất kết nối và được tự động loại khỏi phòng chờ.`
+            : `Giáo viên đã loại ${removedParticipant.studentName} (${removedParticipant.studentCode}) khỏi phòng chờ.`,
+        actorStudentId: removedParticipant.studentId,
+        actorStudentName: removedParticipant.studentName,
+        createdAt: new Date().toISOString(),
+      });
+      room.events = room.events.slice(0, 40);
+      saveLocalDb();
+      broadcastLocalLiveEvent('battle');
+      return res.json({ ok: true, roomId: room.id, studentId, removed: true });
     })
   );
 

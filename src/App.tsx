@@ -162,8 +162,15 @@ export default function App() {
   const knownSubmissionIdsRef = useRef<Set<string>>(new Set());
   const hasInitializedSubmissionsRef = useRef(false);
   const liveSyncInFlightRef = useRef(false);
+  const liveSyncPendingRef = useRef(false);
+  const liveSyncPendingNotifyRef = useRef(false);
   const lastFocusSyncPerfRef = useRef(0);
   const [realtimeConfigRev, setRealtimeConfigRev] = useState(0);
+  const [realtimeConfig, setRealtimeConfig] = useState<{
+    configured: boolean;
+    url: string;
+    anonKey: string;
+  } | null>(null);
 
   const refreshData = useCallback(async () => {
     setLoadingDb(true);
@@ -193,7 +200,14 @@ export default function App() {
 
   const syncLiveActivity = useCallback(
     async (options?: { notifyNewSubmission?: boolean }) => {
-      if (!teacher || liveSyncInFlightRef.current) return;
+      if (!teacher) return;
+      if (liveSyncInFlightRef.current) {
+        liveSyncPendingRef.current = true;
+        if (options?.notifyNewSubmission) {
+          liveSyncPendingNotifyRef.current = true;
+        }
+        return;
+      }
       liveSyncInFlightRef.current = true;
       try {
         const live = await api.getLiveActivity();
@@ -224,9 +238,20 @@ export default function App() {
         }
       } finally {
         liveSyncInFlightRef.current = false;
+        if (liveSyncPendingRef.current) {
+          const shouldNotifyNext = liveSyncPendingNotifyRef.current;
+          liveSyncPendingRef.current = false;
+          liveSyncPendingNotifyRef.current = false;
+          void syncLiveActivity({ notifyNewSubmission: shouldNotifyNext });
+        }
       }
     },
     [teacher, notify]
+  );
+
+  const silentSyncLiveActivity = useCallback(
+    () => syncLiveActivity({ notifyNewSubmission: false }),
+    [syncLiveActivity]
   );
 
   useEffect(() => {
@@ -278,6 +303,7 @@ export default function App() {
     (async () => {
       const rtConfig = await api.getSupabaseRealtimeConfig().catch(() => null);
       if (cancelled) return;
+      setRealtimeConfig(rtConfig);
 
       if (rtConfig?.configured && rtConfig.url && rtConfig.anonKey) {
         const sbClient = createBrowserSupabaseClient({
@@ -476,6 +502,9 @@ export default function App() {
     setDb(null);
     knownSubmissionIdsRef.current = new Set();
     hasInitializedSubmissionsRef.current = false;
+    liveSyncPendingRef.current = false;
+    liveSyncPendingNotifyRef.current = false;
+    setRealtimeConfig(null);
     setActiveTab('overview');
     try {
       window.sessionStorage.removeItem(ACTIVE_TAB_KEY);
@@ -872,7 +901,9 @@ export default function App() {
                   db={db}
                   currentTeacher={teacher}
                   loading={isFetchingData}
+                  realtimeConfig={realtimeConfig}
                   onRefresh={refreshData}
+                  onSilentRefresh={silentSyncLiveActivity}
                   onNotify={notify}
                 />
               )}

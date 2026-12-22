@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyQuestionSetToTaskDraft,
+  BATTLE_DISCONNECT_KICK_GRACE_MS,
   BATTLE_FINISHED_CLEANUP_GRACE_MS,
   BATTLE_LOBBY_IDLE_CLEANUP_MS,
   BATTLE_SUBMISSION_TASK_PREFIX,
   battleMinutesToSeconds,
   buildAdminTeachersSupabasePayload,
   buildAutoTaskTitle,
+  buildBattlePresenceChannelName,
   buildBattleStandardBankLabel,
   buildBattleSubmissionId,
   buildBattleSubmissionRecordsForRoom,
@@ -46,6 +48,7 @@ import {
   extractExplanationImageUrls,
   extractExplanationPlainText,
   extractBattleExamTasksForGradebook,
+  extractOnlineStudentIdsFromPresenceState,
   extractPromptPlainText,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
@@ -61,6 +64,7 @@ import {
   filterTeachers,
   filterUnreferencedStoragePaths,
   findBlockingLobbyBattleRoom,
+  findDisconnectedLobbyParticipants,
   findExpiredBattleRoomIds,
   findPlayingExpiredBattleRoomIds,
   findInactiveTaskPartError,
@@ -168,6 +172,7 @@ import {
   resolveQuestionAiProvider,
   resolveQuestionImageRemovePlan,
   resolveSchoolAndClassSelection,
+  resolveBattleParticipantOnline,
   resolveStudentNameParts,
   resolveToastVariant,
   resolveUpdatedQuestionTips,
@@ -7037,4 +7042,83 @@ test('mergeLiveActivityIntoDatabase merges battle data when provided and preserv
   assert.equal(masterMerged?.battleConfigs[0].isEnabled, true);
   assert.equal(masterMerged?.unrelated, prev.unrelated);
 });
+
+test('battle Presence helpers detect disconnected lobby students without kicking manual adds or active matches', () => {
+  assert.equal(BATTLE_DISCONNECT_KICK_GRACE_MS, 8_000);
+  assert.equal(
+    buildBattlePresenceChannelName(' room_abc '),
+    'battle-presence:room_abc'
+  );
+
+  const onlineIds = extractOnlineStudentIdsFromPresenceState({
+    key1: [{ student_id: 'stu_1' }],
+    key2: [{ studentId: ' stu_2 ' }, null, 'invalid'],
+    key3: 'not-array',
+  });
+  assert.deepEqual(Array.from(onlineIds).sort(), ['stu_1', 'stu_2']);
+
+  const participants = [
+    { studentId: 'stu_1', connected: true }, // online via Presence
+    { studentId: 'stu_3', connected: true }, // was seen in Presence, now left
+    { studentId: 'stu_manual', connected: true }, // never seen in Presence (manual add)
+    { studentId: 'stu_offline_db', connected: false }, // DB connected=false
+  ];
+  const seenInPresenceIds = new Set(['stu_1', 'stu_3']);
+
+  assert.equal(
+    resolveBattleParticipantOnline(participants[0], {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    true
+  );
+  assert.equal(
+    resolveBattleParticipantOnline(participants[1], {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    false
+  );
+  assert.equal(
+    resolveBattleParticipantOnline(participants[2], {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    true
+  );
+  assert.equal(
+    resolveBattleParticipantOnline(participants[3], {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    false
+  );
+
+  // In lobby: kick DB-disconnected and Presence-left students only
+  const toKickLobby = findDisconnectedLobbyParticipants('lobby', participants, {
+    onlineStudentIds: onlineIds,
+    seenInPresenceIds,
+  });
+  assert.deepEqual(
+    toKickLobby.map((p) => p.studentId),
+    ['stu_3', 'stu_offline_db']
+  );
+
+  // In playing / finished: never auto-kick
+  assert.deepEqual(
+    findDisconnectedLobbyParticipants('playing', participants, {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    []
+  );
+  assert.deepEqual(
+    findDisconnectedLobbyParticipants('finished', participants, {
+      onlineStudentIds: onlineIds,
+      seenInPresenceIds,
+    }),
+    []
+  );
+});
+
 

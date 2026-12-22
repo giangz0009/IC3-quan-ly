@@ -803,6 +803,24 @@ export const api = {
     );
   },
 
+  removeBattleParticipant(
+    roomId: string,
+    studentId: string,
+    reason?: 'disconnected' | 'manual'
+  ) {
+    const query =
+      reason === 'disconnected' ? '?reason=disconnected' : '';
+    return request<{
+      ok: boolean;
+      roomId: string;
+      studentId: string;
+      removed: boolean;
+    }>(
+      `/api/battle-rooms/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(studentId)}${query}`,
+      { method: 'DELETE' }
+    );
+  },
+
   cleanupExpiredBattleRooms() {
     return request<{
       deletedIds: string[];

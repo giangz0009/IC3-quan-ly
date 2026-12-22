@@ -9775,6 +9775,79 @@ export function findBlockingLobbyBattleRoom<
   );
 }
 
+/** Thời gian chờ trước khi tự động loại thí sinh rời kênh Presence khỏi phòng chờ (tránh đá khi HS bấm F5). */
+export const BATTLE_DISCONNECT_KICK_GRACE_MS = 8_000;
+
+/** Tên kênh Supabase Realtime Presence dùng chung giữa Admin và App Học sinh. */
+export function buildBattlePresenceChannelName(roomId: string): string {
+  return `battle-presence:${String(roomId ?? '').trim()}`;
+}
+
+/** Trích xuất danh sách `student_id` đang trực tuyến từ `channel.presenceState()`. */
+export function extractOnlineStudentIdsFromPresenceState(
+  presenceState: Record<string, unknown>
+): Set<string> {
+  const online = new Set<string>();
+  for (const entries of Object.values(presenceState ?? {})) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const rawId = rec.student_id ?? rec.studentId;
+      if (typeof rawId === 'string' && rawId.trim()) {
+        online.add(rawId.trim());
+      }
+    }
+  }
+  return online;
+}
+
+/**
+ * Xác định học sinh đang **Trực tuyến** hay **Mất kết nối**:
+ * - Nếu DB đánh dấu `connected === false` → chắc chắn Mất kết nối.
+ * - Nếu đã nhận Presence của kênh phòng (`seenInPresenceIds` có học sinh đó) → theo `onlineStudentIds`.
+ * - Nếu học sinh chưa từng xuất hiện trên Presence (VD: GV thêm thủ công để mô phỏng) → fallback theo `connected`.
+ */
+export function resolveBattleParticipantOnline(
+  participant: { studentId: string; connected: boolean },
+  options?: {
+    onlineStudentIds?: ReadonlySet<string>;
+    seenInPresenceIds?: ReadonlySet<string>;
+  }
+): boolean {
+  if (!participant.connected) return false;
+  const studentId = participant.studentId;
+  if (
+    options?.seenInPresenceIds?.has(studentId) &&
+    options.onlineStudentIds
+  ) {
+    return options.onlineStudentIds.has(studentId);
+  }
+  return true;
+}
+
+/**
+ * Tìm danh sách học sinh cần tự động loại khỏi phòng chờ (`lobby`):
+ * - Nếu phòng không ở `lobby` → luôn trả `[]` (bảo toàn điểm/tiến độ khi đang đấu hoặc đã kết thúc).
+ * - Nếu `connected === false` → loại ngay.
+ * - Nếu đã từng kết nối Presence rồi rời đi quá ngưỡng ân hạn → trả về để caller loại khỏi phòng chờ.
+ */
+export function findDisconnectedLobbyParticipants<
+  T extends { studentId: string; connected: boolean }
+>(
+  status: string,
+  participants: T[],
+  options?: {
+    onlineStudentIds?: ReadonlySet<string>;
+    seenInPresenceIds?: ReadonlySet<string>;
+  }
+): T[] {
+  if (status !== 'lobby') return [];
+  return participants.filter(
+    (p) => !resolveBattleParticipantOnline(p, options)
+  );
+}
+
 export const BATTLE_SUBMISSION_TASK_PREFIX = 'battle:';
 
 export function isBattleTaskId(taskId?: string | null): boolean {

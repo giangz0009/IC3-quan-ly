@@ -4258,6 +4258,52 @@ export async function deleteBattleRoomOnSupabase(
   return { ok: true, deletedId: room.id };
 }
 
+export async function removeBattleParticipantFromLobbyOnSupabase(
+  client: SupabaseClient,
+  roomId: string,
+  studentId: string,
+  reason: 'disconnected' | 'manual' = 'manual'
+): Promise<{ ok: boolean; roomId: string; studentId: string; removed: boolean }> {
+  const room = await fetchBattleRoomById(client, roomId);
+  if (room.status !== 'lobby') {
+    throw new SupabaseStoreError(
+      409,
+      'Chỉ có thể loại học sinh khỏi phòng đang ở trạng thái Phòng chờ chưa bắt đầu.'
+    );
+  }
+  const normalizedRoomId = ensureSupabaseUuid(room.id);
+  const target = room.participants.find((p) => p.studentId === studentId);
+  const { data: deletedRows, error: delErr } = await client
+    .from('battle_participants')
+    .delete()
+    .eq('room_id', normalizedRoomId)
+    .eq('student_id', studentId)
+    .select('student_id');
+  assertNoError(delErr, 'Lỗi loại học sinh khỏi phòng chờ trên Supabase');
+
+  const removed = Array.isArray(deletedRows) && deletedRows.length > 0;
+  if (removed) {
+    const label = target
+      ? `${target.studentName} (${target.studentCode})`
+      : studentId;
+    const ev: BattleEvent = {
+      id: makeUuid(),
+      roomId: room.id,
+      type: 'join',
+      message:
+        reason === 'disconnected'
+          ? `${label} đã mất kết nối và được tự động loại khỏi phòng chờ.`
+          : `Giáo viên đã loại ${label} khỏi phòng chờ.`,
+      actorStudentId: target?.studentId ?? studentId,
+      actorStudentName: target?.studentName,
+      createdAt: new Date().toISOString(),
+    };
+    await client.from('battle_events').insert(mapBattleEventToRow(ev));
+  }
+
+  return { ok: true, roomId: room.id, studentId, removed };
+}
+
 // =========================================================================
 // Storage, Schema Diagnostics & Full Database Seed
 // =========================================================================
