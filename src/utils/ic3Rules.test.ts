@@ -50,6 +50,7 @@ import {
   extractBattleExamTasksForGradebook,
   extractOnlineStudentIdsFromPresenceState,
   extractPromptPlainText,
+  extractTaskAssignedDateKey,
   extractHotspotStoragePathFromUrl,
   extractImageFileFromClipboardData,
   extractQuestionSearchFields,
@@ -147,6 +148,7 @@ import {
   normalizeSubmissionDeleteIds,
   normalizeTeacherStatus,
   normalizeVietnamesePassword,
+  orderClassTasksForDisplay,
   orderClassTasksNewestFirst,
   parseBattleStandardBankLabel,
   parseClassesCsv,
@@ -7120,5 +7122,77 @@ test('battle Presence helpers detect disconnected lobby students without kicking
     []
   );
 });
+
+test('extractTaskAssignedDateKey parses valid date tokens and ignores invalid ones', () => {
+  assert.equal(extractTaskAssignedDateKey('LV1 · OT · OT1 — 23/12/2026'), 20261223);
+  assert.equal(extractTaskAssignedDateKey('Ôn tập (9/12/2026)'), 20261209);
+  assert.equal(extractTaskAssignedDateKey('Bài 1 (01/12/2026) — 05/01/2027'), 20270105);
+  assert.equal(extractTaskAssignedDateKey('Bộ đề — 2026-12-20'), 20261220);
+  assert.equal(extractTaskAssignedDateKey('Ngày không hợp lệ — 31/02/2026'), null);
+  assert.equal(extractTaskAssignedDateKey('Nhiệm vụ không có ngày'), null);
+});
+
+test('orderClassTasksForDisplay sorts by date desc, knowledge group asc (OT1 > OT2), then practice before exam', () => {
+  const mkTask = (
+    id: string,
+    orderIndex: number,
+    title: string,
+    level: string,
+    category: string,
+    contentCode: string,
+    quizMode: 'practice' | 'exam'
+  ): ClassTaskItem => ({
+    id,
+    classId: 'c1',
+    orderIndex,
+    title,
+    description: '',
+    level,
+    category,
+    contentCode,
+    moduleFilter: 'computing_fundamentals',
+    quizMode,
+    questionIds: ['q1'],
+    estimatedMinutes: 10,
+    requiredAttempts: 1,
+    minScore: 10,
+  });
+
+  const tasks: ClassTaskItem[] = [
+    mkTask('old_ot1_prac', 1, 'OT1 — 20/12/2026', 'LV1', 'OT', 'OT1', 'practice'),
+    mkTask('no_date', 2, 'Bài cũ không ngày', 'LV1', 'OT', 'OT1', 'practice'),
+    mkTask('new_ot2_prac', 3, 'OT2 — 23/12/2026', 'LV1', 'OT', 'OT2', 'practice'),
+    mkTask('new_ot10_prac', 4, 'OT10 — 23/12/2026', 'LV1', 'OT', 'OT10', 'practice'),
+    mkTask('new_ot1_exam', 5, 'OT1 — 23/12/2026', 'LV1', 'OT', 'OT1', 'exam'),
+    mkTask('new_ot1_prac', 6, 'OT1 — 23/12/2026', 'LV1', 'OT', 'OT1', 'practice'),
+    mkTask('new_ot_agg', 7, 'OT Tổng hợp — 23/12/2026', 'LV1', 'OT', 'Tổng hợp', 'practice'),
+    mkTask('new_gm1_prac', 8, 'GM1 — 23/12/2026', 'LV1', 'GM', 'GM1', 'practice'),
+    mkTask('new_lv2_ot1', 9, 'LV2 OT1 — 23/12/2026', 'LV2', 'OT', 'OT1', 'practice'),
+    mkTask('newer_year_ot2', 10, 'OT2 — 02/01/2027', 'LV1', 'OT', 'OT2', 'exam'),
+  ];
+
+  const ordered = orderClassTasksForDisplay(tasks);
+  assert.deepEqual(
+    ordered.map((e) => e.task.id),
+    [
+      'newer_year_ot2', // 2027-01-02 (most recent date)
+      'new_gm1_prac',   // 2026-12-23, LV1 GM GM1
+      'new_ot1_prac',   // 2026-12-23, LV1 OT OT1 practice (before exam)
+      'new_ot1_exam',   // 2026-12-23, LV1 OT OT1 exam
+      'new_ot2_prac',   // 2026-12-23, LV1 OT OT2 (natural numeric before OT10)
+      'new_ot10_prac',  // 2026-12-23, LV1 OT OT10
+      'new_ot_agg',     // 2026-12-23, LV1 OT Tổng hợp (after single parts)
+      'new_lv2_ot1',    // 2026-12-23, LV2 OT OT1
+      'old_ot1_prac',   // 2026-12-20
+      'no_date',        // undated last
+    ]
+  );
+
+  // Verify rawIndex maps back accurately to original array
+  assert.equal(ordered[0].rawIndex, 9);
+  assert.equal(ordered[2].rawIndex, 5);
+  assert.equal(ordered[ordered.length - 1].rawIndex, 1);
+});
+
 
 

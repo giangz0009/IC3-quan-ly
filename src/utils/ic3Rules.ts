@@ -5748,6 +5748,145 @@ export function orderClassTasksNewestFirst(
     });
 }
 
+function isValidCalendarDateParts(
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day)
+  ) {
+    return false;
+  }
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+/**
+ * Trích xuất ngày giao bài (dạng số YYYYMMDD, VD: 20261223) từ tiêu đề nhiệm vụ.
+ * Ưu tiên khớp cuối cùng trong tiêu đề (phù hợp định dạng `... — dd/MM/yyyy` hoặc `(dd/MM/yyyy)`).
+ * Hỗ trợ dd/MM/yyyy, dd-MM-yyyy, yyyy-MM-dd, yyyy/MM/dd. Trả về `null` nếu không có ngày hợp lệ.
+ */
+export function extractTaskAssignedDateKey(title?: string | null): number | null {
+  const text = String(title ?? '');
+  if (!text.trim()) return null;
+
+  const pattern =
+    /(?<!\d)(?:(\d{4})([/-])(\d{1,2})\2(\d{1,2})|(\d{1,2})([/-])(\d{1,2})\6(\d{4}))(?!\d)/g;
+
+  let lastValidKey: number | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    let year: number;
+    let month: number;
+    let day: number;
+    if (match[1]) {
+      year = Number(match[1]);
+      month = Number(match[3]);
+      day = Number(match[4]);
+    } else {
+      day = Number(match[5]);
+      month = Number(match[7]);
+      year = Number(match[8]);
+    }
+    if (isValidCalendarDateParts(year, month, day)) {
+      lastValidKey = year * 10000 + month * 100 + day;
+    }
+  }
+  return lastValidKey;
+}
+
+/**
+ * Sắp xếp danh sách nhiệm vụ của lớp để hiển thị cho giáo viên:
+ * 1. Ngày giao bài tập gần nhất (tính theo ngày tháng năm, giảm dần; bài có ngày trước bài không ngày).
+ * 2. Cùng ngày → nhóm kiến thức tăng dần tự nhiên (`level` → `category` → phần đơn trước phần tổng hợp → `contentCode`, VD: `OT1` < `OT2` < `OT10`).
+ * 3. Cùng nhóm kiến thức → chế độ làm bài (ưu tiên `practice` / Luyện tập trước `exam` / Thi thử).
+ * 4. Trùng cả 3 tiêu chí → `orderIndex` giảm dần, sau đó `rawIndex` giảm dần.
+ */
+export function orderClassTasksForDisplay(
+  tasks: ClassTaskItem[]
+): DisplayedClassTaskEntry[] {
+  const collatorOpts: Intl.CollatorOptions = {
+    numeric: true,
+    sensitivity: 'base',
+  };
+  const compareNatural = (a: string, b: string) =>
+    a.trim().localeCompare(b.trim(), 'vi', collatorOpts);
+
+  return tasks
+    .map((task, rawIndex) => ({
+      task,
+      rawIndex,
+      displayOrder:
+        typeof task.orderIndex === 'number' && Number.isFinite(task.orderIndex)
+          ? task.orderIndex
+          : rawIndex + 1,
+      dateKey: extractTaskAssignedDateKey(task.title),
+      isComposite: isCompositeOrAggregatePartCode(
+        task.category,
+        task.contentCode
+      ),
+    }))
+    .sort((a, b) => {
+      // 1. Assigned date descending (valid dates before null)
+      if (a.dateKey !== b.dateKey) {
+        if (a.dateKey === null) return 1;
+        if (b.dateKey === null) return -1;
+        return b.dateKey - a.dateKey;
+      }
+
+      // 2. Knowledge group ascending (level -> category -> single before composite -> contentCode)
+      const levelCmp = compareNatural(
+        a.task.level || '',
+        b.task.level || ''
+      );
+      if (levelCmp !== 0) return levelCmp;
+
+      const catCmp = compareNatural(
+        a.task.category || '',
+        b.task.category || ''
+      );
+      if (catCmp !== 0) return catCmp;
+
+      if (a.isComposite !== b.isComposite) {
+        return a.isComposite ? 1 : -1;
+      }
+
+      const codeCmp = compareNatural(
+        a.task.contentCode || '',
+        b.task.contentCode || ''
+      );
+      if (codeCmp !== 0) return codeCmp;
+
+      // 3. Quiz mode: practice before exam
+      const modeRankA = a.task.quizMode === 'practice' ? 0 : 1;
+      const modeRankB = b.task.quizMode === 'practice' ? 0 : 1;
+      if (modeRankA !== modeRankB) {
+        return modeRankA - modeRankB;
+      }
+
+      // 4. Fallback tie-breaker: newest orderIndex / rawIndex first
+      if (b.displayOrder !== a.displayOrder) {
+        return b.displayOrder - a.displayOrder;
+      }
+      return b.rawIndex - a.rawIndex;
+    })
+    .map(({ task, rawIndex, displayOrder }) => ({
+      task,
+      rawIndex,
+      displayOrder,
+    }));
+}
+
 /**
  * Chuẩn hóa trạng thái giờ giải lao theo thời điểm máy chủ (nowMs), dựa trên mốc expiredAt
  * để thời gian giải lao tiếp tục trôi ngay cả khi học sinh rời trang và không phụ thuộc đồng hồ máy tính.

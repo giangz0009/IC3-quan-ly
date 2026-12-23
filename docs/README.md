@@ -151,6 +151,7 @@ npm run build
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-23 (Sắp xếp hiển thị danh sách bài tập của lớp):** Bổ sung `extractTaskAssignedDateKey()` & `orderClassTasksForDisplay()` (`src/utils/ic3Rules.ts`) và áp dụng trong `ClassTasksView.tsx`: ưu tiên **Ngày giao bài tập gần nhất** (giảm dần theo ngày tháng năm) → **Nhóm kiến thức tăng dần tự nhiên** (`OT1 → OT2 → OT10`, phần đơn trước `Tổng hợp`) → **Chế độ làm bài** (`Luyện tập` trước `Thi thử`); gỡ 2 nút di chuyển thủ công lên/xuống khỏi thẻ nhiệm vụ để tránh xung đột với thứ tự tự động.
 - **2026-12-21 (Bật đồng bộ Realtime cho 4 bảng Thi đấu — mục 3):**
   - Cập nhật Section 8 trong `SUPABASE_SCHEMA_SQL` (`src/data/seedData.ts`) bật `REPLICA IDENTITY FULL` và đăng ký thêm 4 bảng (`class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`) vào `supabase_realtime`.
   - Mở rộng `/api/live-activity` trả `battleConfigs` + `battleRooms` riêng cho `master`, phát SSE `event: battle` ở chế độ Local DB (`server/app.ts`), bổ sung `mergeLiveActivityIntoDatabase()` (`ic3Rules.ts`), đăng ký listener trong `src/App.tsx` và bảo vệ bản nháp khi đang mở Modal chỉnh sửa cấu hình Thi đấu (`BattleControlView.tsx`).

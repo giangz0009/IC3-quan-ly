@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   BookOpenCheck,
   Calendar,
   Check,
@@ -60,9 +58,8 @@ import {
   getVisibleSelectionState,
   isBattleSubmission,
   isBattleTaskId,
-  moveClassTaskInList,
   normalizeClassPrimaryLevels,
-  orderClassTasksNewestFirst,
+  orderClassTasksForDisplay,
   pruneSelectedStudentIds,
   removeClassTaskAtIndex,
   resolveClassPrimaryLevels,
@@ -1427,31 +1424,6 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
     }
   }
 
-  async function moveTask(idx: number, dir: -1 | 1) {
-    if (!canEdit || !effectiveClassId || saving) return;
-    const targetIdx = idx + dir;
-    if (targetIdx < 0 || targetIdx >= draft.tasks.length) return;
-    const nextConfig: ClassTaskConfig = {
-      ...draft,
-      tasks: moveClassTaskInList(draft.tasks, idx, dir),
-      updatedAt: new Date().toISOString(),
-    };
-    setSaving(true);
-    try {
-      const saved = await api.saveClassTaskConfig(effectiveClassId, nextConfig);
-      setDraft(saved);
-      await onRefresh();
-      onNotify('Đã cập nhật thứ tự nhiệm vụ và lưu cấu hình lớp.');
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : 'Lỗi cập nhật thứ tự nhiệm vụ.',
-        true
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-
   function requestRemoveTask(idx: number) {
     if (!canEdit) return;
     const target = draft.tasks[idx];
@@ -1773,7 +1745,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
           </h2>
           {draft.tasks.length > 1 && (
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              Ưu tiên hiển thị nhiệm vụ mới nhất trước
+              Ưu tiên: Ngày giao gần nhất → Nhóm kiến thức (OT1 → OT2) → Luyện tập trước Thi thử
             </span>
           )}
         </div>
@@ -1787,7 +1759,7 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
         ) : (
           <>
             {(() => {
-              const displayedTasks = orderClassTasksNewestFirst(draft.tasks);
+              const displayedTasks = orderClassTasksForDisplay(draft.tasks);
               return (
                 <div className="space-y-3" data-testid="class-tasks-list">
                   {displayedTasks.map(({ task, rawIndex }, displayIdx) => (
@@ -1848,24 +1820,6 @@ export const ClassTasksView: React.FC<ClassTasksViewProps> = ({
 
                       {canEdit && (
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label={`Di chuyển nhiệm vụ ${rawIndex + 1} lên`}
-                            disabled={saving || displayIdx === 0}
-                            onClick={() => void moveTask(rawIndex, 1)}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Di chuyển nhiệm vụ ${rawIndex + 1} xuống`}
-                            disabled={saving || displayIdx === displayedTasks.length - 1}
-                            onClick={() => void moveTask(rawIndex, -1)}
-                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
                           <button
                             type="button"
                             aria-label={`Sửa nhiệm vụ ${rawIndex + 1}`}
