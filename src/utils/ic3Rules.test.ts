@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyQuestionSetToTaskDraft,
+  areAllBattleParticipantsFinished,
   BATTLE_DISCONNECT_KICK_GRACE_MS,
   BATTLE_FINISHED_CLEANUP_GRACE_MS,
   BATTLE_LOBBY_IDLE_CLEANUP_MS,
@@ -14,6 +15,7 @@ import {
   buildBattleSubmissionId,
   buildBattleSubmissionRecordsForRoom,
   buildBattleTaskId,
+  buildEarlyBattleSubmissionRecord,
   buildClassStudentGradebookReport,
   buildClassSubmissionExportRows,
   buildCombinedQuestionSetAutoTitle,
@@ -66,6 +68,7 @@ import {
   filterUnreferencedStoragePaths,
   findBlockingLobbyBattleRoom,
   findDisconnectedLobbyParticipants,
+  findEarlyAwardEligibleParticipants,
   findExpiredBattleRoomIds,
   findPlayingExpiredBattleRoomIds,
   findInactiveTaskPartError,
@@ -174,6 +177,7 @@ import {
   resolveQuestionAiProvider,
   resolveQuestionImageRemovePlan,
   resolveSchoolAndClassSelection,
+  resolveBattleEarlyAwardEligibility,
   resolveBattleParticipantOnline,
   resolveStudentNameParts,
   resolveToastVariant,
@@ -7193,6 +7197,133 @@ test('orderClassTasksForDisplay sorts by date desc, knowledge group asc (OT1 > O
   assert.equal(ordered[2].rawIndex, 5);
   assert.equal(ordered[ordered.length - 1].rawIndex, 1);
 });
+
+test('battle early max-score Top X reward helpers qualify guaranteed winners only and preserve earlyAwarded', () => {
+  const mkP = (
+    studentId: string,
+    overrides: Partial<{
+      answeredCount: number;
+      correctCount: number;
+      score: number;
+      durationSeconds: number;
+      finished: boolean;
+      finishedAt: string;
+    }>
+  ) => ({
+    roomId: 'room_early',
+    studentId,
+    studentName: studentId,
+    studentCode: studentId,
+    connected: true,
+    answeredCount: overrides.answeredCount ?? 5,
+    correctCount: overrides.correctCount ?? 5,
+    score: overrides.score ?? 50,
+    durationSeconds: overrides.durationSeconds ?? 60,
+    finished: overrides.finished ?? false,
+    finishedAt: overrides.finishedAt,
+    shieldCharges: 0,
+    pendingCardChoices: 0,
+    attacksUsed: 0,
+    defensesUsed: 0,
+    attacksBlocked: 0,
+    activeDebuffs: [],
+    currentPairCount: 0,
+    currentPairElapsedSeconds: 0,
+    joinedAt: '2026-12-24T00:00:00.000Z',
+  });
+
+  const participants = [
+    mkP('s_max_fast', { score: 50, correctCount: 5, durationSeconds: 45, finished: true, finishedAt: '2026-12-24T00:00:45.000Z' }),
+    mkP('s_max_2nd', { score: 50, correctCount: 5, durationSeconds: 55, finished: true, finishedAt: '2026-12-24T00:00:55.000Z' }),
+    mkP('s_max_3rd', { score: 50, correctCount: 5, durationSeconds: 70, finished: true, finishedAt: '2026-12-24T00:01:10.000Z' }),
+    mkP('s_partial_fast', { score: 40, correctCount: 4, durationSeconds: 30, finished: true, finishedAt: '2026-12-24T00:00:30.000Z' }),
+    mkP('s_playing', { answeredCount: 2, correctCount: 2, score: 20, durationSeconds: 50, finished: false }),
+  ];
+
+  assert.equal(areAllBattleParticipantsFinished(participants), false);
+  assert.equal(
+    areAllBattleParticipantsFinished(participants.map((p) => ({ ...p, finished: true }))),
+    true
+  );
+
+  // Top 2 reward: s_max_fast (#1) and s_max_2nd (#2) qualify; s_max_3rd (#3) & s_partial_fast do NOT
+  assert.deepEqual(
+    resolveBattleEarlyAwardEligibility(participants[0], participants, 5, 2),
+    { eligible: true, isMaxScore: true, rank: 1 }
+  );
+  assert.deepEqual(
+    resolveBattleEarlyAwardEligibility(participants[1], participants, 5, 2),
+    { eligible: true, isMaxScore: true, rank: 2 }
+  );
+  assert.deepEqual(
+    resolveBattleEarlyAwardEligibility(participants[2], participants, 5, 2),
+    { eligible: false, isMaxScore: true, rank: 3 }
+  );
+  assert.deepEqual(
+    resolveBattleEarlyAwardEligibility(participants[3], participants, 5, 2),
+    { eligible: false, isMaxScore: false, rank: null }
+  );
+
+  const room: Parameters<typeof findEarlyAwardEligibleParticipants>[0] = {
+    id: 'room_early',
+    classId: 'cls_1',
+    status: 'playing',
+    questionIds: ['q1', 'q2', 'q3', 'q4', 'q5'],
+    configSnapshot: {
+      classId: 'cls_1',
+      isEnabled: true,
+      title: 'Đấu trường 6A1',
+      questionSetId: null,
+      questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+      teacherName: 'GV Master',
+      moduleFilter: 'computing_fundamentals',
+      questionIds: ['q1', 'q2', 'q3', 'q4', 'q5'],
+      fastComboWindowSeconds: 15,
+      topRewardCount: 2,
+      breakRewardMinutes: 10,
+      timeLimitSeconds: 300,
+      updatedAt: '2026-12-24T00:00:00.000Z',
+    },
+    participants,
+    events: [],
+    createdAt: '2026-12-24T00:00:00.000Z',
+  };
+
+  assert.deepEqual(
+    findEarlyAwardEligibleParticipants(room).map((e) => e.participant.studentId),
+    ['s_max_fast', 's_max_2nd']
+  );
+  assert.deepEqual(
+    findEarlyAwardEligibleParticipants(room, new Set(['s_max_fast'])).map(
+      (e) => e.participant.studentId
+    ),
+    ['s_max_2nd']
+  );
+
+  const earlyRec = buildEarlyBattleSubmissionRecord({
+    room,
+    participant: participants[0],
+    schoolId: 'sch_1',
+    rank: 1,
+  });
+  assert.equal(earlyRec.score, 50);
+  assert.equal(
+    (earlyRec.answersSnapshot as { earlyAwarded?: boolean }).earlyAwarded,
+    true
+  );
+
+  const finalRecs = buildBattleSubmissionRecordsForRoom({
+    room,
+    schoolId: 'sch_1',
+    earlyAwardedStudentIds: new Set(['s_max_fast']),
+  });
+  const finalFast = finalRecs.find((r) => r.studentId === 's_max_fast');
+  assert.equal(
+    (finalFast?.answersSnapshot as { earlyAwarded?: boolean }).earlyAwarded,
+    true
+  );
+});
+
 
 
 

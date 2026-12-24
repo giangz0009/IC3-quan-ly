@@ -3813,6 +3813,156 @@ test('DELETE /api/battle-rooms/:roomId/participants/:studentId enforces RBAC, lo
   assert.equal(kickWhileFinished.status, 409);
 });
 
+test('POST /api/battle-rooms/:roomId/evaluate grants early max-score Top X break reward once and auto-finishes when last student completes', async () => {
+  const { getLocalDb, saveLocalDb } = await import('./localStore.js');
+  const bootRes = await apiFetch<AdminDatabase>('/api/bootstrap', {
+    token: masterToken,
+  });
+  assert.equal(bootRes.status, 200);
+  const firstClass = bootRes.data.classes[0];
+  assert.ok(firstClass);
+  const students = bootRes.data.students.filter((s) => s.classId === firstClass.id);
+  assert.ok(students.length >= 2);
+  const [stMax, stPartial] = students;
+
+  // Clear blocking lobby rooms
+  for (const r of bootRes.data.battleRooms) {
+    if (r.classId === firstClass.id && r.status === 'lobby') {
+      await apiFetch(`/api/battle-rooms/${r.id}`, {
+        method: 'DELETE',
+        token: masterToken,
+      });
+    }
+  }
+
+  // Configure topRewardCount = 1, breakRewardMinutes = 10
+  await apiFetch(`/api/battle-configs/${firstClass.id}`, {
+    method: 'PUT',
+    token: masterToken,
+    body: {
+      isEnabled: true,
+      title: 'Test Early Award',
+      questionSetId: null,
+      questionSetName: 'Bộ đề chuẩn · LV1 › OT › OT1',
+      teacherName: 'Master',
+      moduleFilter: 'computing_fundamentals',
+      questionIds: ['q_e1', 'q_e2'],
+      fastComboWindowSeconds: 15,
+      topRewardCount: 1,
+      breakRewardMinutes: 10,
+      timeLimitSeconds: 300,
+    },
+  });
+
+  const createRes = await apiFetch<BattleRoomState>('/api/battle-rooms', {
+    method: 'POST',
+    token: masterToken,
+    body: { classId: firstClass.id },
+  });
+  assert.equal(createRes.status, 201);
+  const roomId = createRes.data.id;
+
+  await apiFetch(`/api/battle-rooms/${roomId}/join`, {
+    method: 'POST',
+    token: masterToken,
+    body: { studentId: stMax.id },
+  });
+  await apiFetch(`/api/battle-rooms/${roomId}/join`, {
+    method: 'POST',
+    token: masterToken,
+    body: { studentId: stPartial.id },
+  });
+  await apiFetch(`/api/battle-rooms/${roomId}/start`, {
+    method: 'POST',
+    token: masterToken,
+  });
+
+  // Reset baseline breakState for stMax and mark stMax finished with max score (2/2 = 20đ), stPartial still playing
+  const db = getLocalDb();
+  const room = db.battleRooms.find((r) => r.id === roomId)!;
+  db.breakStates = db.breakStates.filter(
+    (b) => b.studentId !== stMax.id && b.studentId !== stPartial.id
+  );
+  const pMax = room.participants.find((p) => p.studentId === stMax.id)!;
+  pMax.answeredCount = 2;
+  pMax.correctCount = 2;
+  pMax.score = 20;
+  pMax.durationSeconds = 40;
+  pMax.finished = true;
+  pMax.finishedAt = new Date().toISOString();
+  saveLocalDb();
+
+  // RBAC: teacher_lv1 gets 403
+  const forbidden = await apiFetch(`/api/battle-rooms/${roomId}/evaluate`, {
+    method: 'POST',
+    token: lv1Token,
+  });
+  assert.equal(forbidden.status, 403);
+
+  // First evaluate: room stays playing, stMax gets early reward (+10m = 600s)
+  const eval1 = await apiFetch<{
+    room: BattleRoomState;
+    didAutoFinish: boolean;
+    earlyAwardedStudentIds: string[];
+  }>(`/api/battle-rooms/${roomId}/evaluate`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(eval1.status, 200);
+  assert.equal(eval1.data.didAutoFinish, false);
+  assert.equal(eval1.data.room.status, 'playing');
+  assert.deepEqual(eval1.data.earlyAwardedStudentIds, [stMax.id]);
+
+  const brAfterEarly = getLocalDb().breakStates.find((b) => b.studentId === stMax.id);
+  assert.ok(brAfterEarly?.expiredAt);
+  const grantedAfterEarlyMs = Date.parse(brAfterEarly.expiredAt);
+
+  // Second evaluate while still playing: idempotent, no duplicate reward
+  const eval2 = await apiFetch<{
+    didAutoFinish: boolean;
+    earlyAwardedStudentIds: string[];
+  }>(`/api/battle-rooms/${roomId}/evaluate`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(eval2.data.didAutoFinish, false);
+  assert.deepEqual(eval2.data.earlyAwardedStudentIds, []);
+
+  // Last student finishes with partial score (1/2 = 10đ) -> auto-finish, NO double reward for stMax
+  const db2 = getLocalDb();
+  const room2 = db2.battleRooms.find((r) => r.id === roomId)!;
+  const pPart = room2.participants.find((p) => p.studentId === stPartial.id)!;
+  pPart.answeredCount = 2;
+  pPart.correctCount = 1;
+  pPart.score = 10;
+  pPart.durationSeconds = 55;
+  pPart.finished = true;
+  pPart.finishedAt = new Date().toISOString();
+  saveLocalDb();
+
+  const evalFinal = await apiFetch<{
+    room: BattleRoomState;
+    didAutoFinish: boolean;
+    earlyAwardedStudentIds: string[];
+  }>(`/api/battle-rooms/${roomId}/evaluate`, {
+    method: 'POST',
+    token: masterToken,
+  });
+  assert.equal(evalFinal.status, 200);
+  assert.equal(evalFinal.data.didAutoFinish, true);
+  assert.equal(evalFinal.data.room.status, 'finished');
+
+  // Verify stMax expiredAt did NOT increase by another +10 minutes!
+  const brAfterFinish = getLocalDb().breakStates.find((b) => b.studentId === stMax.id);
+  assert.ok(brAfterFinish?.expiredAt);
+  assert.equal(Date.parse(brAfterFinish.expiredAt), grantedAfterEarlyMs);
+  assert.equal(
+    getLocalDb().breakStates.find((b) => b.studentId === stPartial.id),
+    undefined
+  );
+});
+
+
 
 
 

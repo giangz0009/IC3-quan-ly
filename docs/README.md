@@ -4,7 +4,7 @@
 > 1. **AI không cần xem lại lịch sử chat cũ:** Mọi ngữ cảnh về kiến trúc, nghiệp vụ, CSDL 17 bảng, API, giao diện và hợp đồng với App Học sinh đều được lưu chuẩn hóa trong `/docs/`. Bất cứ khi nào chưa rõ về một phần của hệ thống, **chỉ cần đọc lại `/docs/`** (`README.md`, `00-kien-truc-va-du-lieu.md`, `types-ic3.md`, `App.md`, `server-app.md` và `features/01..08.md`).
 > 2. **Bắt buộc cập nhật `/docs/` sau mọi thay đổi:** Sau mỗi lần thêm/sửa/xóa tính năng, điều chỉnh giao diện, đổi endpoint, đổi lược đồ SQL hay cấu hình, **phải cập nhật lại ngay các file liên quan trong `/docs/`** trước khi kết thúc công việc, bảo đảm `/docs/` luôn đồng bộ 100% với mã nguồn thực tế.
 
-**Cập nhật lần cuối:** 2026-12-20
+**Cập nhật lần cuối:** 2026-12-24
 
 ---
 
@@ -37,7 +37,7 @@ Hệ thống đảm nhiệm:
 | Lưu trữ chính (Cloud DB) | **Supabase PostgreSQL** (17 bảng + `supabase_realtime` publication + Storage bucket `hotspot-images`) qua `@supabase/supabase-js` & `server/supabaseStore.ts` |
 | Lưu trữ dự phòng (Offline) | File JSON atomic write tại `data/ic3_admin_db.json` (hoặc `os.tmpdir()` khi `VERCEL` / `AWS_LAMBDA_FUNCTION_NAME`) qua `server/localStore.ts` + SSE `/api/live-events` |
 | Xác thực & Phiên | Cookie **`HttpOnly` (`ic3_admin_session`)** + Bearer token **HMAC-SHA256 stateless** (`SESSION_SECRET`) + mật khẩu băm `scrypt` (`server/security.ts`) |
-| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (118 test cases: Unit + Excel + Mapper + API/Serverless integration) |
+| Kiểm thử tự động | Node built-in test runner (`node:test`) + `tsx` trên 4 bộ test (132 test cases: Unit + Excel + Mapper + API/Serverless integration) |
 
 ### Biến môi trường cần thiết (`.env.example`)
 
@@ -63,7 +63,7 @@ npm run lint
 # Build bản production (Vite → dist/)
 npm run build
 
-# Chạy toàn bộ 4 bộ kiểm thử tự động (118 test cases)
+# Chạy toàn bộ 4 bộ kiểm thử tự động (132 test cases)
 ./node_modules/.bin/tsx --test src/utils/ic3Rules.test.ts src/utils/ic3Excel.test.ts src/utils/supabaseMappers.test.ts server/app.test.ts
 ```
 
@@ -151,6 +151,7 @@ npm run build
 
 ## 5. Nhật ký Tiến triển gần đây (Changelog)
 
+- **2026-12-24 (Thi đấu Realtime: Thưởng sớm khi đạt điểm tối đa Top X & Tự động công bố khi HS cuối hoàn thành):** Bổ sung `earlyAwarded?: boolean` vào `BattleSubmissionSnapshot`, các hàm thuần `areAllBattleParticipantsFinished()`, `resolveBattleEarlyAwardEligibility()`, `findEarlyAwardEligibleParticipants()`, `buildEarlyBattleSubmissionRecord()` (`src/utils/ic3Rules.ts`), khóa `.insert()` nguyên tử mã `23505` chống cộng trùng thưởng, endpoint `POST /api/battle-rooms/:roomId/evaluate` (`requireRoles('master')`), tự đánh giá trong `simulate-step` / `cleanup` / `bootstrap` / quét nền 60s và trong `BattleControlView.tsx` (kèm nhãn **`Đã xong · Đạt tối đa (+Xp)`** / **`Đã xong · Chờ xét thưởng`**). Không cần migration SQL mới.
 - **2026-12-23 (Sắp xếp hiển thị danh sách bài tập của lớp):** Bổ sung `extractTaskAssignedDateKey()` & `orderClassTasksForDisplay()` (`src/utils/ic3Rules.ts`) và áp dụng trong `ClassTasksView.tsx`: ưu tiên **Ngày giao bài tập gần nhất** (giảm dần theo ngày tháng năm) → **Nhóm kiến thức tăng dần tự nhiên** (`OT1 → OT2 → OT10`, phần đơn trước `Tổng hợp`) → **Chế độ làm bài** (`Luyện tập` trước `Thi thử`); gỡ 2 nút di chuyển thủ công lên/xuống khỏi thẻ nhiệm vụ để tránh xung đột với thứ tự tự động.
 - **2026-12-21 (Bật đồng bộ Realtime cho 4 bảng Thi đấu — mục 3):**
   - Cập nhật Section 8 trong `SUPABASE_SCHEMA_SQL` (`src/data/seedData.ts`) bật `REPLICA IDENTITY FULL` và đăng ký thêm 4 bảng (`class_battle_configs`, `battle_rooms`, `battle_participants`, `battle_events`) vào `supabase_realtime`.

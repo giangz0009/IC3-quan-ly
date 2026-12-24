@@ -784,6 +784,16 @@ export const api = {
     });
   },
 
+  evaluateBattleRoom(roomId: string) {
+    return request<{
+      room: BattleRoomState;
+      didAutoFinish: boolean;
+      earlyAwardedStudentIds: string[];
+    }>(`/api/battle-rooms/${encodeURIComponent(roomId)}/evaluate`, {
+      method: 'POST',
+    });
+  },
+
   finishBattleRoom(roomId: string) {
     return request<BattleRoomState>(`/api/battle-rooms/${roomId}/finish`, {
       method: 'POST',

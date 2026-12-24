@@ -234,6 +234,7 @@ export interface BattleSubmissionSnapshot {
   matchRound?: number;
   rank: number;
   rewardedBreakMinutes: number;
+  earlyAwarded?: boolean;
   questionSetId: string | null;
   questionSetName: string;
   moduleFilter: 'all' | IC3Module;

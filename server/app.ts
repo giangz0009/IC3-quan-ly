@@ -21,17 +21,23 @@ import type {
   TeacherAccountStatus,
 } from '../src/types/ic3.js';
 import {
+  areAllBattleParticipantsFinished,
+  buildBattleSubmissionId,
   buildBattleSubmissionRecordsForRoom,
+  buildEarlyBattleSubmissionRecord,
   calculateIC3Score,
   canDeleteOrDemoteMaster,
   computeBattleBreakRewardState,
   computeBreakUnlockState,
   findBlockingLobbyBattleRoom,
+  findEarlyAwardEligibleParticipants,
   findExpiredBattleRoomIds,
   findInactiveTaskPartError,
   findPlayingExpiredBattleRoomIds,
   formatBattleTimeLimitMinutes,
   generateNextStudentCode,
+  getBattleMatchRound,
+  getBattleSubmissionSnapshot,
   getDefaultInstructionForQuestionType,
   getDefaultLevelsForClassGrade,
   getNextBattleMatchRoundOnReset,
@@ -122,6 +128,7 @@ import {
   deleteStudentOnSupabase,
   deleteSubmissionOnSupabase,
   deleteTeacherOnSupabaseServer,
+  evaluateBattleRoomProgressOnSupabase,
   fetchAdminDatabaseFromSupabase,
   fetchLiveActivityFromSupabase,
   fetchSupabaseSampleQuestionsOnServer,
@@ -157,10 +164,127 @@ import {
   upsertSingleTeacherOnSupabaseServer,
 } from './supabaseStore.js';
 
+function getEarlyAwardedStudentIdsLocal(
+  db: AdminDatabase,
+  room: BattleRoomState
+): Set<string> {
+  const awarded = new Set<string>();
+  const matchRound = getBattleMatchRound(room.configSnapshot);
+  for (const p of room.participants) {
+    const subId = buildBattleSubmissionId(room.id, p.studentId, matchRound);
+    const existing = db.submissions.find((s) => s.id === subId);
+    if (!existing) continue;
+    const snap = getBattleSubmissionSnapshot(existing);
+    if (snap && (snap.earlyAwarded === true || snap.rewardedBreakMinutes > 0)) {
+      awarded.add(p.studentId);
+    }
+  }
+  return awarded;
+}
+
+function grantEarlyBattleRewardsLocal(
+  db: AdminDatabase,
+  room: BattleRoomState,
+  nowMs: number = Date.now()
+): string[] {
+  if (room.status !== 'playing' || room.participants.length === 0) return [];
+  const alreadyAwardedIds = getEarlyAwardedStudentIdsLocal(db, room);
+  const eligible = findEarlyAwardEligibleParticipants(room, alreadyAwardedIds);
+  if (eligible.length === 0) return [];
+
+  const schoolId = db.classes.find((c) => c.id === room.classId)?.schoolId ?? '';
+  if (!schoolId) return [];
+
+  const nowIso = new Date(nowMs).toISOString();
+  const awardedIds: string[] = [];
+
+  for (const item of eligible) {
+    const rec = buildEarlyBattleSubmissionRecord({
+      room,
+      participant: item.participant,
+      schoolId,
+      rank: item.rank,
+      completedAt: nowIso,
+    });
+    const existingIdx = db.submissions.findIndex((s) => s.id === rec.id);
+    if (existingIdx >= 0) {
+      db.submissions[existingIdx] = rec;
+    } else {
+      db.submissions.push(rec);
+    }
+
+    const breakMinutes = Math.max(
+      0,
+      Math.round(room.configSnapshot.breakRewardMinutes || 0)
+    );
+    if (breakMinutes > 0) {
+      const brIdx = db.breakStates.findIndex(
+        (b) => b.studentId === item.participant.studentId
+      );
+      const nextBreak = computeBattleBreakRewardState(
+        brIdx >= 0 ? db.breakStates[brIdx] : undefined,
+        item.participant.studentId,
+        breakMinutes,
+        nowMs
+      );
+      if (brIdx >= 0) {
+        db.breakStates[brIdx] = nextBreak;
+      } else {
+        db.breakStates.push(nextBreak);
+      }
+    }
+
+    room.events.unshift({
+      id: makeId('ev'),
+      roomId: room.id,
+      type: 'finish',
+      message: `${item.participant.studentName} hoàn thành đạt điểm tối đa (${rec.score} điểm · chắc chắn Top ${item.rank}/${room.configSnapshot.topRewardCount}) — đã tự động cộng +${breakMinutes} phút giải lao!`,
+      actorStudentId: item.participant.studentId,
+      actorStudentName: item.participant.studentName,
+      createdAt: nowIso,
+    });
+    awardedIds.push(item.participant.studentId);
+  }
+  room.events = room.events.slice(0, 40);
+  return awardedIds;
+}
+
+function evaluateBattleRoomProgressLocal(
+  db: AdminDatabase,
+  room: BattleRoomState,
+  nowMs: number = Date.now()
+): {
+  room: BattleRoomState;
+  didAutoFinish: boolean;
+  earlyAwardedStudentIds: string[];
+} {
+  if (room.status !== 'playing') {
+    return { room, didAutoFinish: false, earlyAwardedStudentIds: [] };
+  }
+  if (areAllBattleParticipantsFinished(room.participants)) {
+    const res = finishBattleRoomLocal(db, room, {
+      allCompleted: true,
+      nowMs,
+    });
+    return {
+      room: res.room,
+      didAutoFinish: res.didFinish,
+      earlyAwardedStudentIds: [],
+    };
+  }
+  const earlyAwardedStudentIds = grantEarlyBattleRewardsLocal(db, room, nowMs);
+  return {
+    room,
+    didAutoFinish: false,
+    earlyAwardedStudentIds,
+  };
+}
+
 function upsertBattleRoomSubmissionsLocal(
   db: AdminDatabase,
   room: BattleRoomState,
-  completedAt?: string
+  completedAt?: string,
+  earlyAwardedStudentIds?: ReadonlySet<string>
 ): number {
   if (!room.participants || room.participants.length === 0) return 0;
   const schoolId = db.classes.find((c) => c.id === room.classId)?.schoolId ?? '';
@@ -169,6 +293,7 @@ function upsertBattleRoomSubmissionsLocal(
     room,
     schoolId,
     completedAt,
+    earlyAwardedStudentIds,
   });
   if (records.length === 0) return 0;
 
@@ -199,6 +324,7 @@ function finishBattleRoomLocal(
     p.finishedAt = p.finishedAt || now;
     p.activeDebuffs = [];
   }
+  const alreadyAwardedIds = getEarlyAwardedStudentIdsLocal(db, room);
   room.status = 'finished';
   room.finishedAt = now;
   room.rankedResults = rankBattleParticipants(
@@ -209,7 +335,7 @@ function finishBattleRoomLocal(
   );
 
   for (const r of room.rankedResults) {
-    if (r.rewardedBreakMinutes > 0) {
+    if (r.rewardedBreakMinutes > 0 && !alreadyAwardedIds.has(r.studentId)) {
       const existingIdx = db.breakStates.findIndex(
         (b) => b.studentId === r.studentId
       );
@@ -227,7 +353,7 @@ function finishBattleRoomLocal(
     }
   }
 
-  upsertBattleRoomSubmissionsLocal(db, room, now);
+  upsertBattleRoomSubmissionsLocal(db, room, now, alreadyAwardedIds);
 
   const topWinner = room.rankedResults[0];
   const finishMessage = options?.allCompleted
@@ -264,8 +390,9 @@ export function cleanupExpiredBattleRoomsLocal(
   const autoFinishedIds: string[] = [];
   let savedSubmissionsCount = 0;
 
-  // 1) Auto-finish expired playing rooms (grant Top X rewards once, persist history, keep podium for 1 day)
+  // 1) Auto-finish expired playing rooms & evaluate active playing rooms (early Top X rewards / all finished)
   const playingExpiredIds = findPlayingExpiredBattleRoomIds(db.battleRooms, nowMs);
+  const playingExpiredSet = new Set(playingExpiredIds);
   for (const roomId of playingExpiredIds) {
     const room = db.battleRooms.find((r) => r.id === roomId);
     if (!room) continue;
@@ -276,6 +403,16 @@ export function cleanupExpiredBattleRoomsLocal(
     if (result.didFinish) {
       autoFinishedIds.push(room.id);
       savedSubmissionsCount += room.participants.length;
+    }
+  }
+  for (const room of db.battleRooms) {
+    if (room.status !== 'playing' || playingExpiredSet.has(room.id)) continue;
+    const evalRes = evaluateBattleRoomProgressLocal(db, room, nowMs);
+    if (evalRes.didAutoFinish) {
+      autoFinishedIds.push(room.id);
+      savedSubmissionsCount += room.participants.length;
+    } else if (evalRes.earlyAwardedStudentIds.length > 0) {
+      savedSubmissionsCount += evalRes.earlyAwardedStudentIds.length;
     }
   }
 
@@ -4124,22 +4261,43 @@ export function createApp(options: CreateAppOptions = {}): express.Express {
         }
       }
 
-      let didAutoFinish = false;
-      if (
-        room.participants.length > 0 &&
-        room.participants.every((p) => p.finished)
-      ) {
-        const result = finishBattleRoomLocal(db, room, {
-          allCompleted: true,
-          nowMs: now.getTime(),
-        });
-        didAutoFinish = result.didFinish;
-      }
+      const evalResult = evaluateBattleRoomProgressLocal(
+        db,
+        room,
+        now.getTime()
+      );
+      const didNotifyActivity =
+        evalResult.didAutoFinish ||
+        evalResult.earlyAwardedStudentIds.length > 0;
 
       room.events = room.events.slice(0, 40);
       saveLocalDb();
-      broadcastLocalLiveEvent(didAutoFinish ? 'activity' : 'battle');
+      broadcastLocalLiveEvent(didNotifyActivity ? 'activity' : 'battle');
       return res.json(room);
+    })
+  );
+
+  app.post(
+    '/api/battle-rooms/:roomId/evaluate',
+    requireRoles('master'),
+    asyncHandler(async (req, res) => {
+      const { client } = resolveSupabaseFromRequest(req);
+      if (client) {
+        const result = await evaluateBattleRoomProgressOnSupabase(
+          client,
+          req.params.roomId
+        );
+        return res.json(result);
+      }
+      const db = getLocalDb();
+      const room = db.battleRooms.find((r) => r.id === req.params.roomId);
+      if (!room) return res.status(404).json({ error: 'Không tìm thấy phòng.' });
+      const result = evaluateBattleRoomProgressLocal(db, room);
+      if (result.didAutoFinish || result.earlyAwardedStudentIds.length > 0) {
+        saveLocalDb();
+        broadcastLocalLiveEvent('activity');
+      }
+      return res.json(result);
     })
   );
 

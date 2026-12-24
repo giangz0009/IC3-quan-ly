@@ -10108,6 +10108,7 @@ export function getBattleSubmissionSnapshot(
       obj.rewardedBreakMinutes >= 0
         ? Math.round(obj.rewardedBreakMinutes)
         : 0,
+    ...(obj.earlyAwarded === true ? { earlyAwarded: true } : {}),
     questionSetId:
       typeof obj.questionSetId === 'string' && obj.questionSetId.trim()
         ? obj.questionSetId.trim()
@@ -10138,8 +10139,9 @@ export function buildBattleSubmissionRecordsForRoom(params: {
   room: BattleRoomState;
   schoolId: string;
   completedAt?: string;
+  earlyAwardedStudentIds?: ReadonlySet<string>;
 }): AdminTaskStatRecord[] {
-  const { room, schoolId } = params;
+  const { room, schoolId, earlyAwardedStudentIds } = params;
   if (!room.participants || room.participants.length === 0) return [];
 
   const totalQuestions = Math.max(1, room.questionIds.length);
@@ -10174,13 +10176,21 @@ export function buildBattleSubmissionRecordsForRoom(params: {
 
   return ranked.map((r) => {
     const score = calculateIC3Score(r.correctCount, totalQuestions);
+    const wasEarlyAwarded = earlyAwardedStudentIds?.has(r.studentId) === true;
+    const rewardedBreakMinutes =
+      r.rewardedBreakMinutes > 0
+        ? r.rewardedBreakMinutes
+        : wasEarlyAwarded
+          ? Math.max(0, Math.round(room.configSnapshot.breakRewardMinutes || 0))
+          : 0;
     const snapshot: BattleSubmissionSnapshot = {
       source: 'battle_realtime',
       quizMode: 'exam',
       roomId: room.id,
       ...(matchRound > 1 ? { matchRound } : {}),
       rank: r.rank,
-      rewardedBreakMinutes: r.rewardedBreakMinutes,
+      rewardedBreakMinutes,
+      ...(wasEarlyAwarded ? { earlyAwarded: true } : {}),
       questionSetId: room.configSnapshot.questionSetId ?? null,
       questionSetName: room.configSnapshot.questionSetName ?? '',
       moduleFilter: room.configSnapshot.moduleFilter ?? 'all',
@@ -10208,6 +10218,180 @@ export function buildBattleSubmissionRecordsForRoom(params: {
       answersSnapshot: snapshot,
     };
   });
+}
+
+/** Kiểm tra toàn bộ học sinh trong phòng đã hoàn thành bài thi hay chưa. */
+export function areAllBattleParticipantsFinished(
+  participants: Array<{ finished: boolean }>
+): boolean {
+  return participants.length > 0 && participants.every((p) => p.finished === true);
+}
+
+/**
+ * Xác định một học sinh đã làm xong trong lúc phòng còn `playing` có **chắc chắn**
+ * đạt điều kiện cộng thưởng sớm giờ giải lao hay không:
+ * - Đã hoàn thành (`finished === true`)
+ * - Đạt điểm tối đa (`correctCount >= totalQuestions` và `score >= totalQuestions * 10`)
+ * - Xếp hạng trong nhóm thí sinh đã hoàn thành đạt điểm tối đa `<= topRewardCount`
+ *   (sắp xếp theo `durationSeconds` tăng dần → `finishedAt` tăng dần → `studentId`).
+ */
+export function resolveBattleEarlyAwardEligibility(
+  participant: BattleParticipant,
+  allParticipants: BattleParticipant[],
+  totalQuestions: number,
+  topRewardCount: number
+): {
+  eligible: boolean;
+  isMaxScore: boolean;
+  rank: number | null;
+} {
+  if (totalQuestions <= 0 || !participant.finished) {
+    return { eligible: false, isMaxScore: false, rank: null };
+  }
+  const maxScore = calculateIC3Score(totalQuestions, totalQuestions);
+  const isMaxScore =
+    participant.correctCount >= totalQuestions && participant.score >= maxScore;
+  if (!isMaxScore || topRewardCount <= 0) {
+    return { eligible: false, isMaxScore, rank: null };
+  }
+
+  const finishedMaxScorers = allParticipants
+    .filter(
+      (p) =>
+        p.finished &&
+        p.correctCount >= totalQuestions &&
+        p.score >= maxScore
+    )
+    .sort((a, b) => {
+      if (a.durationSeconds !== b.durationSeconds) {
+        return a.durationSeconds - b.durationSeconds;
+      }
+      const finA = a.finishedAt ? Date.parse(a.finishedAt) : Number.MAX_SAFE_INTEGER;
+      const finB = b.finishedAt ? Date.parse(b.finishedAt) : Number.MAX_SAFE_INTEGER;
+      if (Number.isFinite(finA) && Number.isFinite(finB) && finA !== finB) {
+        return finA - finB;
+      }
+      return a.studentId.localeCompare(b.studentId);
+    });
+
+  const idx = finishedMaxScorers.findIndex(
+    (p) => p.studentId === participant.studentId
+  );
+  if (idx === -1) {
+    return { eligible: false, isMaxScore: true, rank: null };
+  }
+  const rank = idx + 1;
+  return {
+    eligible: rank <= topRewardCount,
+    isMaxScore: true,
+    rank,
+  };
+}
+
+/**
+ * Tìm danh sách thí sinh mới đủ điều kiện **thưởng giải lao sớm** khi phòng còn đang `playing`
+ * (loại trừ những em đã được thưởng trước đó qua `alreadyAwardedStudentIds`).
+ */
+export function findEarlyAwardEligibleParticipants(
+  room: BattleRoomState,
+  alreadyAwardedStudentIds?: ReadonlySet<string>
+): Array<{ participant: BattleParticipant; rank: number }> {
+  if (room.status !== 'playing' || room.participants.length === 0) return [];
+  const totalQuestions = Math.max(0, room.questionIds.length);
+  const topRewardCount = Math.max(0, room.configSnapshot.topRewardCount ?? 0);
+  const breakMinutes = Math.max(0, room.configSnapshot.breakRewardMinutes ?? 0);
+  if (totalQuestions <= 0 || topRewardCount <= 0 || breakMinutes <= 0) {
+    return [];
+  }
+
+  const eligible: Array<{ participant: BattleParticipant; rank: number }> = [];
+  for (const p of room.participants) {
+    if (!p.finished) continue;
+    if (alreadyAwardedStudentIds?.has(p.studentId)) continue;
+    const check = resolveBattleEarlyAwardEligibility(
+      p,
+      room.participants,
+      totalQuestions,
+      topRewardCount
+    );
+    if (check.eligible && check.rank !== null) {
+      eligible.push({ participant: p, rank: check.rank });
+    }
+  }
+  return eligible.sort((a, b) => a.rank - b.rank);
+}
+
+/**
+ * Tạo bản ghi `student_task_submissions` đánh dấu `earlyAwarded = true` khi thưởng sớm cho
+ * học sinh đạt điểm tối đa trong Top X lúc phòng đang `playing` (dùng ID xác định chống cộng trùng).
+ */
+export function buildEarlyBattleSubmissionRecord(params: {
+  room: BattleRoomState;
+  participant: BattleParticipant;
+  schoolId: string;
+  rank: number;
+  completedAt?: string;
+}): AdminTaskStatRecord {
+  const { room, participant, schoolId, rank } = params;
+  const totalQuestions = Math.max(1, room.questionIds.length);
+  const completedAt =
+    params.completedAt ||
+    participant.finishedAt ||
+    new Date().toISOString();
+  const standardBank = parseBattleStandardBankLabel(
+    room.configSnapshot.questionSetName
+  );
+  const dateTag = formatTaskTitleDate(completedAt);
+  const partTag = standardBank
+    ? ` (${standardBank.level}-${standardBank.contentCode})`
+    : '';
+  const matchRound = getBattleMatchRound(room.configSnapshot);
+  const taskId = buildBattleTaskId(room.id, matchRound);
+  const baseTitle = room.configSnapshot.title?.trim() || 'Đấu trường lớp';
+  const roundTag = matchRound > 1 ? ` (Lượt ${matchRound})` : '';
+  const taskTitle = `[Thi đấu] ${baseTitle}${partTag}${roundTag}${dateTag ? ` · ${dateTag}` : ''}`;
+  const score = calculateIC3Score(participant.correctCount, totalQuestions);
+  const minScore = suggestDefaultMinScore(totalQuestions);
+  const rewardedBreakMinutes = Math.max(
+    0,
+    Math.round(room.configSnapshot.breakRewardMinutes || 0)
+  );
+
+  const snapshot: BattleSubmissionSnapshot = {
+    source: 'battle_realtime',
+    quizMode: 'exam',
+    roomId: room.id,
+    ...(matchRound > 1 ? { matchRound } : {}),
+    rank,
+    rewardedBreakMinutes,
+    earlyAwarded: true,
+    questionSetId: room.configSnapshot.questionSetId ?? null,
+    questionSetName: room.configSnapshot.questionSetName ?? '',
+    moduleFilter: room.configSnapshot.moduleFilter ?? 'all',
+    standardBank,
+    questionIds: room.questionIds,
+  };
+
+  return {
+    id: buildBattleSubmissionId(room.id, participant.studentId, matchRound),
+    studentId: participant.studentId,
+    studentName: participant.studentName,
+    studentCode: participant.studentCode,
+    schoolId,
+    classId: room.classId,
+    taskId,
+    taskTitle,
+    score,
+    correctCount: participant.correctCount,
+    totalCount: totalQuestions,
+    durationSeconds: Math.max(0, Math.round(participant.durationSeconds || 0)),
+    completedAt,
+    attemptNumber: 1,
+    requiredAttempts: 1,
+    minScore,
+    metMinScore: isPassingIC3Score(score, totalQuestions),
+    answersSnapshot: snapshot,
+  };
 }
 
 /**

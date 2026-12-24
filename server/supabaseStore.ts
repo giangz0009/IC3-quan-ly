@@ -22,8 +22,11 @@ import type {
   StudentRank,
 } from '../src/types/ic3.js';
 import {
+  areAllBattleParticipantsFinished,
   buildAdminTeachersSupabasePayload,
+  buildBattleSubmissionId,
   buildBattleSubmissionRecordsForRoom,
+  buildEarlyBattleSubmissionRecord,
   buildQuestionBankSupabasePayload,
   calculateIC3Score,
   collectHotspotStoragePathsToDelete,
@@ -31,11 +34,14 @@ import {
   computeBreakUnlockState,
   filterUnreferencedStoragePaths,
   findBlockingLobbyBattleRoom,
+  findEarlyAwardEligibleParticipants,
   findExpiredBattleRoomIds,
   findInactiveTaskPartError,
   findPlayingExpiredBattleRoomIds,
   formatBattleTimeLimitMinutes,
   generateNextStudentCode,
+  getBattleMatchRound,
+  getBattleSubmissionSnapshot,
   getDefaultInstructionForQuestionType,
   getDefaultLevelsForClassGrade,
   getNextBattleMatchRoundOnReset,
@@ -3527,10 +3533,173 @@ export async function saveBattleConfigOnSupabase(
   return config;
 }
 
+async function fetchEarlyAwardedStudentIdsForRoom(
+  client: SupabaseClient,
+  room: BattleRoomState
+): Promise<Set<string>> {
+  const awarded = new Set<string>();
+  if (!room.participants || room.participants.length === 0) return awarded;
+  const matchRound = getBattleMatchRound(room.configSnapshot);
+  const subIds = room.participants.map((p) =>
+    ensureSupabaseUuid(buildBattleSubmissionId(room.id, p.studentId, matchRound))
+  );
+  const { data: rows, error } = await client
+    .from('student_task_submissions')
+    .select('id, student_id, task_id, answers_snapshot')
+    .in('id', subIds);
+  assertNoError(error, 'Lỗi kiểm tra thưởng sớm của phòng thi đấu');
+
+  for (const row of (rows ?? []) as Array<Record<string, unknown>>) {
+    const snap = getBattleSubmissionSnapshot({
+      taskId: String(row.task_id ?? ''),
+      answersSnapshot:
+        row.answers_snapshot && typeof row.answers_snapshot === 'object'
+          ? (row.answers_snapshot as Record<string, unknown>)
+          : null,
+    });
+    if (snap && (snap.earlyAwarded === true || snap.rewardedBreakMinutes > 0)) {
+      const sid = String(row.student_id ?? '').trim();
+      if (sid) awarded.add(sid);
+    }
+  }
+  return awarded;
+}
+
+async function grantEarlyBattleRewardsOnSupabase(
+  client: SupabaseClient,
+  room: BattleRoomState,
+  nowMs: number = Date.now()
+): Promise<{ earlyAwardedStudentIds: string[]; events: BattleEvent[] }> {
+  if (room.status !== 'playing' || room.participants.length === 0) {
+    return { earlyAwardedStudentIds: [], events: [] };
+  }
+  const alreadyAwardedIds = await fetchEarlyAwardedStudentIdsForRoom(client, room);
+  const eligible = findEarlyAwardEligibleParticipants(room, alreadyAwardedIds);
+  if (eligible.length === 0) {
+    return { earlyAwardedStudentIds: [], events: [] };
+  }
+
+  const { data: clsRow, error: clsErr } = await client
+    .from('classes')
+    .select('school_id')
+    .eq('id', room.classId)
+    .maybeSingle();
+  assertNoError(clsErr, 'Lỗi đọc trường của lớp khi trao thưởng sớm thi đấu');
+  const schoolId = String((clsRow as Record<string, unknown> | null)?.school_id ?? '');
+  if (!schoolId) {
+    return { earlyAwardedStudentIds: [], events: [] };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const awardedIds: string[] = [];
+  const addedEvents: BattleEvent[] = [];
+
+  for (const item of eligible) {
+    const record = buildEarlyBattleSubmissionRecord({
+      room,
+      participant: item.participant,
+      schoolId,
+      rank: item.rank,
+      completedAt: nowIso,
+    });
+    // Atomic insert lock: if another caller already inserted this deterministic submission id (23505), skip granting break reward
+    const { error: insErr } = await client
+      .from('student_task_submissions')
+      .insert(mapSubmissionToRow(record));
+    if (insErr) {
+      if ((insErr as { code?: string }).code === '23505') {
+        continue;
+      }
+      assertNoError(insErr, 'Lỗi ghi nhận thưởng sớm thi đấu trên Supabase');
+    }
+
+    const breakMinutes = Math.max(
+      0,
+      Math.round(room.configSnapshot.breakRewardMinutes || 0)
+    );
+    if (breakMinutes > 0) {
+      const { data: existingBreakRow, error: brReadErr } = await client
+        .from('student_break_states')
+        .select('*')
+        .eq('student_id', item.participant.studentId)
+        .maybeSingle();
+      assertNoError(brReadErr, 'Lỗi đọc giờ giải lao khi thưởng sớm thi đấu');
+      const existingBreak = existingBreakRow
+        ? mapBreakStateRowToDomain(existingBreakRow as Record<string, unknown>)
+        : undefined;
+      const nextBreak = computeBattleBreakRewardState(
+        existingBreak,
+        item.participant.studentId,
+        breakMinutes,
+        nowMs
+      );
+      const { error: brUpsertErr } = await client
+        .from('student_break_states')
+        .upsert(mapBreakStateToRow(nextBreak), { onConflict: 'student_id' });
+      assertNoError(brUpsertErr, 'Lỗi cộng thưởng giải lao sớm trên Supabase');
+    }
+
+    const ev: BattleEvent = {
+      id: makeUuid(),
+      roomId: room.id,
+      type: 'finish',
+      message: `${item.participant.studentName} hoàn thành đạt điểm tối đa (${record.score} điểm · chắc chắn Top ${item.rank}/${room.configSnapshot.topRewardCount}) — đã tự động cộng +${breakMinutes} phút giải lao!`,
+      actorStudentId: item.participant.studentId,
+      actorStudentName: item.participant.studentName,
+      createdAt: nowIso,
+    };
+    const { error: evErr } = await client
+      .from('battle_events')
+      .insert(mapBattleEventToRow(ev));
+    assertNoError(evErr, 'Lỗi lưu sự kiện thưởng sớm thi đấu');
+
+    awardedIds.push(item.participant.studentId);
+    addedEvents.push(ev);
+  }
+
+  return { earlyAwardedStudentIds: awardedIds, events: addedEvents };
+}
+
+export async function evaluateBattleRoomProgressOnSupabase(
+  client: SupabaseClient,
+  roomId: string,
+  nowMs: number = Date.now()
+): Promise<{
+  room: BattleRoomState;
+  didAutoFinish: boolean;
+  earlyAwardedStudentIds: string[];
+}> {
+  const room = await fetchBattleRoomById(client, roomId);
+  if (room.status !== 'playing') {
+    return { room, didAutoFinish: false, earlyAwardedStudentIds: [] };
+  }
+  if (areAllBattleParticipantsFinished(room.participants)) {
+    const res = await finishBattleRoomInternalOnSupabase(client, room.id, {
+      allCompleted: true,
+      nowMs,
+    });
+    return {
+      room: res.room,
+      didAutoFinish: res.didFinish,
+      earlyAwardedStudentIds: [],
+    };
+  }
+  const early = await grantEarlyBattleRewardsOnSupabase(client, room, nowMs);
+  if (early.events.length > 0) {
+    room.events = [...early.events, ...room.events].slice(0, 40);
+  }
+  return {
+    room,
+    didAutoFinish: false,
+    earlyAwardedStudentIds: early.earlyAwardedStudentIds,
+  };
+}
+
 async function persistBattleRoomSubmissionsOnSupabase(
   client: SupabaseClient,
   room: BattleRoomState,
-  completedAt?: string
+  completedAt?: string,
+  earlyAwardedStudentIds?: ReadonlySet<string>
 ): Promise<number> {
   if (!room.participants || room.participants.length === 0) return 0;
 
@@ -3548,6 +3717,7 @@ async function persistBattleRoomSubmissionsOnSupabase(
     room,
     schoolId,
     completedAt,
+    earlyAwardedStudentIds,
   });
   if (records.length === 0) return 0;
 
@@ -3592,8 +3762,9 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
     };
   });
 
-  // 1) Auto-finish expired playing rooms (grant Top X rewards once, persist results, keep podium 1 day)
+  // 1) Auto-finish expired playing rooms & evaluate active playing rooms (early Top X rewards / all finished)
   const playingExpiredIds = findPlayingExpiredBattleRoomIds(candidates, nowMs);
+  const playingExpiredSet = new Set(playingExpiredIds);
   const autoFinishedIds: string[] = [];
   for (const roomId of playingExpiredIds) {
     try {
@@ -3606,6 +3777,21 @@ export async function cleanupExpiredBattleRoomsOnSupabase(
       }
     } catch {
       // Leave room untouched if auto-finish fails so the next cleanup pass can retry safely
+    }
+  }
+  for (const cand of candidates) {
+    if (cand.status !== 'playing' || playingExpiredSet.has(cand.id)) continue;
+    try {
+      const evalRes = await evaluateBattleRoomProgressOnSupabase(
+        client,
+        cand.id,
+        nowMs
+      );
+      if (evalRes.didAutoFinish) {
+        autoFinishedIds.push(cand.id);
+      }
+    } catch {
+      // Non-fatal; next sweep will retry
     }
   }
 
@@ -3984,7 +4170,12 @@ export async function simulateBattleStepOnSupabase(
     return finishedRoom;
   }
 
-  room.events = [...newEvents, ...room.events].slice(0, 40);
+  const early = await grantEarlyBattleRewardsOnSupabase(
+    client,
+    room,
+    now.getTime()
+  );
+  room.events = [...early.events, ...newEvents, ...room.events].slice(0, 40);
   return room;
 }
 
@@ -4036,9 +4227,12 @@ async function finishBattleRoomInternalOnSupabase(
   room.finishedAt = now;
   room.rankedResults = rankedResults;
 
-  // Grant break reward to Top X (exactly once after atomic claim)
+  // Grant break reward to Top X, skipping anyone who already received an early max-score reward
+  const alreadyAwardedIds = await fetchEarlyAwardedStudentIdsForRoom(client, room);
   const rewardedIds = room.rankedResults
-    .filter((r) => r.rewardedBreakMinutes > 0)
+    .filter(
+      (r) => r.rewardedBreakMinutes > 0 && !alreadyAwardedIds.has(r.studentId)
+    )
     .map((r) => r.studentId);
   if (rewardedIds.length > 0) {
     const { data: existingBreaks, error: brFetchErr } = await client
@@ -4056,7 +4250,9 @@ async function finishBattleRoomInternalOnSupabase(
 
     const nextBreakRows: StudentBreakState[] = [];
     for (const r of room.rankedResults) {
-      if (r.rewardedBreakMinutes <= 0) continue;
+      if (r.rewardedBreakMinutes <= 0 || alreadyAwardedIds.has(r.studentId)) {
+        continue;
+      }
       nextBreakRows.push(
         computeBattleBreakRewardState(
           breakMap.get(r.studentId),
@@ -4108,7 +4304,12 @@ async function finishBattleRoomInternalOnSupabase(
     assertNoError(r.error, 'Lỗi kết thúc phòng đấu trên Supabase');
   }
 
-  await persistBattleRoomSubmissionsOnSupabase(client, room, now);
+  await persistBattleRoomSubmissionsOnSupabase(
+    client,
+    room,
+    now,
+    alreadyAwardedIds
+  );
 
   room.events.unshift(finishEvent);
   return { room, didFinish: true };

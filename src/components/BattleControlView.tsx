@@ -20,22 +20,28 @@ import {
 import type { AdminDatabase, ClassBattleConfig } from '../types/ic3';
 import { api, type SafeTeacher } from '../utils/api';
 import {
+  areAllBattleParticipantsFinished,
   BATTLE_DISCONNECT_KICK_GRACE_MS,
   battleMinutesToSeconds,
   buildBattlePresenceChannelName,
   buildBattleStandardBankLabel,
+  buildBattleSubmissionId,
   extractOnlineStudentIdsFromPresenceState,
   findBlockingLobbyBattleRoom,
   findDisconnectedLobbyParticipants,
+  findEarlyAwardEligibleParticipants,
   formatBattleTimeLimitMinutes,
   formatDuration,
   formatSubmissionDateTime,
   getActiveCategoriesForModuleInTasks,
   getActiveKnowledgePartsForTasks,
   getActiveModulesForTasks,
+  getBattleMatchRound,
+  getBattleSubmissionSnapshot,
   getCategoryAggregateQuestionsSorted,
   groupBattleSubmissionHistory,
   parseBattleStandardBankLabel,
+  resolveBattleEarlyAwardEligibility,
   resolveBattleParticipantOnline,
   secondsToBattleMinutes,
 } from '../utils/ic3Rules';
@@ -186,6 +192,7 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
   );
   const kickTimersRef = React.useRef<Map<string, number>>(new Map());
   const kickingKeysRef = React.useRef<Set<string>>(new Set());
+  const evaluatedSignaturesRef = React.useRef<Set<string>>(new Set());
 
   function resolveBankSelectionFromConfig(cfg: ClassBattleConfig) {
     const parsed = parseBattleStandardBankLabel(cfg.questionSetName);
@@ -498,6 +505,71 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
       timersRef.current.clear();
     };
   }, []);
+
+  const earlyAwardedStudentIds = useMemo(() => {
+    const awarded = new Set<string>();
+    if (!activeRoom) return awarded;
+    const matchRound = getBattleMatchRound(activeRoom.configSnapshot);
+    const idToStudent = new Map(
+      activeRoom.participants.map((p) => [
+        buildBattleSubmissionId(activeRoom.id, p.studentId, matchRound),
+        p.studentId,
+      ])
+    );
+    for (const sub of db.submissions) {
+      const studentId = idToStudent.get(sub.id);
+      if (!studentId) continue;
+      const snap = getBattleSubmissionSnapshot(sub);
+      if (snap && (snap.earlyAwarded === true || snap.rewardedBreakMinutes > 0)) {
+        awarded.add(studentId);
+      }
+    }
+    return awarded;
+  }, [activeRoom, db.submissions]);
+
+  // Auto-evaluate active playing rooms when a participant finishes with max score in Top X
+  // or when the last participant finishes (auto-publishes results without teacher clicking Finish).
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'playing') return;
+    if (activeRoom.participants.length === 0) return;
+
+    const allDone = areAllBattleParticipantsFinished(activeRoom.participants);
+    const eligibleEarly = allDone
+      ? []
+      : findEarlyAwardEligibleParticipants(activeRoom, earlyAwardedStudentIds);
+
+    if (!allDone && eligibleEarly.length === 0) return;
+
+    const sig = allDone
+      ? `${activeRoom.id}:all-finished:${activeRoom.participants.length}`
+      : `${activeRoom.id}:early:${eligibleEarly.map((e) => e.participant.studentId).sort().join(',')}`;
+
+    if (evaluatedSignaturesRef.current.has(sig)) return;
+    evaluatedSignaturesRef.current.add(sig);
+
+    const refreshAfterEval = () => {
+      if (onSilentRefresh) return onSilentRefresh();
+      return onRefresh();
+    };
+
+    api
+      .evaluateBattleRoom(activeRoom.id)
+      .then(async (res) => {
+        await refreshAfterEval();
+        if (res.didAutoFinish) {
+          onNotify(
+            'Toàn bộ học sinh đã hoàn thành — hệ thống đã tự động công bố kết quả và trao thưởng Top X.'
+          );
+        } else if (res.earlyAwardedStudentIds.length > 0) {
+          onNotify(
+            'Đã tự động công bố kết quả sớm và cộng thưởng giờ giải lao cho học sinh đạt điểm tối đa trong Top X.'
+          );
+        }
+      })
+      .catch(() => {
+        evaluatedSignaturesRef.current.delete(sig);
+      });
+  }, [activeRoom, earlyAwardedStudentIds, onRefresh, onSilentRefresh, onNotify]);
 
   const classStudents = useMemo(
     () => db.students.filter((s) => s.classId === effectiveClassId),
@@ -1229,7 +1301,33 @@ export const BattleControlView: React.FC<BattleControlViewProps> = ({
                             </div>
                           </td>
                           <td className="py-2 pr-3 font-mono text-xs tabular-nums">
-                            {p.answeredCount}/{activeRoom.questionIds.length} (đúng {p.correctCount})
+                            <div>
+                              {p.answeredCount}/{activeRoom.questionIds.length} (đúng {p.correctCount})
+                            </div>
+                            {activeRoom.status === 'playing' && p.finished && (() => {
+                              const eligibility = resolveBattleEarlyAwardEligibility(
+                                p,
+                                activeRoom.participants,
+                                activeRoom.questionIds.length,
+                                activeRoom.configSnapshot.topRewardCount
+                              );
+                              const alreadyAwarded = earlyAwardedStudentIds.has(p.studentId);
+                              const awardedOrGuaranteed = alreadyAwarded || eligibility.eligible;
+                              return (
+                                <div
+                                  data-testid={`battle-participant-finish-state-${p.studentId}`}
+                                  className={`font-sans text-[11px] font-medium mt-0.5 ${
+                                    awardedOrGuaranteed
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {awardedOrGuaranteed
+                                    ? `Đã xong · Đạt tối đa (+${activeRoom.configSnapshot.breakRewardMinutes}p)`
+                                    : 'Đã xong · Chờ xét thưởng'}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-2 pr-3 font-mono font-semibold tabular-nums">
                             {p.score}
